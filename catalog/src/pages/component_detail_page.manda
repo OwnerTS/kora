@@ -1,0 +1,889 @@
+package kora.catalog
+
+import:
+    android:
+        graphics: Canvas, Paint, Path, RectF
+        view.MotionEvent
+    java:
+        lang: Math, Runnable
+        util.ArrayList
+    kora:
+        core: HeightBounds, KoraContext, NodeDelegate, NodePool, Size2i, WidthBounds
+        gfx: KoraIcons, MaterialShapesLib, RippleState, Symbol
+        layout.KoraLayout
+        md3e:
+            Badge, Button, ButtonDelegate, ButtonGroup, Card, Carousel
+            CarouselItemData, CarouselState, Checkbox, Chip
+            CircularProgressIndicator, CircularWavyProgress
+            ContainedLoadingIndicator, DateInput, DatePicker, DatePickerDialog
+            DateSelectCallback, Divider, DockedToolbar, ExposedDropdownMenu
+            ExtendedFab, Fab, FabMenu, FloatChangeListener
+            FloatingNavigationBar, FloatingToolbar, IconButton, IconToggleButton
+            KoraMenu, KoraMenuItem, LinearProgressIndicator, LinearWavyProgress
+            ListItem, LoadingIndicator, Md3eStyle, MultiChoiceSegmentedButtonRow
+            NavDestination, NavIndexCallback, NavigationBar, NavigationRail
+            OutlinedTextField, RadioButton, RangeChangeListener, RangeSlider
+            ScrollField, ScrollFieldState, SearchBar, SecureTextField
+            SegmentedListItem, SingleChoiceSegmentedButtonRow, Slider
+            SnackbarHost, SplitButton, Surface, SwipeToDismissBox
+            SwipeToDismissState, Switch, TabRow, Text, TextField, TextFieldState
+            TimePicker, TimePickerDelegate, TimePickerDialog, TimeSelectCallback
+            ToggleButton, ToolbarAction, Tooltip
+
+class DetailSnackRunnable implements Runnable:
+    var ctx: KoraContext
+    var snackHostId: i32
+    var message: String
+
+    init(ctx: KoraContext, snackHostId: i32, message: String):
+        self.ctx = ctx
+        self.snackHostId = snackHostId
+        self.message = message
+
+    override fn run() -> void:
+        if snackHostId >= 0:
+            SnackbarHost.show(ctx, snackHostId, message, "", null, 2.0f)
+
+class DetailRunDelegate implements Runnable:
+    var target: Runnable
+
+    init(target: Runnable):
+        self.target = target
+
+    override fn run() -> void:
+        if target != null:
+            target.run()
+
+class DetailToolbarToggleListener implements NavIndexCallback:
+    var ctx: KoraContext
+    var toolbarId: i32 = -1
+
+    init(ctx: KoraContext):
+        self.ctx = ctx
+
+    override fn onSelected(index: i32) -> void:
+        if toolbarId >= 0:
+            FloatingToolbar.toggleActionSelected(ctx, toolbarId, index)
+
+class DetailSliderListener implements FloatChangeListener:
+    var ctx: KoraContext
+    var labelId: i32
+
+    init(ctx: KoraContext, labelId: i32):
+        self.ctx = ctx
+        self.labelId = labelId
+
+    override fn onValueChange(value: f32) -> void:
+        if labelId >= 0:
+            val pct = Math.round((value * 100.0f) as f64) as i32
+            Text.setText(ctx, labelId, f"Value: {pct}%")
+
+class DetailRangeListener implements RangeChangeListener:
+    var ctx: KoraContext
+    var labelId: i32
+
+    init(ctx: KoraContext, labelId: i32):
+        self.ctx = ctx
+        self.labelId = labelId
+
+    override fn onRangeChange(startVal: f32, endVal: f32) -> void:
+        if labelId >= 0:
+            val s = Math.round((startVal * 100.0f) as f64) as i32
+            val e = Math.round((endVal * 100.0f) as f64) as i32
+            Text.setText(ctx, labelId, f"Range: {s}% – {e}%")
+
+class DetailDateListener implements DateSelectCallback:
+    var ctx: KoraContext
+    var labelId: i32
+
+    init(ctx: KoraContext, labelId: i32):
+        self.ctx = ctx
+        self.labelId = labelId
+
+    override fn onDateSelected(year: i32, month: i32, day: i32) -> void:
+        if labelId >= 0:
+            Text.setText(ctx, labelId, f"Selected: {year}-{month}-{day}")
+
+class DetailTimeListener implements TimeSelectCallback:
+    var ctx: KoraContext
+    var labelId: i32
+
+    init(ctx: KoraContext, labelId: i32):
+        self.ctx = ctx
+        self.labelId = labelId
+
+    override fn onTimeChanged(hour24: i32, minute: i32) -> void:
+        if labelId >= 0:
+            val h12 = (hour24 % 12) == 0 ? 12 : (hour24 % 12)
+            val mm = minute < 10 ? f"0{minute}" : f"{minute}"
+            val suffix = hour24 >= 12 ? "PM" : "AM"
+            Text.setText(ctx, labelId, f"Selected: {h12}:{mm} {suffix}")
+
+@kora_state
+class DetailTimeModeState:
+    var ctx: KoraContext
+    var pickerId: i32
+    var btnIds: [i32]
+
+    init(ctx: KoraContext, pickerId: i32):
+        self.ctx = ctx
+        self.pickerId = pickerId
+        self.btnIds = [-1, -1, -1]
+
+    fn syncButtons(mode: i32) -> void:
+        for i in 0..3:
+            val bid = btnIds[i]
+            if bid >= 0:
+                val bd = ctx.pool.getDelegate(bid) as? ButtonDelegate
+                if bd != null:
+                    bd.variant = (i == mode) ? Button.VARIANT_FILLED : Button.VARIANT_TONAL
+                    ctx.markDirty(bid, NodePool.DF_DRAW)
+
+    fn setMode(mode: i32) -> void:
+        if pickerId >= 0:
+            TimePicker.setMode(ctx, pickerId, mode)
+        syncButtons(mode)
+
+class DetailTimeModeSyncRunnable implements Runnable:
+    var modeState: DetailTimeModeState
+
+    init(modeState: DetailTimeModeState):
+        self.modeState = modeState
+
+    override fn run() -> void:
+        if modeState.pickerId < 0:
+            return
+        val del = modeState.ctx.pool.getDelegate(modeState.pickerId) as? TimePickerDelegate
+        if del != null:
+            modeState.syncButtons(del.mode)
+
+class DetailTimeModeRunnable implements Runnable:
+    var modeState: DetailTimeModeState
+    var mode: i32
+
+    init(modeState: DetailTimeModeState, mode: i32):
+        self.modeState = modeState
+        self.mode = mode
+
+    override fn run() -> void:
+        modeState.setMode(mode)
+
+class DetailOpenDialogRunnable implements Runnable:
+    var ctx: KoraContext
+    var kind: i32
+    var dateDialogId: i32
+    var timeDialogId: i32
+
+    init(ctx: KoraContext, kind: i32, dateDialogId: i32, timeDialogId: i32):
+        self.ctx = ctx
+        self.kind = kind
+        self.dateDialogId = dateDialogId
+        self.timeDialogId = timeDialogId
+
+    override fn run() -> void:
+        if kind == 0 && dateDialogId >= 0:
+            DatePickerDialog.show(ctx, dateDialogId)
+        elif kind == 1 && timeDialogId >= 0:
+            TimePickerDialog.show(ctx, timeDialogId)
+
+class DetailSwipeResetRunnable implements Runnable:
+    var state: SwipeToDismissState
+
+    init(state: SwipeToDismissState):
+        self.state = state
+
+    override fn run() -> void:
+        if state != null:
+            state.reset()
+
+class DetailToggleMenuRunnable implements Runnable:
+    var ctx: KoraContext
+    var menuId: i32
+
+    init(ctx: KoraContext, menuId: i32):
+        self.ctx = ctx
+        self.menuId = menuId
+
+    override fn run() -> void:
+        if menuId >= 0:
+            KoraMenu.toggle(ctx, menuId)
+
+class DetailWheelRunnable implements Runnable:
+    var ctx: KoraContext
+    var state: ScrollFieldState
+    var labelId: i32
+
+    init(ctx: KoraContext, state: ScrollFieldState, labelId: i32):
+        self.ctx = ctx
+        self.state = state
+        self.labelId = labelId
+
+    override fn run() -> void:
+        if labelId >= 0 && state != null:
+            val v = state.items[state.selectedIndex]
+            Text.setText(ctx, labelId, f"Timer: {v} min")
+
+@kora_state
+class DetailRadioGroup:
+    var ctx: KoraContext
+    var ids: [i32]
+
+    init(ctx: KoraContext):
+        self.ctx = ctx
+        self.ids = [-1, -1, -1]
+
+    fn select(idx: i32) -> void:
+        for i in 0..3:
+            if ids[i] >= 0:
+                RadioButton.setSelected(ctx, ids[i], i == idx)
+
+class DetailRadioRunnable implements Runnable:
+    var grp: DetailRadioGroup
+    var idx: i32
+
+    init(grp: DetailRadioGroup, idx: i32):
+        self.grp = grp
+        self.idx = idx
+
+    override fn run() -> void:
+        grp.select(idx)
+
+class DetailToggleDarkRunnable implements Runnable:
+    var ctx: KoraContext
+
+    init(ctx: KoraContext):
+        self.ctx = ctx
+
+    override fn run() -> void:
+        ctx.setDark(!ctx.dark)
+
+class DetailChipDismissRunnable implements Runnable:
+    var ctx: KoraContext
+    var rowId: i32
+    var chipIds: [i32]
+    var idx: i32
+
+    init(ctx: KoraContext, rowId: i32, chipIds: [i32], idx: i32):
+        self.ctx = ctx
+        self.rowId = rowId
+        self.chipIds = chipIds
+        self.idx = idx
+
+    override fn run() -> void:
+        if idx >= 0 && idx < chipIds.length && chipIds[idx] >= 0:
+            ctx.pool.setFlag(chipIds[idx], NodePool.NF_VISIBLE, false)
+            ctx.markDirty(rowId, (NodePool.DF_MEASURE | NodePool.DF_LAYOUT | NodePool.DF_DRAW))
+
+class DetailChipsRestoreRunnable implements Runnable:
+    var ctx: KoraContext
+    var rowId: i32
+    var chipIds: [i32]
+
+    init(ctx: KoraContext, rowId: i32, chipIds: [i32]):
+        self.ctx = ctx
+        self.rowId = rowId
+        self.chipIds = chipIds
+
+    override fn run() -> void:
+        for i in 0..chipIds.length:
+            if chipIds[i] >= 0:
+                ctx.pool.setFlag(chipIds[i], NodePool.NF_VISIBLE, true)
+        ctx.markDirty(rowId, (NodePool.DF_MEASURE | NodePool.DF_LAYOUT | NodePool.DF_DRAW))
+
+class DetailTooltipRunnable implements Runnable:
+    var ctx: KoraContext
+    var tipId: i32
+
+    init(ctx: KoraContext, tipId: i32):
+        self.ctx = ctx
+        self.tipId = tipId
+
+    override fn run() -> void:
+        val next = !Tooltip.isVisible(ctx, tipId)
+        Tooltip.setVisible(ctx, tipId, next)
+
+class DetailIconMiniDelegate implements NodeDelegate:
+    var symId: i32
+    var filled: bool
+    var labelId: i32
+    var ripple: RippleState = RippleState(true)
+    var bgPaint: Paint = Paint(Paint.ANTI_ALIAS_FLAG)
+    var rect: RectF = RectF()
+    var clipPath: Path = Path()
+
+    init(symId: i32, filled: bool, labelId: i32):
+        self.symId = symId
+        self.filled = filled
+        self.labelId = labelId
+        bgPaint.setStyle(Paint.Style.FILL)
+
+    @kora_measure
+    override fn onMeasure(ctx: KoraContext, nodeId: i32, wBounds: WidthBounds, hBounds: HeightBounds) -> Size2i:
+        val sz = Math.ceil((44.0f * ctx.density) as f64) as i32
+        return Size2i(wBounds.constrain(sz), hBounds.constrain(sz))
+
+    override fn onLayout(ctx: KoraContext, nodeId: i32, w: i32, h: i32) -> void:
+        return
+
+    @kora_draw
+    override fn onDraw(ctx: KoraContext, nodeId: i32, canvas: Canvas, w: f32, h: f32) -> void:
+        if canvas == null:
+            return
+        val d = ctx.density
+        rect.left = 0.0f
+        rect.top = 0.0f
+        rect.right = w
+        rect.bottom = h
+        bgPaint.setColor(ctx.colors.surfaceContainerHigh)
+        canvas.drawRoundRect(rect, 10.0f * d, 10.0f * d, bgPaint)
+        clipPath.reset()
+        clipPath.addRoundRect(rect, 10.0f * d, 10.0f * d, Path.Direction.CW)
+        if ripple.active:
+            ripple.draw(canvas, w, h, d, ctx.colors.onSurface, clipPath)
+        KoraIcons.draw(canvas, symId, filled, w * 0.5f, h * 0.5f, 22.0f * d, ctx.colors.onSurface)
+
+    override fn onTouch(ctx: KoraContext, nodeId: i32, action: i32, x: f32, y: f32, rawX: f32, rawY: f32) -> bool:
+        if action == MotionEvent.ACTION_DOWN:
+            ripple.press(x, y)
+            ctx.requestTick(nodeId)
+            return true
+        elif action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL:
+            ripple.release()
+            ctx.requestTick(nodeId)
+            return true
+        return false
+
+    override fn onClick(ctx: KoraContext, nodeId: i32) -> void:
+        if labelId >= 0:
+            val nm = Symbol.nameOf(symId).replace("_", " ")
+            Text.setText(ctx, labelId, f"Selected: {nm}")
+
+    @kora_frame_hot
+    override fn onTick(ctx: KoraContext, nodeId: i32, dtSec: f32) -> bool:
+        return ripple.step(dtSec)
+
+    override fn onDetach(ctx: KoraContext, nodeId: i32) -> void:
+        ripple.cancel()
+
+class DetailHeroIconDelegate implements NodeDelegate:
+    var item: CatalogComponent
+    var bgPaint: Paint = Paint(Paint.ANTI_ALIAS_FLAG)
+    var shapePath: Path = Path()
+
+    init(item: CatalogComponent):
+        self.item = item
+        bgPaint.setStyle(Paint.Style.FILL)
+
+    @kora_measure
+    override fn onMeasure(ctx: KoraContext, nodeId: i32, wBounds: WidthBounds, hBounds: HeightBounds) -> Size2i:
+        val sz = Math.ceil((96.0f * ctx.density) as f64) as i32
+        return Size2i(wBounds.constrain(sz), hBounds.constrain(sz))
+
+    override fn onLayout(ctx: KoraContext, nodeId: i32, w: i32, h: i32) -> void:
+        return
+
+    @kora_draw
+    override fn onDraw(ctx: KoraContext, nodeId: i32, canvas: Canvas, w: f32, h: f32) -> void:
+        if canvas == null:
+            return
+        val d = ctx.density
+        val cx = w * 0.5f
+        val cy = h * 0.5f
+        if item.isExpressive:
+            MaterialShapesLib.writePath(MaterialShapesLib.SHAPE_COOKIE_9_SIDED, shapePath, cx, cy, 88.0f * d, 0.0f)
+            bgPaint.setColor(ctx.colors.primaryContainer)
+            canvas.drawPath(shapePath, bgPaint)
+            KoraIcons.draw(canvas, item.iconSymbol, true, cx, cy, 42.0f * d, ctx.colors.onPrimaryContainer)
+        else:
+            bgPaint.setColor(ctx.colors.surfaceContainerHighest)
+            canvas.drawCircle(cx, cy, 40.0f * d, bgPaint)
+            KoraIcons.draw(canvas, item.iconSymbol, false, cx, cy, 40.0f * d, ctx.colors.onSurfaceVariant)
+
+    override fn onTouch(ctx: KoraContext, nodeId: i32, action: i32, x: f32, y: f32, rawX: f32, rawY: f32) -> bool = false
+
+    override fn onClick(ctx: KoraContext, nodeId: i32) -> void:
+        return
+
+    @kora_frame_hot
+    override fn onTick(ctx: KoraContext, nodeId: i32, dtSec: f32) -> bool = false
+
+    override fn onDetach(ctx: KoraContext, nodeId: i32) -> void:
+        return
+
+class DetailGroupBodyRunnable implements Runnable:
+    var ctx: KoraContext
+
+    init(ctx: KoraContext):
+        self.ctx = ctx
+
+    override fn run() -> void:
+        ToggleButton.create(ctx, "Day", false, Button.VARIANT_TONAL, Md3eStyle.SIZE_S, -1, -1, Button.SHAPE_ROUND, true, null)
+        ToggleButton.create(ctx, "Week", true, Button.VARIANT_TONAL, Md3eStyle.SIZE_S, -1, -1, Button.SHAPE_ROUND, true, null)
+        ToggleButton.create(ctx, "Month", false, Button.VARIANT_TONAL, Md3eStyle.SIZE_S, -1, -1, Button.SHAPE_ROUND, true, null)
+
+class DetailFabMenuBodyRunnable implements Runnable:
+    var ctx: KoraContext
+
+    init(ctx: KoraContext):
+        self.ctx = ctx
+
+    override fn run() -> void:
+        FabMenu.item(ctx, "Write note", Symbol.EDIT, null)
+        FabMenu.item(ctx, "New event", Symbol.CALENDAR_MONTH, null)
+
+object ComponentDetailPage:
+    static fn sectionCard(ctx: KoraContext, title: String) -> i32:
+        val card = Card.create(ctx, Card.VARIANT_FILLED, 16.0f, 24.0f, null, false, -2.0f, -1.0f, null)
+        ctx.pool.setSize(card, -2.0f, -1.0f)
+        ctx.pushParent(card)
+        val col = KoraLayout.column(ctx, gapDp = 12.0f)
+        ctx.pool.setSize(col, -2.0f, -1.0f)
+        ctx.pushParent(col)
+        Text.create(ctx, title, typeRole = Md3eStyle.TYPE_TITLE_SMALL, colorRole = Md3eStyle.ROLE_PRIMARY)
+        return card
+
+    static fn endSectionCard(ctx: KoraContext) -> void:
+        ctx.popParent()
+        ctx.popParent()
+
+    @kora_component
+    @kora_error_boundary
+    static fn build(
+        ctx: KoraContext,
+        componentId: i32,
+        snackHostId: i32,
+        dateDialogId: i32,
+        timeDialogId: i32,
+        onShowAbout: Runnable,
+        onShowTheme: Runnable
+    ) -> i32:
+        val item = CatalogData.findById(componentId)
+        val scroll = KoraLayout.vScroll(ctx)
+        ctx.pool.setSize(scroll, -2.0f, -2.0f)
+        ctx.pushParent(scroll)
+        defer ctx.popParent()
+
+        val col = KoraLayout.column(ctx, gapDp = 16.0f, padDp = 0.0f)
+        ctx.pool.setSize(col, -2.0f, -1.0f)
+        ctx.pool.setPadding(col, ctx.dp(16.0f), ctx.dp(8.0f), ctx.dp(16.0f), ctx.dp(48.0f))
+        ctx.pushParent(col)
+
+        # Hero icon surface (mirrors Google Component.kt)
+        val heroBox = Surface.create(ctx, Md3eStyle.ROLE_SURFACE_CONTAINER, 28.0f, 0.0f, 0.0f, 0, 24.0f, 0, null, null)
+        ctx.pool.setSize(heroBox, -2.0f, -1.0f)
+        ctx.pushParent(heroBox)
+        val heroCol = KoraLayout.column(ctx, gapDp = 10.0f, align = NodePool.AL_CENTER)
+        ctx.pool.setSize(heroCol, -2.0f, -1.0f)
+        ctx.pushParent(heroCol)
+        val heroArt = ctx.pool.alloc(NodePool.NK_CUSTOM)
+        ctx.pool.setDelegate(heroArt, DetailHeroIconDelegate(item))
+        ctx.attachToParent(heroArt)
+        if item.isExpressive:
+            Badge.label(ctx, "Expressive", Md3eStyle.ROLE_PRIMARY_CONTAINER, Md3eStyle.ROLE_ON_PRIMARY_CONTAINER, 0)
+        ctx.popParent()
+        ctx.popParent()
+
+        # Plain-language description
+        KoraDetailDescription(item.description)
+
+        Divider.horizontal(ctx)
+        Text.create(ctx, "Examples", typeRole = Md3eStyle.TYPE_TITLE_MEDIUM_EMP, colorRole = Md3eStyle.ROLE_ON_SURFACE)
+
+        # Interactive live samples tailored to the selected component
+        when componentId:
+            ComponentId.BUTTONS ->
+                sectionCard(ctx, "Standard & tonal buttons")
+                val r1 = KoraLayout.flow(ctx, hGapDp = 8.0f, vGapDp = 8.0f)
+                ctx.pool.setSize(r1, -2.0f, -1.0f)
+                ctx.pushParent(r1)
+                Button.create(ctx, "Filled", Button.VARIANT_FILLED, Md3eStyle.SIZE_S, Symbol.SEND, -1, Button.SHAPE_ROUND, true, null)
+                Button.create(ctx, "Tonal", Button.VARIANT_TONAL, Md3eStyle.SIZE_S, -1, -1, Button.SHAPE_ROUND, true, null)
+                Button.create(ctx, "Outlined", Button.VARIANT_OUTLINED, Md3eStyle.SIZE_S, -1, -1, Button.SHAPE_ROUND, true, null)
+                ctx.popParent()
+                val r2 = KoraLayout.row(ctx, gapDp = 8.0f)
+                ctx.pushParent(r2)
+                ToggleButton.create(ctx, "Bookmark", true, Button.VARIANT_TONAL, Md3eStyle.SIZE_S, Symbol.BOOKMARK, Symbol.BOOKMARK, Button.SHAPE_ROUND, true, null)
+                Button.create(ctx, "Text", Button.VARIANT_TEXT, Md3eStyle.SIZE_S, -1, -1, Button.SHAPE_ROUND, true, null)
+                ctx.popParent()
+                endSectionCard(ctx)
+                sectionCard(ctx, "Icon & split buttons")
+                val r3 = KoraLayout.row(ctx, gapDp = 10.0f, crossAlign = NodePool.AL_CENTER)
+                ctx.pushParent(r3)
+                IconButton.create(ctx, Symbol.FAVORITE, IconButton.VARIANT_FILLED, Md3eStyle.SIZE_M, IconButton.WIDTH_DEFAULT, true, true, "Like", null)
+                IconToggleButton.create(ctx, Symbol.STAR, false, Symbol.STAR, IconButton.VARIANT_TONAL, Md3eStyle.SIZE_M, IconButton.WIDTH_DEFAULT, true, "Star", null)
+                SplitButton.create(ctx, "Save", Button.VARIANT_FILLED, Md3eStyle.SIZE_S, Symbol.CHECK, false, null, null)
+                ctx.popParent()
+                endSectionCard(ctx)
+
+            ComponentId.BUTTON_GROUPS ->
+                sectionCard(ctx, "Connected button group")
+                ButtonGroup.connected(ctx, Md3eStyle.SIZE_S, 2.0f, true, DetailGroupBodyRunnable(ctx))
+                endSectionCard(ctx)
+                sectionCard(ctx, "Single & multi choice")
+                val singleLbls = ArrayList()
+                singleLbls.add("List")
+                singleLbls.add("Grid")
+                singleLbls.add("Map")
+                SingleChoiceSegmentedButtonRow.create(ctx, singleLbls, 0, null, null)
+                val multiLbls = ArrayList()
+                multiLbls.add("Bold")
+                multiLbls.add("Italic")
+                multiLbls.add("Underline")
+                val initMulti = [true, false, false]
+                MultiChoiceSegmentedButtonRow.create(ctx, multiLbls, initMulti, null, null)
+                endSectionCard(ctx)
+
+            ComponentId.CARDS ->
+                val ec = Card.create(ctx, Card.VARIANT_ELEVATED, 16.0f, 12.0f, null, true, -2.0f, -1.0f, null)
+                ctx.pushParent(ec)
+                val ecc = KoraLayout.column(ctx, gapDp = 4.0f)
+                ctx.pushParent(ecc)
+                Text.create(ctx, "Elevated card", typeRole = Md3eStyle.TYPE_TITLE_SMALL, colorRole = Md3eStyle.ROLE_ON_SURFACE)
+                Text.create(ctx, "Soft separation over the page background.", typeRole = Md3eStyle.TYPE_BODY_SMALL, colorRole = Md3eStyle.ROLE_ON_SURFACE_VARIANT)
+                ctx.popParent()
+                ctx.popParent()
+
+                val fc = Card.create(ctx, Card.VARIANT_FILLED, 16.0f, 12.0f, null, true, -2.0f, -1.0f, null)
+                ctx.pushParent(fc)
+                val fcc = KoraLayout.column(ctx, gapDp = 4.0f)
+                ctx.pushParent(fcc)
+                Text.create(ctx, "Filled card", typeRole = Md3eStyle.TYPE_TITLE_SMALL, colorRole = Md3eStyle.ROLE_ON_SURFACE)
+                Text.create(ctx, "Subtle tonal fill for grouped stories or actions.", typeRole = Md3eStyle.TYPE_BODY_SMALL, colorRole = Md3eStyle.ROLE_ON_SURFACE_VARIANT)
+                ctx.popParent()
+                ctx.popParent()
+
+                val oc = Card.create(ctx, Card.VARIANT_OUTLINED, 16.0f, 12.0f, null, true, -2.0f, -1.0f, null)
+                ctx.pushParent(oc)
+                val occ = KoraLayout.column(ctx, gapDp = 4.0f)
+                ctx.pushParent(occ)
+                Text.create(ctx, "Outlined card", typeRole = Md3eStyle.TYPE_TITLE_SMALL, colorRole = Md3eStyle.ROLE_ON_SURFACE)
+                Text.create(ctx, "Crisp hairline border matching the component index.", typeRole = Md3eStyle.TYPE_BODY_SMALL, colorRole = Md3eStyle.ROLE_ON_SURFACE_VARIANT)
+                ctx.popParent()
+                ctx.popParent()
+
+            ComponentId.CAROUSEL ->
+                val cTitle = KoraLayout.column(ctx, gapDp = 8.0f, padDp = 0.0f)
+                ctx.pool.setSize(cTitle, -2.0f, -1.0f)
+                ctx.pushParent(cTitle)
+                Text.create(ctx, "Multi-browse carousel", typeRole = Md3eStyle.TYPE_TITLE_SMALL, colorRole = Md3eStyle.ROLE_PRIMARY)
+                val cItems: [CarouselItemData] = [
+                    CarouselItemData("Expressive", "Lively spring motion", 0, 0, Symbol.ANIMATION, "NEW", MaterialShapesLib.SHAPE_FLOWER),
+                    CarouselItemData("35 Shapes", "Organic contours", 0, 0, Symbol.WAND_STARS, "", MaterialShapesLib.SHAPE_COOKIE_7_SIDED),
+                    CarouselItemData("212 Icons", "Rounded symbol set", 0, 0, Symbol.CATEGORY, "", MaterialShapesLib.SHAPE_BURST),
+                    CarouselItemData("Dynamic Color", "Light & dark palettes", 0, 0, Symbol.PALETTE, "", MaterialShapesLib.SHAPE_ARCH),
+                    CarouselItemData("Adaptive", "Phones & tablets", 0, 0, Symbol.TABLET, "", MaterialShapesLib.SHAPE_CLOVER_4_LEAF)
+                ]
+                val cState = CarouselState(cItems, 0)
+                Carousel.create(ctx, cState, 200.0f, 240.0f, 8.0f, 28.0f, true)
+                ctx.popParent()
+
+            ComponentId.CHECKBOXES ->
+                sectionCard(ctx, "Selection states")
+                Checkbox.create(ctx, Checkbox.STATE_INDETERMINATE, "Select all", true, null)
+                Checkbox.create(ctx, Checkbox.STATE_ON, "Dynamic color", true, null)
+                Checkbox.create(ctx, Checkbox.STATE_OFF, "Expressive motion", true, null)
+                Checkbox.create(ctx, Checkbox.STATE_ON, "Disabled option", false, null)
+                endSectionCard(ctx)
+
+            ComponentId.CHIPS ->
+                sectionCard(ctx, "Filter, assist & suggestion")
+                val cr1 = KoraLayout.flow(ctx, hGapDp = 8.0f, vGapDp = 8.0f)
+                ctx.pool.setSize(cr1, -2.0f, -1.0f)
+                ctx.pushParent(cr1)
+                Chip.filter(ctx, "Expressive", true, Symbol.WAND_STARS, null)
+                Chip.filter(ctx, "Featured", false, -1, null)
+                Chip.assist(ctx, "Share", Symbol.SHARE, DetailSnackRunnable(ctx, snackHostId, "Ready to share"))
+                Chip.suggestion(ctx, "Dark mode", Symbol.DARK_MODE, DetailToggleDarkRunnable(ctx))
+                ctx.popParent()
+                endSectionCard(ctx)
+                sectionCard(ctx, "Input & people")
+                val inputChipIds = [-1, -1, -1]
+                val cr2 = KoraLayout.flow(ctx, hGapDp = 8.0f, vGapDp = 8.0f)
+                ctx.pool.setSize(cr2, -2.0f, -1.0f)
+                ctx.pushParent(cr2)
+                inputChipIds[0] = Chip.input(ctx, "Design", false, Symbol.PALETTE, DetailChipDismissRunnable(ctx, cr2, inputChipIds, 0), null)
+                inputChipIds[1] = Chip.input(ctx, "Motion", true, -1, DetailChipDismissRunnable(ctx, cr2, inputChipIds, 1), null)
+                inputChipIds[2] = Chip.people(ctx, "Maya Lin", "ML", false, DetailChipDismissRunnable(ctx, cr2, inputChipIds, 2))
+                ctx.popParent()
+                Button.create(ctx, "Restore chips", Button.VARIANT_TONAL, Md3eStyle.SIZE_XS, Symbol.UNDO, -1, Button.SHAPE_ROUND, true, DetailChipsRestoreRunnable(ctx, cr2, inputChipIds))
+                endSectionCard(ctx)
+
+            ComponentId.DATE_PICKERS ->
+                sectionCard(ctx, "Inline calendar & input")
+                val dLbl = Text.create(ctx, "Choose a date below", typeRole = Md3eStyle.TYPE_BODY_SMALL, colorRole = Md3eStyle.ROLE_PRIMARY)
+                DatePicker.create(ctx, DetailDateListener(ctx, dLbl))
+                Divider.horizontal(ctx)
+                DateInput.create(ctx, "Event date", 1900, 2100, DetailDateListener(ctx, dLbl))
+                Button.create(ctx, "Open date dialog", Button.VARIANT_TONAL, Md3eStyle.SIZE_S, Symbol.CALENDAR_MONTH, -1, Button.SHAPE_ROUND, true, DetailOpenDialogRunnable(ctx, 0, dateDialogId, timeDialogId))
+                endSectionCard(ctx)
+
+            ComponentId.DIALOGS_SHEETS ->
+                sectionCard(ctx, "Prompts & supplementary sheets")
+                val dr = KoraLayout.flow(ctx, hGapDp = 8.0f, vGapDp = 8.0f)
+                ctx.pool.setSize(dr, -2.0f, -1.0f)
+                ctx.pushParent(dr)
+                Button.create(ctx, "Open Dialog", Button.VARIANT_FILLED, Md3eStyle.SIZE_S, Symbol.INFO, -1, Button.SHAPE_ROUND, true, DetailRunDelegate(onShowAbout))
+                Button.create(ctx, "Theme Sheet", Button.VARIANT_TONAL, Md3eStyle.SIZE_S, Symbol.PALETTE, -1, Button.SHAPE_ROUND, true, DetailRunDelegate(onShowTheme))
+                ctx.popParent()
+                Button.create(ctx, "Show Snackbar", Button.VARIANT_TONAL, Md3eStyle.SIZE_S, Symbol.NOTIFICATIONS, -1, Button.SHAPE_ROUND, true, DetailSnackRunnable(ctx, snackHostId, "Saved your changes"))
+                endSectionCard(ctx)
+
+            ComponentId.FABS_MENU ->
+                sectionCard(ctx, "Floating action buttons")
+                val fr = KoraLayout.row(ctx, gapDp = 12.0f, crossAlign = NodePool.AL_CENTER)
+                ctx.pushParent(fr)
+                Fab.create(ctx, Symbol.ADD, Md3eStyle.SIZE_S, Md3eStyle.ROLE_PRIMARY_CONTAINER, Md3eStyle.ROLE_ON_PRIMARY_CONTAINER, "Add", null)
+                Fab.create(ctx, Symbol.EDIT, Md3eStyle.SIZE_M, Md3eStyle.ROLE_SECONDARY_CONTAINER, Md3eStyle.ROLE_ON_SECONDARY_CONTAINER, "Edit", null)
+                ExtendedFab.create(ctx, Symbol.ADD, "Create", Md3eStyle.SIZE_S, Md3eStyle.ROLE_PRIMARY_CONTAINER, Md3eStyle.ROLE_ON_PRIMARY_CONTAINER, null)
+                ctx.popParent()
+                Divider.horizontal(ctx)
+                FabMenu.create(ctx, false, Symbol.ADD, DetailFabMenuBodyRunnable(ctx))
+                endSectionCard(ctx)
+
+            ComponentId.ICONS ->
+                sectionCard(ctx, "Sample rounded icons")
+                val icLbl = Text.create(ctx, "Tap an icon to inspect. Browse all 212 in the Motion tab.", typeRole = Md3eStyle.TYPE_BODY_SMALL, colorRole = Md3eStyle.ROLE_ON_SURFACE_VARIANT)
+                val symSample = [
+                    Symbol.HOME, Symbol.SEARCH, Symbol.FAVORITE, Symbol.STAR, Symbol.SETTINGS, Symbol.PERSON,
+                    Symbol.MAIL, Symbol.NOTIFICATIONS, Symbol.CALENDAR_MONTH, Symbol.SCHEDULE, Symbol.PALETTE, Symbol.ANIMATION,
+                    Symbol.MUSIC_NOTE, Symbol.HEADPHONES, Symbol.DOWNLOAD, Symbol.SHARE, Symbol.EDIT, Symbol.CHECK_CIRCLE
+                ]
+                var si = 0
+                while si < symSample.length:
+                    val ir = KoraLayout.row(ctx, gapDp = 6.0f)
+                    ctx.pool.setSize(ir, -2.0f, -1.0f)
+                    ctx.pushParent(ir)
+                    var c = 0
+                    while c < 6 && si + c < symSample.length:
+                        val tid = ctx.pool.alloc(NodePool.NK_CUSTOM)
+                        ctx.pool.setDelegate(tid, DetailIconMiniDelegate(symSample[si + c], (si % 12) == 0, icLbl))
+                        ctx.pool.setFlag(tid, (NodePool.NF_INTERACTIVE | NodePool.NF_CLICKABLE), true)
+                        ctx.attachToParent(tid)
+                        KoraLayout.setWeight(ctx, tid, 1.0f)
+                        c += 1
+                    ctx.popParent()
+                    si += 6
+                endSectionCard(ctx)
+
+            ComponentId.LISTS ->
+                sectionCard(ctx, "Grouped list items")
+                val lg = KoraLayout.column(ctx, gapDp = 2.0f)
+                ctx.pool.setSize(lg, -2.0f, -1.0f)
+                ctx.pushParent(lg)
+                SegmentedListItem.create(ctx, 0, 3, "Maya Lin", "Spring motion study", "", -1, "ML", -1, "9:42", true, true, null, 16.0f, 4.0f)
+                SegmentedListItem.create(ctx, 1, 3, "Alex Park", "Color palette review", "", -1, "AP", -1, "8:15", false, true, null, 16.0f, 4.0f)
+                SegmentedListItem.create(ctx, 2, 3, "Design Team", "Weekly critique notes", "", -1, "DT", -1, "Mon", false, true, null, 16.0f, 4.0f)
+                ctx.popParent()
+                Divider.horizontal(ctx)
+                val swState = SwipeToDismissState(null, null, null)
+                val sw = SwipeToDismissBox.create(ctx, swState, true, true, Symbol.ARCHIVE, Symbol.DELETE, 0, 0, "Archive", "Delete", 16.0f, 0.36f, null)
+                ctx.pushParent(sw)
+                ListItem.create(ctx, "Swipeable row", "Drag left or right for actions", "", Symbol.INBOX, "", -1, "", false, true, null, null)
+                ctx.popParent()
+                Button.create(ctx, "Reset row", Button.VARIANT_TONAL, Md3eStyle.SIZE_XS, Symbol.UNDO, -1, Button.SHAPE_ROUND, true, DetailSwipeResetRunnable(swState))
+                endSectionCard(ctx)
+
+            ComponentId.LOADING_PROGRESS ->
+                sectionCard(ctx, "Expressive indicators")
+                val ir = KoraLayout.row(ctx, gapDp = 16.0f, mainAlign = NodePool.AL_SPACE_AROUND, crossAlign = NodePool.AL_CENTER)
+                ctx.pool.setSize(ir, -2.0f, -1.0f)
+                ctx.pushParent(ir)
+                ContainedLoadingIndicator.createDeterminate(ctx, 0.68f, 48.0f, Md3eStyle.ROLE_ON_PRIMARY_CONTAINER, Md3eStyle.ROLE_PRIMARY_CONTAINER)
+                LoadingIndicator.createDeterminate(ctx, 0.68f, 48.0f, Md3eStyle.ROLE_PRIMARY, 0)
+                CircularWavyProgress.determinate(ctx, 0.68f, 48.0f, Md3eStyle.ROLE_PRIMARY, Md3eStyle.ROLE_SECONDARY_CONTAINER)
+                CircularProgressIndicator.determinate(ctx, 0.68f, 40.0f, 4.0f, Md3eStyle.ROLE_SECONDARY, Md3eStyle.ROLE_SECONDARY_CONTAINER, 4.0f)
+                ctx.popParent()
+                LinearWavyProgress.determinate(ctx, 0.68f, false, Md3eStyle.ROLE_PRIMARY, Md3eStyle.ROLE_SECONDARY_CONTAINER)
+                LinearProgressIndicator.determinate(ctx, 0.68f, 4.0f, Md3eStyle.ROLE_SECONDARY, Md3eStyle.ROLE_SECONDARY_CONTAINER, 4.0f, true)
+                endSectionCard(ctx)
+
+            ComponentId.MENUS ->
+                sectionCard(ctx, "Dropdown & popup menus")
+                val ddOpts = ArrayList()
+                ddOpts.add("Expressive")
+                ddOpts.add("Standard")
+                ddOpts.add("Reduced")
+                ExposedDropdownMenu.create(ctx, "Motion preference", ddOpts, 0, null)
+                Divider.horizontal(ctx)
+                val mItems = ArrayList()
+                mItems.add(KoraMenuItem.of(0, "Rename", Symbol.EDIT, 0))
+                mItems.add(KoraMenuItem.of(1, "Share", Symbol.SHARE, 0))
+                mItems.add(KoraMenuItem.of(2, "Delete", Symbol.DELETE, 1))
+                val menuId = KoraMenu.create(ctx, mItems, KoraMenu.STANDARD, false, null)
+                ctx.pool.removeChild(menuId)
+                Button.create(ctx, "Show menu", Button.VARIANT_TONAL, Md3eStyle.SIZE_S, Symbol.MORE_VERT, -1, Button.SHAPE_ROUND, true, DetailToggleMenuRunnable(ctx, menuId))
+                ctx.attachToParent(menuId)
+                val tipId = Tooltip.rich(ctx, "Quick tip", "Tooltips explain controls briefly without interrupting flow.", "Got it", null, false)
+                Button.create(ctx, "Toggle tooltip", Button.VARIANT_TONAL, Md3eStyle.SIZE_XS, Symbol.INFO, -1, Button.SHAPE_ROUND, true, DetailTooltipRunnable(ctx, tipId))
+                endSectionCard(ctx)
+
+            ComponentId.NAVIGATION ->
+                sectionCard(ctx, "Navigation bars")
+                val navItems = ArrayList()
+                navItems.add(NavDestination.of("Home", Symbol.HOME))
+                navItems.add(NavDestination.of("Explore", Symbol.EXPLORE))
+                navItems.add(NavDestination.of("Saved", Symbol.BOOKMARK))
+                FloatingNavigationBar.create(ctx, navItems, 0, false, null)
+                NavigationBar.create(ctx, navItems, 1, null)
+                val railBox = KoraLayout.box(ctx, padDp = 0.0f, wDp = -2.0f, hDp = 332.0f)
+                ctx.pool.setFlag(railBox, NodePool.NF_CLIP, true)
+                ctx.pushParent(railBox)
+                NavigationRail.create(ctx, navItems, 0, Symbol.ADD, null, null)
+                ctx.popParent()
+                endSectionCard(ctx)
+
+            ComponentId.SEARCH ->
+                sectionCard(ctx, "Search bar & suggestions")
+                val sugs = ArrayList()
+                sugs.add("Buttons")
+                sugs.add("Carousel")
+                sugs.add("Sliders")
+                sugs.add("Time Picker")
+                SearchBar.create(ctx, "Search components...", Symbol.TUNE, sugs, null, null)
+                endSectionCard(ctx)
+
+            ComponentId.SLIDERS ->
+                sectionCard(ctx, "Continuous & range sliders")
+                val sLbl = Text.create(ctx, "Value: 64%", typeRole = Md3eStyle.TYPE_BODY_SMALL, colorRole = Md3eStyle.ROLE_PRIMARY)
+                Slider.create(ctx, 0.64f, 0.0f, 1.0f, 0, true, true, DetailSliderListener(ctx, sLbl))
+                Divider.horizontal(ctx)
+                val rLbl = Text.create(ctx, "Range: 25% – 75%", typeRole = Md3eStyle.TYPE_BODY_SMALL, colorRole = Md3eStyle.ROLE_PRIMARY)
+                RangeSlider.create(ctx, 0.25f, 0.75f, 0.0f, 1.0f, true, DetailRangeListener(ctx, rLbl))
+                endSectionCard(ctx)
+
+            ComponentId.SWITCH_RADIO ->
+                sectionCard(ctx, "Switches")
+                Switch.create(ctx, true, true, "With thumb icons", true, null)
+                Switch.create(ctx, false, false, "Clean thumb", true, null)
+                Switch.create(ctx, true, true, "Disabled", false, null)
+                endSectionCard(ctx)
+                sectionCard(ctx, "Radio buttons")
+                val rg = DetailRadioGroup(ctx)
+                rg.ids[0] = RadioButton.create(ctx, true, "Light", true, DetailRadioRunnable(rg, 0))
+                rg.ids[1] = RadioButton.create(ctx, false, "Dark", true, DetailRadioRunnable(rg, 1))
+                rg.ids[2] = RadioButton.create(ctx, false, "System default", true, DetailRadioRunnable(rg, 2))
+                endSectionCard(ctx)
+
+            ComponentId.TABS ->
+                sectionCard(ctx, "Primary & secondary tabs")
+                val pTabs = ArrayList()
+                pTabs.add(NavDestination.of("Overview", Symbol.HOME))
+                pTabs.add(NavDestination.of("Activity", Symbol.NOTIFICATIONS))
+                pTabs.add(NavDestination.of("Files", Symbol.FOLDER))
+                TabRow.createPrimary(ctx, pTabs, 0, null)
+                val sTabs = ArrayList()
+                sTabs.add(NavDestination.of("Recent", Symbol.SCHEDULE))
+                sTabs.add(NavDestination.of("Starred", Symbol.STAR))
+                TabRow.createSecondary(ctx, sTabs, 0, null)
+                endSectionCard(ctx)
+
+            ComponentId.TEXT_FIELDS ->
+                Text.create(ctx, "Connected tonal fields", typeRole = Md3eStyle.TYPE_TITLE_SMALL, colorRole = Md3eStyle.ROLE_PRIMARY)
+                val tfGrp = KoraLayout.column(ctx, gapDp = 2.0f)
+                ctx.pool.setSize(tfGrp, -2.0f, -1.0f)
+                ctx.pushParent(tfGrp)
+                val tfName = TextFieldState("Maya Lin", "Display Name", "Enter your name")
+                tfName.leadingIcon = Symbol.PERSON
+                tfName.showClearButton = true
+                TextField.tonalConnected(ctx, tfName, 0, 2, -2.0f)
+
+                val tfMail = TextFieldState("maya@kora.app", "Email", "you@domain.com")
+                tfMail.leadingIcon = Symbol.MAIL
+                tfMail.showClearButton = true
+                TextField.tonalConnected(ctx, tfMail, 1, 2, -2.0f)
+                ctx.popParent()
+
+                sectionCard(ctx, "Classic variants")
+                val tfFilled = TextFieldState("Alex Park", "Filled", "Enter text")
+                tfFilled.leadingIcon = Symbol.PERSON
+                TextField.create(ctx, tfFilled, widthDp = -2.0f)
+
+                val tfOut = TextFieldState("Outlined sample", "Outlined", "Enter text")
+                OutlinedTextField.create(ctx, tfOut, widthDp = -2.0f)
+
+                val tfPass = TextFieldState("secret123", "Password", "Enter password")
+                tfPass.leadingIcon = Symbol.LOCK
+                SecureTextField.create(ctx, tfPass, false, -2.0f)
+                endSectionCard(ctx)
+
+            ComponentId.TIME_PICKER ->
+                val tpCol = KoraLayout.column(ctx, gapDp = 12.0f, padDp = 0.0f, align = NodePool.AL_CENTER)
+                ctx.pool.setSize(tpCol, -2.0f, -1.0f)
+                ctx.pushParent(tpCol)
+                val tpHead = KoraLayout.column(ctx, gapDp = 4.0f, padDp = 0.0f)
+                ctx.pool.setSize(tpHead, -2.0f, -1.0f)
+                ctx.pushParent(tpHead)
+                Text.create(ctx, "Dial, input & scroll modes", typeRole = Md3eStyle.TYPE_TITLE_SMALL, colorRole = Md3eStyle.ROLE_PRIMARY)
+                val tLbl = Text.create(ctx, "Selected: 9:30 AM", typeRole = Md3eStyle.TYPE_BODY_SMALL, colorRole = Md3eStyle.ROLE_ON_SURFACE_VARIANT)
+                ctx.popParent()
+                val mr = KoraLayout.row(ctx, gapDp = 8.0f, mainAlign = NodePool.AL_CENTER)
+                ctx.pushParent(mr)
+                val tpModeState = DetailTimeModeState(ctx, -1)
+                tpModeState.btnIds[0] = Button.create(ctx, "Dial", Button.VARIANT_FILLED, Md3eStyle.SIZE_XS, Symbol.SCHEDULE, -1, Button.SHAPE_ROUND, true, DetailTimeModeRunnable(tpModeState, TimePicker.MODE_DIAL))
+                tpModeState.btnIds[1] = Button.create(ctx, "Input", Button.VARIANT_TONAL, Md3eStyle.SIZE_XS, Symbol.KEYBOARD, -1, Button.SHAPE_ROUND, true, DetailTimeModeRunnable(tpModeState, TimePicker.MODE_INPUT))
+                tpModeState.btnIds[2] = Button.create(ctx, "Scroll", Button.VARIANT_TONAL, Md3eStyle.SIZE_XS, Symbol.UNFOLD_MORE, -1, Button.SHAPE_ROUND, true, DetailTimeModeRunnable(tpModeState, TimePicker.MODE_SCROLL))
+                ctx.popParent()
+                val tpId = TimePicker.create(ctx, TimePicker.MODE_DIAL, 9, 30, false, DetailTimeListener(ctx, tLbl))
+                tpModeState.pickerId = tpId
+                TimePicker.setOnModeChanged(ctx, tpId, DetailTimeModeSyncRunnable(tpModeState))
+                Button.create(ctx, "Open time dialog", Button.VARIANT_TONAL, Md3eStyle.SIZE_S, Symbol.ALARM, -1, Button.SHAPE_ROUND, true, DetailOpenDialogRunnable(ctx, 1, dateDialogId, timeDialogId))
+                ctx.popParent()
+
+            ComponentId.TOOLBARS ->
+                val tbCol = KoraLayout.column(ctx, gapDp = 16.0f, padDp = 0.0f)
+                ctx.pool.setSize(tbCol, -2.0f, -1.0f)
+                ctx.pushParent(tbCol)
+
+                Text.create(ctx, "Standard floating toolbar", typeRole = Md3eStyle.TYPE_TITLE_SMALL, colorRole = Md3eStyle.ROLE_PRIMARY)
+                val ftStdWrap = KoraLayout.row(ctx, gapDp = 0.0f, mainAlign = NodePool.AL_CENTER)
+                ctx.pool.setSize(ftStdWrap, -2.0f, -1.0f)
+                ctx.pushParent(ftStdWrap)
+                val stdActs = ArrayList()
+                stdActs.add(ToolbarAction.of(Symbol.EDIT, "Edit"))
+                stdActs.add(ToolbarAction.of(Symbol.SHARE, "Share"))
+                stdActs.add(ToolbarAction.of(Symbol.BOOKMARK, "Save"))
+                val stdListener = DetailToolbarToggleListener(ctx)
+                val stdTbId = FloatingToolbar.create(ctx, stdActs, false, false, Symbol.ADD, stdListener, null)
+                stdListener.toolbarId = stdTbId
+                ctx.popParent()
+
+                Text.create(ctx, "Vibrant floating toolbar", typeRole = Md3eStyle.TYPE_TITLE_SMALL, colorRole = Md3eStyle.ROLE_PRIMARY)
+                val ftVibWrap = KoraLayout.row(ctx, gapDp = 0.0f, mainAlign = NodePool.AL_CENTER)
+                ctx.pool.setSize(ftVibWrap, -2.0f, -1.0f)
+                ctx.pushParent(ftVibWrap)
+                val vibActs = ArrayList()
+                vibActs.add(ToolbarAction.of(Symbol.EDIT, "Edit"))
+                vibActs.add(ToolbarAction.of(Symbol.SHARE, "Share"))
+                vibActs.add(ToolbarAction.of(Symbol.BOOKMARK, "Save"))
+                val vibListener = DetailToolbarToggleListener(ctx)
+                val vibTbId = FloatingToolbar.create(ctx, vibActs, true, false, Symbol.EDIT, vibListener, null)
+                vibListener.toolbarId = vibTbId
+                ctx.popParent()
+
+                Text.create(ctx, "Docked toolbar", typeRole = Md3eStyle.TYPE_TITLE_SMALL, colorRole = Md3eStyle.ROLE_PRIMARY)
+                val dActs = ArrayList()
+                dActs.add(ToolbarAction.of(Symbol.EDIT, "Edit"))
+                dActs.add(ToolbarAction.of(Symbol.SHARE, "Share"))
+                dActs.add(ToolbarAction.of(Symbol.BOOKMARK, "Save"))
+                dActs.add(ToolbarAction.of(Symbol.MORE_VERT, "More"))
+                val dockedWrap = Surface.create(ctx, Md3eStyle.ROLE_SURFACE_CONTAINER, 16.0f, 0.0f, 0.0f, 0, 0.0f, 0, null, null)
+                ctx.pool.setSize(dockedWrap, -2.0f, -1.0f)
+                ctx.pushParent(dockedWrap)
+                val dockedListener = DetailToolbarToggleListener(ctx)
+                val dockedId = DockedToolbar.create(ctx, dActs, Symbol.ADD, DockedToolbar.FAB_CENTER, dockedListener, null)
+                dockedListener.toolbarId = dockedId
+                ctx.popParent()
+
+                ctx.popParent()
+
+            else ->
+                sectionCard(ctx, "Duration wheel picker")
+                val wLbl = Text.create(ctx, "Timer: 15 min", typeRole = Md3eStyle.TYPE_BODY_SMALL, colorRole = Md3eStyle.ROLE_PRIMARY)
+                val items = ["Off", "05", "15", "30", "45", "60"]
+                val ws = ScrollFieldState(items, 2, false, 1)
+                ws.onSelected = DetailWheelRunnable(ctx, ws, wLbl)
+                ScrollField.create(ctx, ws, "Duration", "min", 128.0f)
+                endSectionCard(ctx)
+
+        ctx.popParent()
+        return scroll

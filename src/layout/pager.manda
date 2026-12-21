@@ -1,0 +1,850 @@
+package kora.layout
+
+import:
+    android:
+        graphics.Canvas
+        os.SystemClock
+        view: MotionEvent, ViewConfiguration
+        widget.EdgeEffect
+    kora:
+        core: BoundsConst, HeightBounds, KoraContext, KoraHostView, NodeDelegate, NodePool, Size2i, WidthBounds
+        motion: DecayMath, SpringMath
+    std.col
+
+interface PageChangeListener:
+    fn onPageChanged(page: i32) -> void
+
+@kora_state
+class PagerState:
+    var adapter: KeyedAdapter = null
+    var horizontal: bool = true
+    var looping: bool = false
+    var snap: bool = true
+
+    var pageW: i32 = 0
+    var pageH: i32 = 0
+    var lastLayoutPageW: i32 = -1
+    var lastLayoutPageH: i32 = -1
+    var scrollPos: f32 = 0.0f
+    var currentPage: i32 = 0
+    var listener: PageChangeListener = null
+
+    var hasDown: bool = false
+    var axisClaimed: bool = false
+    var axisRejected: bool = false
+    var downRawX: f32 = 0.0f
+    var downRawY: f32 = 0.0f
+    var lastRawX: f32 = 0.0f
+    var lastRawY: f32 = 0.0f
+    var touchSlopPx: f32 = 0.0f
+    var maxFlingVelPx: f32 = 0.0f
+    var velEst: VelocityEstimator = VelocityEstimator()
+
+    var springActive: bool = false
+    var springTargetPos: f32 = 0.0f
+    var springVel: f32 = 0.0f
+
+    var flinging: bool = false
+    var flingStartMs: i64 = 0
+    var flingStartPos: f32 = 0.0f
+    var flingVel: f32 = 0.0f
+    var flingTotalDist: f32 = 0.0f
+    var flingDurMs: i64 = 0
+
+    var stretchStart: f32 = 0.0f
+    var stretchEnd: f32 = 0.0f
+    var stretchVelStart: f32 = 0.0f
+    var stretchVelEnd: f32 = 0.0f
+    var pullStartPx: f32 = 0.0f
+    var pullEndPx: f32 = 0.0f
+    var edgeStart: EdgeEffect = null
+    var edgeEnd: EdgeEffect = null
+
+    # Active virtual slots
+    var activeSlots: IntList = IntList(8)
+    var activeNodes: IntList = IntList(8)
+    var activeKinds: IntList = IntList(8)
+
+    # Recycled views by kind
+    var recyclePools: IntObjMap = IntObjMap(8)
+    var recycleKinds: IntList = IntList(8)
+
+    # Android 12+ / MD3 EdgeEffect subtle 1-axis stretch (max 2.8%, omega_n ~= 24.66 => k ~= 608, damping = 1.0).
+    static const MAX_STRETCH_SCALE: f32 = 0.028f
+    static const STRETCH_SETTLE_STIFFNESS: f32 = 608.0f
+    static const STRETCH_NATURAL_FREQ: f32 = 24.657f
+    static const STRETCH_EPS: f32 = 0.0003f
+
+    init(isHorizontal: bool, isLooping: bool, isSnap: bool):
+        horizontal = isHorizontal
+        looping = isLooping
+        snap = isSnap
+
+    static fn wrapIndex(rawIdx: i32, count: i32) -> i32:
+        if count <= 0:
+            return 0
+        val r = rawIdx % count
+        return r < 0 ? (r + count) : r
+
+    fn pageSize() -> f32:
+        val sz = horizontal ? pageW : pageH
+        return sz > 0 ? (sz as f32) : 0.0f
+
+    fn maxScrollPx(count: i32) -> f32:
+        if looping || count <= 1:
+            return 0.0f
+        return ((count - 1) as f32) * pageSize()
+
+    fn ensureEdges(ctx: KoraContext):
+        if ctx == null || ctx.androidContext == null:
+            return
+        if edgeStart == null:
+            edgeStart = EdgeEffect(ctx.androidContext)
+        if edgeEnd == null:
+            edgeEnd = EdgeEffect(ctx.androidContext)
+        if pageW > 0 && pageH > 0:
+            edgeStart.setSize(pageW, pageH)
+            edgeEnd.setSize(pageW, pageH)
+
+    fn ensureConfig(ctx: KoraContext):
+        if touchSlopPx > 0.0f && maxFlingVelPx > 0.0f:
+            return
+        if ctx != null && ctx.androidContext != null:
+            val vc = ViewConfiguration.get(ctx.androidContext)
+            if vc != null:
+                touchSlopPx = vc.getScaledTouchSlop() as f32
+                maxFlingVelPx = vc.getScaledMaximumFlingVelocity() as f32
+        val d = (ctx != null && ctx.density > 0.0f) ? ctx.density : 1.0f
+        if touchSlopPx <= 0.0f:
+            touchSlopPx = 8.0f * d
+        val capDp = 3600.0f * d
+        if maxFlingVelPx <= 0.0f || maxFlingVelPx > capDp:
+            maxFlingVelPx = capDp
+
+    fn isArenaDragging(ctx: KoraContext) -> bool:
+        if ctx == null:
+            return false
+        val hv = ctx.hostView as? KoraHostView
+        return hv != null && hv.arena != null && hv.arena.isDragging
+
+    fn stopMotion():
+        springActive = false
+        flinging = false
+        springVel = 0.0f
+        flingVel = 0.0f
+        flingTotalDist = 0.0f
+        flingDurMs = 0
+
+    fn pushToPool(kind: i32, nodeId: i32):
+        var list = recyclePools.get(kind) as IntList
+        if list == null:
+            list = IntList(8)
+            recyclePools.put(kind, list)
+            recycleKinds.add(kind)
+        list.add(nodeId)
+
+    fn popFromPool(kind: i32) -> i32:
+        val list = recyclePools.get(kind) as IntList
+        if list == null || list.isEmpty():
+            return -1
+        return list.pop() orelse -1
+
+    fn findActiveBySlot(slot: i32) -> i32:
+        val n = activeSlots.len()
+        for i in 0..n:
+            if activeSlots.get(i) == slot:
+                return i
+        return -1
+
+    fn recycleAll(pool: NodePool):
+        var i = activeNodes.len() - 1
+        while i >= 0:
+            val nid = activeNodes.get(i)
+            val kd = activeKinds.get(i)
+            if pool.isValid(nid):
+                pool.removeChild(nid)
+                pushToPool(kd, nid)
+            i = i - 1
+        activeSlots.clear()
+        activeNodes.clear()
+        activeKinds.clear()
+
+    fn maybeRecenterLoop(count: i32):
+        if !looping || count <= 0:
+            return
+        val ps = pageSize()
+        if ps <= 0.0f:
+            return
+        val cyclePx = ps * (count as f32)
+        val limit = cyclePx * 100.0f
+        if LayoutHelper.absF(scrollPos) > limit:
+            val k = (scrollPos / cyclePx) as i32
+            if k != 0:
+                val shiftPx = (k as f32) * cyclePx
+                val shiftSlots = k * count
+                scrollPos = scrollPos - shiftPx
+                springTargetPos = springTargetPos - shiftPx
+                flingStartPos = flingStartPos - shiftPx
+                val n = activeSlots.len()
+                for i in 0..n:
+                    activeSlots.set(i, activeSlots.get(i) - shiftSlots)
+
+    fn updateCurrentPage(count: i32):
+        if count <= 0:
+            return
+        val ps = pageSize()
+        if ps <= 0.0f:
+            return
+        val rawSlot = Math.round((scrollPos / ps) as f64) as i32
+        val page = looping ? wrapIndex(rawSlot, count) : LayoutHelper.clampI(rawSlot, 0, count - 1)
+        if page != currentPage:
+            currentPage = page
+            if listener != null:
+                listener.onPageChanged(page)
+
+    fn syncPages(ctx: KoraContext, pagerId: i32):
+        val pool = ctx.pool
+        if adapter == null || !pool.isValid(pagerId):
+            return
+        val count = adapter.count()
+        val ps = pageSize()
+        if count <= 0 || ps <= 0.0f || pageW <= 0 || pageH <= 0:
+            recycleAll(pool)
+            return
+
+        if !looping:
+            scrollPos = LayoutHelper.clampF(scrollPos, 0.0f, maxScrollPx(count))
+        else:
+            maybeRecenterLoop(count)
+
+        val firstSlot = Math.floor((scrollPos / ps) as f64) as i32
+        val lastSlot = Math.floor(((scrollPos + ps - 1.0f) / ps) as f64) as i32
+        var rangeStart = firstSlot - 1
+        var rangeEnd = lastSlot + 1
+        if !looping:
+            if rangeStart < 0:
+                rangeStart = 0
+            if rangeEnd > count - 1:
+                rangeEnd = count - 1
+
+        # 1. Recycle out-of-range page slots
+        var i = activeSlots.len() - 1
+        while i >= 0:
+            val sl = activeSlots.get(i)
+            val nid = activeNodes.get(i)
+            val kd = activeKinds.get(i)
+            if sl < rangeStart || sl > rangeEnd:
+                if pool.isValid(nid):
+                    pool.removeChild(nid)
+                    pushToPool(kd, nid)
+                val last = activeSlots.len() - 1
+                if i < last:
+                    activeSlots.set(i, activeSlots.get(last))
+                    activeNodes.set(i, activeNodes.get(last))
+                    activeKinds.set(i, activeKinds.get(last))
+                activeSlots.pop() orelse -1
+                activeNodes.pop() orelse -1
+                activeKinds.pop() orelse -1
+            i = i - 1
+
+        # 2. Ensure visible + neighbor slots are bound, measured, and positioned (skip relayout when unchanged!)
+        val sizeChanged = (pageW != lastLayoutPageW) || (pageH != lastLayoutPageH)
+        val cwb = WidthBounds.exact(pageW)
+        val chb = HeightBounds.exact(pageH)
+        for sl in rangeStart..=rangeEnd:
+            var actIdx = findActiveBySlot(sl)
+            var nid = -1
+            var newlyBound = false
+            if actIdx >= 0:
+                nid = activeNodes.get(actIdx)
+            else:
+                val adapterIdx = looping ? wrapIndex(sl, count) : sl
+                val kind = adapter.kindAt(adapterIdx)
+                nid = popFromPool(kind)
+                if nid < 0 || !pool.isValid(nid):
+                    nid = adapter.createView(ctx, kind)
+                if pool.isValid(nid):
+                    adapter.bindView(ctx, nid, adapterIdx)
+                    pool.markDirty(nid, (NodePool.DF_MEASURE | NodePool.DF_LAYOUT | NodePool.DF_DRAW))
+                    pool.appendChild(pagerId, nid)
+                    activeSlots.add(sl)
+                    activeNodes.add(nid)
+                    activeKinds.add(kind)
+                    newlyBound = true
+            if pool.isValid(nid):
+                val offset = (sl as f32) * ps - scrollPos
+                if horizontal:
+                    pool.x[nid] = offset
+                    pool.y[nid] = 0.0f
+                else:
+                    pool.x[nid] = 0.0f
+                    pool.y[nid] = offset
+                if newlyBound || sizeChanged || ((pool.dirtyFlags[nid] & (NodePool.DF_MEASURE | NodePool.DF_LAYOUT)) != 0):
+                    LayoutHelper.measureNode(ctx, nid, cwb, chb)
+                    LayoutHelper.layoutNode(ctx, nid, pageW, pageH)
+
+        lastLayoutPageW = pageW
+        lastLayoutPageH = pageH
+        pool.scrollX[pagerId] = 0.0f
+        pool.scrollY[pagerId] = 0.0f
+        pool.markDirty(pagerId, (NodePool.DF_DRAW | NodePool.DF_LAYER))
+        updateCurrentPage(count)
+
+    fn pullToStretch(pullPx: f32) -> f32:
+        val ps = pageSize()
+        if pullPx <= 0.0f || ps <= 1.0f:
+            return 0.0f
+        val denom = (ps * 0.6f) as f64
+        val frac = 1.0 - Math.exp(-(pullPx as f64) / denom)
+        return LayoutHelper.clampF(MAX_STRETCH_SCALE * (frac as f32), 0.0f, MAX_STRETCH_SCALE)
+
+    fn stretchToPull(stretch: f32) -> f32:
+        val ps = pageSize()
+        if stretch <= STRETCH_EPS || ps <= 1.0f:
+            return 0.0f
+        val ratio = LayoutHelper.clampF(stretch / MAX_STRETCH_SCALE, 0.0f, 0.995f) as f64
+        return (-(ps * 0.6f) as f64 * Math.log(1.0 - ratio)) as f32
+
+    fn absorbVelocityImpulse(speedPxPerSec: f32) -> f32:
+        val spd = LayoutHelper.clampF(speedPxPerSec, 0.0f, 12000.0f)
+        val frac = 1.0 - Math.exp(-(spd as f64) / 7000.0)
+        val targetPeak = MAX_STRETCH_SCALE * 0.85f * (frac as f32)
+        return targetPeak * 2.7182818f * STRETCH_NATURAL_FREQ
+
+    fn releaseEdges():
+        pullStartPx = 0.0f
+        pullEndPx = 0.0f
+        if edgeStart != null:
+            edgeStart.onRelease()
+        if edgeEnd != null:
+            edgeEnd.onRelease()
+
+    fn handleDragDelta(ctx: KoraContext, pagerId: i32, delta: f32, crossFrac: f32):
+        if adapter == null:
+            return
+        val count = adapter.count()
+        val ps = pageSize()
+        if count <= 0 || ps <= 0.0f:
+            return
+        ensureEdges(ctx)
+        if looping:
+            scrollPos = scrollPos + delta
+            pullStartPx = 0.0f
+            pullEndPx = 0.0f
+            stretchStart = 0.0f
+            stretchEnd = 0.0f
+            stretchVelStart = 0.0f
+            stretchVelEnd = 0.0f
+            syncPages(ctx, pagerId)
+            return
+
+        var remDelta = delta
+        # Consume active overscroll stretch before scrolling content away from the edge.
+        if pullStartPx > 0.0f && remDelta > 0.0f:
+            val consumed = LayoutHelper.minF(pullStartPx, remDelta)
+            pullStartPx = pullStartPx - consumed
+            remDelta = remDelta - consumed
+            stretchStart = pullToStretch(pullStartPx)
+            if edgeStart != null:
+                edgeStart.onPullDistance(-(consumed / ps), LayoutHelper.clampF(crossFrac, 0.0f, 1.0f))
+            if pullStartPx <= 0.001f:
+                pullStartPx = 0.0f
+                stretchStart = 0.0f
+                if edgeStart != null:
+                    edgeStart.finish()
+            stretchVelStart = 0.0f
+            ctx.requestTick(pagerId)
+        elif pullEndPx > 0.0f && remDelta < 0.0f:
+            val consumed = LayoutHelper.minF(pullEndPx, -remDelta)
+            pullEndPx = pullEndPx - consumed
+            remDelta = remDelta + consumed
+            stretchEnd = pullToStretch(pullEndPx)
+            if edgeEnd != null:
+                edgeEnd.onPullDistance(-(consumed / ps), LayoutHelper.clampF(1.0f - crossFrac, 0.0f, 1.0f))
+            if pullEndPx <= 0.001f:
+                pullEndPx = 0.0f
+                stretchEnd = 0.0f
+                if edgeEnd != null:
+                    edgeEnd.finish()
+            stretchVelEnd = 0.0f
+            ctx.requestTick(pagerId)
+
+        val maxPos = maxScrollPx(count)
+        val candidate = scrollPos + remDelta
+        if candidate < 0.0f:
+            scrollPos = 0.0f
+            val over = -candidate
+            pullStartPx = pullStartPx + over
+            pullEndPx = 0.0f
+            stretchStart = pullToStretch(pullStartPx)
+            stretchEnd = 0.0f
+            stretchVelStart = 0.0f
+            stretchVelEnd = 0.0f
+            if edgeStart != null:
+                edgeStart.onPullDistance(over / ps, LayoutHelper.clampF(crossFrac, 0.0f, 1.0f))
+            ctx.requestTick(pagerId)
+        elif candidate > maxPos:
+            scrollPos = maxPos
+            val over = candidate - maxPos
+            pullEndPx = pullEndPx + over
+            pullStartPx = 0.0f
+            stretchEnd = pullToStretch(pullEndPx)
+            stretchStart = 0.0f
+            stretchVelEnd = 0.0f
+            stretchVelStart = 0.0f
+            if edgeEnd != null:
+                edgeEnd.onPullDistance(over / ps, LayoutHelper.clampF(1.0f - crossFrac, 0.0f, 1.0f))
+            ctx.requestTick(pagerId)
+        else:
+            scrollPos = candidate
+        syncPages(ctx, pagerId)
+
+    fn settleAfterRelease(ctx: KoraContext, pagerId: i32, scrollVel: f32):
+        if adapter == null:
+            return
+        val count = adapter.count()
+        val ps = pageSize()
+        if count <= 0 || ps <= 0.0f:
+            return
+        releaseEdges()
+
+        if snap:
+            val velThresh = 220.0f * ctx.density
+            val posInPages = scrollPos / ps
+            val nearest = Math.round(posInPages as f64) as i32
+            var targetSlot = nearest
+            if LayoutHelper.absF(scrollVel) > velThresh:
+                val dist = DecayMath.flingDistance(scrollVel, 0.022f, ctx.density)
+                var deltaPages = Math.round((dist / ps) as f64) as i32
+                if deltaPages == 0:
+                    deltaPages = scrollVel > 0.0f ? 1 : -1
+                deltaPages = LayoutHelper.clampI(deltaPages, -4, 4)
+                val baseSlot = scrollVel > 0.0f ? (Math.floor(posInPages as f64) as i32) : (Math.ceil(posInPages as f64) as i32)
+                targetSlot = baseSlot + deltaPages
+                if scrollVel > 0.0f && targetSlot <= baseSlot:
+                    targetSlot = baseSlot + 1
+                elif scrollVel < 0.0f && targetSlot >= baseSlot:
+                    targetSlot = baseSlot - 1
+            if !looping:
+                targetSlot = LayoutHelper.clampI(targetSlot, 0, count - 1)
+            springActive = true
+            flinging = false
+            springTargetPos = (targetSlot as f32) * ps
+            val maxEntryVel = ps * 4.5f
+            var entryVel = LayoutHelper.clampF(scrollVel, -maxEntryVel, maxEntryVel)
+            if !looping:
+                val maxPos = maxScrollPx(count)
+                if scrollPos <= 0.0f && entryVel < 0.0f:
+                    entryVel = 0.0f
+                elif scrollPos >= maxPos && entryVel > 0.0f:
+                    entryVel = 0.0f
+            springVel = entryVel
+            ctx.requestTick(pagerId)
+        else:
+            val minVel = 50.0f * ctx.density
+            if LayoutHelper.absF(scrollVel) >= minVel:
+                flingVel = scrollVel
+                flingStartPos = scrollPos
+                flingStartMs = SystemClock.uptimeMillis()
+                flingDurMs = DecayMath.flingDurationMs(scrollVel, DecayMath.DEFAULT_SCROLL_FRICTION, ctx.density)
+                flingTotalDist = DecayMath.flingDistance(scrollVel, DecayMath.DEFAULT_SCROLL_FRICTION, ctx.density)
+                flinging = flingDurMs > 0
+                if flinging:
+                    ctx.requestTick(pagerId)
+            elif stretchStart > STRETCH_EPS || stretchEnd > STRETCH_EPS:
+                ctx.requestTick(pagerId)
+
+    fn tick(ctx: KoraContext, pagerId: i32, dtSec: f32) -> bool:
+        val clampedDt = dtSec <= 0.0f ? 0.0f : (dtSec > 0.05f ? 0.05f : dtSec)
+        var alive = false
+        val ms = ctx.motionScheme
+        val stiff = ms != null ? LayoutHelper.maxF(380.0f, ms.defaultSpatialStiffness) : 400.0f
+        val count = adapter != null ? adapter.count() : 0
+
+        if springActive:
+            # Critically damped snap (1.0f) prevents wild overshoot past page 0 / last page.
+            val next = SpringMath.stepSeconds(scrollPos, springVel, springTargetPos, stiff, 1.0f, clampedDt)
+            scrollPos = next.value
+            springVel = next.velocity
+            if !looping:
+                val maxPos = maxScrollPx(count)
+                if scrollPos < 0.0f:
+                    scrollPos = 0.0f
+                    springVel = 0.0f
+                elif scrollPos > maxPos:
+                    scrollPos = maxPos
+                    springVel = 0.0f
+            if SpringMath.isAtRest(scrollPos, springVel, springTargetPos, 0.5f, 8.0f):
+                scrollPos = springTargetPos
+                springVel = 0.0f
+                springActive = false
+            else:
+                alive = true
+            syncPages(ctx, pagerId)
+        elif flinging:
+            val elapsed = SystemClock.uptimeMillis() - flingStartMs
+            val frac: f32 = elapsed <= 0 ? 0.0f : (elapsed >= flingDurMs ? 1.0f : (((elapsed as f64) / (flingDurMs as f64)) as f32))
+            val s = DecayMath.sampleSpline(frac)
+            val candidate = flingStartPos + (flingTotalDist * s.distanceCoef)
+            if !looping:
+                val maxPos = maxScrollPx(count)
+                if candidate < 0.0f:
+                    scrollPos = 0.0f
+                    val rem = LayoutHelper.absF(flingDurMs > 0 ? (s.velocityCoef * (flingTotalDist / (flingDurMs as f32)) * 1000.0f) : 0.0f)
+                    stopMotion()
+                    if edgeStart != null:
+                        edgeStart.onAbsorb(LayoutHelper.clampI(rem as i32, 0, 12000))
+                    pullStartPx = 0.0f
+                    pullEndPx = 0.0f
+                    stretchVelStart = absorbVelocityImpulse(rem)
+                    alive = true
+                elif candidate > maxPos:
+                    scrollPos = maxPos
+                    val rem = LayoutHelper.absF(flingDurMs > 0 ? (s.velocityCoef * (flingTotalDist / (flingDurMs as f32)) * 1000.0f) : 0.0f)
+                    stopMotion()
+                    if edgeEnd != null:
+                        edgeEnd.onAbsorb(LayoutHelper.clampI(rem as i32, 0, 12000))
+                    pullStartPx = 0.0f
+                    pullEndPx = 0.0f
+                    stretchVelEnd = absorbVelocityImpulse(rem)
+                    alive = true
+                else:
+                    scrollPos = candidate
+                    if elapsed >= flingDurMs:
+                        stopMotion()
+                    else:
+                        alive = true
+            else:
+                scrollPos = candidate
+                if elapsed >= flingDurMs:
+                    stopMotion()
+                else:
+                    alive = true
+            syncPages(ctx, pagerId)
+
+        var stretchChanged = false
+        if !hasDown && (stretchStart > STRETCH_EPS || LayoutHelper.absF(stretchVelStart) > 0.001f):
+            val st = SpringMath.stepSeconds(stretchStart, stretchVelStart, 0.0f, STRETCH_SETTLE_STIFFNESS, 1.0f, clampedDt)
+            stretchStart = LayoutHelper.clampF(st.value, 0.0f, MAX_STRETCH_SCALE)
+            stretchVelStart = st.velocity
+            stretchChanged = true
+            if SpringMath.isAtRest(stretchStart, stretchVelStart, 0.0f, STRETCH_EPS, 0.001f):
+                stretchStart = 0.0f
+                stretchVelStart = 0.0f
+                pullStartPx = 0.0f
+                if edgeStart != null:
+                    edgeStart.finish()
+            else:
+                alive = true
+        if !hasDown && (stretchEnd > STRETCH_EPS || LayoutHelper.absF(stretchVelEnd) > 0.001f):
+            val st = SpringMath.stepSeconds(stretchEnd, stretchVelEnd, 0.0f, STRETCH_SETTLE_STIFFNESS, 1.0f, clampedDt)
+            stretchEnd = LayoutHelper.clampF(st.value, 0.0f, MAX_STRETCH_SCALE)
+            stretchVelEnd = st.velocity
+            stretchChanged = true
+            if SpringMath.isAtRest(stretchEnd, stretchVelEnd, 0.0f, STRETCH_EPS, 0.001f):
+                stretchEnd = 0.0f
+                stretchVelEnd = 0.0f
+                pullEndPx = 0.0f
+                if edgeEnd != null:
+                    edgeEnd.finish()
+            else:
+                alive = true
+        if stretchChanged:
+            ctx.markDirty(pagerId, (NodePool.DF_DRAW | NodePool.DF_LAYER))
+        return alive
+
+    fn applyStretchCanvas(canvas: Canvas, w: f32, h: f32):
+        if canvas == null || w <= 0.0f || h <= 0.0f:
+            return
+        if stretchStart <= STRETCH_EPS && stretchEnd <= STRETCH_EPS:
+            return
+        canvas.clipRect(0.0f, 0.0f, w, h)
+        if stretchStart > STRETCH_EPS:
+            if horizontal:
+                canvas.scale(1.0f + stretchStart, 1.0f, 0.0f, 0.0f)
+            else:
+                canvas.scale(1.0f, 1.0f + stretchStart, 0.0f, 0.0f)
+        elif stretchEnd > STRETCH_EPS:
+            if horizontal:
+                canvas.scale(1.0f + stretchEnd, 1.0f, w, 0.0f)
+            else:
+                canvas.scale(1.0f, 1.0f + stretchEnd, 0.0f, h)
+
+    fn detach(ctx: KoraContext):
+        stopMotion()
+        hasDown = false
+        axisClaimed = false
+        axisRejected = false
+        velEst.reset()
+        pullStartPx = 0.0f
+        pullEndPx = 0.0f
+        stretchStart = 0.0f
+        stretchEnd = 0.0f
+        stretchVelStart = 0.0f
+        stretchVelEnd = 0.0f
+        lastLayoutPageW = -1
+        lastLayoutPageH = -1
+        if edgeStart != null:
+            edgeStart.finish()
+            edgeStart = null
+        if edgeEnd != null:
+            edgeEnd.finish()
+            edgeEnd = null
+        val pool = ctx.pool
+        val nk = recycleKinds.len()
+        for i in 0..nk:
+            val list = recyclePools.get(recycleKinds.get(i)) as IntList
+            if list != null:
+                val m = list.len()
+                for j in 0..m:
+                    val nid = list.get(j)
+                    if pool.isValid(nid):
+                        val d = pool.getDelegate(nid)
+                        if d != null:
+                            d.onDetach(ctx, nid)
+                        pool.free(nid)
+                list.clear()
+        recyclePools.clear()
+        recycleKinds.clear()
+        activeSlots.clear()
+        activeNodes.clear()
+        activeKinds.clear()
+
+class PagerDelegate implements NodeDelegate:
+    static var instance: PagerDelegate = PagerDelegate()
+
+    @kora_measure
+    override fn onMeasure(ctx: KoraContext, nodeId: i32, wBounds: WidthBounds, hBounds: HeightBounds) -> Size2i:
+        val pool = ctx.pool
+        var outW = wBounds.hasMax() ? wBounds.max : (ctx.dp(360.0f) as i32)
+        var outH = hBounds.hasMax() ? hBounds.max : (ctx.dp(240.0f) as i32)
+        if pool.prefW[nodeId] >= 0.0f:
+            outW = pool.prefW[nodeId] as i32
+        elif pool.prefW[nodeId] == BoundsConst.SIZE_FILL && wBounds.hasMax():
+            outW = wBounds.max
+        if pool.prefH[nodeId] >= 0.0f:
+            outH = pool.prefH[nodeId] as i32
+        elif pool.prefH[nodeId] == BoundsConst.SIZE_FILL && hBounds.hasMax():
+            outH = hBounds.max
+        outW = LayoutHelper.applyMinMaxI(outW, pool.minW[nodeId], pool.maxW[nodeId])
+        outH = LayoutHelper.applyMinMaxI(outH, pool.minH[nodeId], pool.maxH[nodeId])
+        return Size2i(wBounds.constrain(outW), hBounds.constrain(outH))
+
+    override fn onLayout(ctx: KoraContext, nodeId: i32, w: i32, h: i32):
+        val st = ctx.pool.getPayload(nodeId) as PagerState
+        if st == null:
+            return
+        st.pageW = w
+        st.pageH = h
+        st.ensureEdges(ctx)
+        val ps = st.pageSize()
+        if ps > 0.0f && !st.springActive && !st.flinging && !st.hasDown:
+            st.scrollPos = (st.currentPage as f32) * ps
+        st.syncPages(ctx, nodeId)
+
+    @kora_draw
+    override fn onDraw(ctx: KoraContext, nodeId: i32, canvas: Canvas, w: f32, h: f32):
+        LayoutHelper.drawBoxDecor(ctx, nodeId, canvas, w, h)
+        val st = ctx.pool.getPayload(nodeId) as PagerState
+        if st != null:
+            st.applyStretchCanvas(canvas, w, h)
+
+    override fn onTouch(ctx: KoraContext, nodeId: i32, action: i32, x: f32, y: f32, rawX: f32, rawY: f32) -> bool:
+        val st = ctx.pool.getPayload(nodeId) as PagerState
+        if st == null:
+            return false
+        st.ensureConfig(ctx)
+        val nw = LayoutHelper.maxF(1.0f, ctx.pool.w[nodeId])
+        val nh = LayoutHelper.maxF(1.0f, ctx.pool.h[nodeId])
+        val crossFrac = st.horizontal ? (y / nh) : (x / nw)
+        val nowNs = System.nanoTime()
+        if action == MotionEvent.ACTION_DOWN:
+            st.stopMotion()
+            st.hasDown = true
+            st.axisClaimed = false
+            st.axisRejected = false
+            st.downRawX = rawX
+            st.downRawY = rawY
+            st.lastRawX = rawX
+            st.lastRawY = rawY
+            st.pullStartPx = st.stretchToPull(st.stretchStart)
+            st.pullEndPx = st.stretchToPull(st.stretchEnd)
+            st.stretchVelStart = 0.0f
+            st.stretchVelEnd = 0.0f
+            st.velEst.reset()
+            st.velEst.add(rawX, rawY, nowNs)
+            return true
+        elif action == MotionEvent.ACTION_MOVE:
+            if st.axisRejected:
+                return false
+            if !st.hasDown:
+                st.stopMotion()
+                st.hasDown = true
+                st.axisClaimed = false
+                st.axisRejected = false
+                st.downRawX = rawX
+                st.downRawY = rawY
+                st.lastRawX = rawX
+                st.lastRawY = rawY
+                st.velEst.reset()
+                st.velEst.add(rawX, rawY, nowNs)
+                return false
+            var delta: f32 = 0.0f
+            if !st.axisClaimed:
+                val totalDx = rawX - st.downRawX
+                val totalDy = rawY - st.downRawY
+                val absDx = LayoutHelper.absF(totalDx)
+                val absDy = LayoutHelper.absF(totalDy)
+                val handoff = st.isArenaDragging(ctx)
+                val mainAbs = st.horizontal ? absDx : absDy
+                val crossAbs = st.horizontal ? absDy : absDx
+                if !handoff && mainAbs <= st.touchSlopPx && crossAbs <= st.touchSlopPx:
+                    return false
+                if st.horizontal:
+                    if absDy > absDx && (handoff || absDy > st.touchSlopPx):
+                        st.axisRejected = true
+                        LayoutHelper.requestParentDisallow(ctx, false)
+                        return false
+                    if absDx <= (absDy * 1.1f):
+                        if handoff || absDy > st.touchSlopPx:
+                            st.axisRejected = true
+                        return false
+                else:
+                    if absDx > (absDy * 1.1f) && (handoff || absDx > st.touchSlopPx):
+                        st.axisRejected = true
+                        LayoutHelper.requestParentDisallow(ctx, false)
+                        return false
+                    if absDy < absDx:
+                        return false
+                st.axisClaimed = true
+                val totalDelta = st.horizontal ? (st.downRawX - rawX) : (st.downRawY - rawY)
+                if mainAbs > st.touchSlopPx:
+                    delta = totalDelta > 0.0f ? (totalDelta - st.touchSlopPx) : (totalDelta + st.touchSlopPx)
+                else:
+                    delta = st.horizontal ? (st.lastRawX - rawX) : (st.lastRawY - rawY)
+                st.lastRawX = rawX
+                st.lastRawY = rawY
+                st.velEst.add(rawX, rawY, nowNs)
+            else:
+                delta = st.horizontal ? (st.lastRawX - rawX) : (st.lastRawY - rawY)
+                st.lastRawX = rawX
+                st.lastRawY = rawY
+                st.velEst.add(rawX, rawY, nowNs)
+            st.handleDragDelta(ctx, nodeId, delta, crossFrac)
+            LayoutHelper.requestParentDisallow(ctx, true)
+            return true
+        elif action == MotionEvent.ACTION_UP:
+            val wasClaimed = st.axisClaimed
+            if st.hasDown:
+                if wasClaimed:
+                    st.velEst.add(rawX, rawY, nowNs)
+                    val fingerVel = st.velEst.computeAxis(st.horizontal, nowNs, st.maxFlingVelPx)
+                    st.hasDown = false
+                    st.axisClaimed = false
+                    st.axisRejected = false
+                    st.settleAfterRelease(ctx, nodeId, -fingerVel)
+                else:
+                    st.hasDown = false
+                    st.axisClaimed = false
+                    st.axisRejected = false
+                    st.releaseEdges()
+                    if st.snap:
+                        st.settleAfterRelease(ctx, nodeId, 0.0f)
+                    elif st.stretchStart > PagerState.STRETCH_EPS || st.stretchEnd > PagerState.STRETCH_EPS:
+                        ctx.requestTick(nodeId)
+            st.velEst.reset()
+            LayoutHelper.requestParentDisallow(ctx, false)
+            return wasClaimed
+        elif action == MotionEvent.ACTION_CANCEL:
+            if st.hasDown:
+                st.hasDown = false
+                st.axisClaimed = false
+                st.axisRejected = false
+                st.settleAfterRelease(ctx, nodeId, 0.0f)
+            st.velEst.reset()
+            LayoutHelper.requestParentDisallow(ctx, false)
+            return true
+        return false
+
+    override fn onClick(ctx: KoraContext, nodeId: i32):
+        return
+
+    @kora_frame_hot
+    override fn onTick(ctx: KoraContext, nodeId: i32, dtSec: f32) -> bool:
+        val st = ctx.pool.getPayload(nodeId) as PagerState
+        if st == null:
+            return false
+        return st.tick(ctx, nodeId, dtSec)
+
+    override fn onDetach(ctx: KoraContext, nodeId: i32):
+        val st = ctx.pool.getPayload(nodeId) as PagerState
+        if st != null:
+            st.detach(ctx)
+
+# Public KoraPager API (horizontal/vertical, optional infinite looping, spring snapping).
+object KoraPager:
+    static fn create(ctx: KoraContext, adapter: KeyedAdapter, horizontal: bool = true, looping: bool = false, snap: bool = true) -> i32:
+        val pool = ctx.pool
+        val id = pool.alloc(NodePool.NK_PAGER)
+        val st = PagerState(horizontal, looping, snap)
+        st.adapter = adapter
+        pool.setPayload(id, st)
+        pool.setDelegate(id, PagerDelegate.instance)
+        pool.setFlag(id, (NodePool.NF_CLIP | NodePool.NF_SCROLLABLE | NodePool.NF_RELAYOUT_BOUNDARY), true)
+        pool.setSize(id, BoundsConst.SIZE_FILL, BoundsConst.SIZE_FILL)
+        ctx.attachToParent(id)
+        return id
+
+    static fn notifyDataChanged(ctx: KoraContext, pagerId: i32):
+        val st = ctx.pool.getPayload(pagerId) as PagerState
+        if st == null:
+            return
+        st.recycleAll(ctx.pool)
+        st.syncPages(ctx, pagerId)
+        ctx.markDirty(pagerId, (NodePool.DF_LAYOUT | NodePool.DF_DRAW))
+
+    static fn getCurrentPage(ctx: KoraContext, pagerId: i32) -> i32:
+        val st = ctx.pool.getPayload(pagerId) as PagerState
+        return st != null ? st.currentPage : 0
+
+    static fn getScrollOffset(ctx: KoraContext, pagerId: i32) -> f32:
+        val st = ctx.pool.getPayload(pagerId) as PagerState
+        return st != null ? st.scrollPos : 0.0f
+
+    static fn scrollToPage(ctx: KoraContext, pagerId: i32, page: i32, animate: bool = true):
+        val st = ctx.pool.getPayload(pagerId) as PagerState
+        if st == null || st.adapter == null:
+            return
+        val count = st.adapter.count()
+        if count <= 0:
+            return
+        val targetPage = st.looping ? PagerState.wrapIndex(page, count) : LayoutHelper.clampI(page, 0, count - 1)
+        val ps = st.pageSize()
+        if ps <= 0.0f:
+            st.currentPage = targetPage
+            return
+        var targetSlot = targetPage
+        if st.looping:
+            val curSlot = Math.round((st.scrollPos / ps) as f64) as i32
+            val curMod = PagerState.wrapIndex(curSlot, count)
+            var diff = targetPage - curMod
+            if diff > count / 2:
+                diff = diff - count
+            elif diff < -(count / 2):
+                diff = diff + count
+            targetSlot = curSlot + diff
+        val targetPos = (targetSlot as f32) * ps
+        st.stopMotion()
+        if animate:
+            st.springActive = true
+            st.springTargetPos = targetPos
+            st.springVel = 0.0f
+            ctx.requestTick(pagerId)
+        else:
+            st.scrollPos = targetPos
+            st.syncPages(ctx, pagerId)
+
+    static fn setOnPageChanged(ctx: KoraContext, pagerId: i32, listener: PageChangeListener):
+        val st = ctx.pool.getPayload(pagerId) as PagerState
+        if st != null:
+            st.listener = listener

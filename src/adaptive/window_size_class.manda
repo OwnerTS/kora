@@ -1,0 +1,138 @@
+package kora.adaptive
+
+import:
+    android:
+        content.Context
+        view.WindowManager
+    kora.core.KoraContext
+
+# Material 3 WindowSizeClass breakpoints (width: C/M/E/L/XL, height: C/M/E).
+class WindowSizeClass:
+    static const WIDTH_COMPACT: i32 = 0
+    static const WIDTH_MEDIUM: i32 = 1
+    static const WIDTH_EXPANDED: i32 = 2
+    static const WIDTH_LARGE: i32 = 3
+    static const WIDTH_EXTRA_LARGE: i32 = 4
+
+    static const WIDTH_BP_MEDIUM_DP: f32 = 600.0f
+    static const WIDTH_BP_EXPANDED_DP: f32 = 840.0f
+    static const WIDTH_BP_LARGE_DP: f32 = 1200.0f
+    static const WIDTH_BP_EXTRA_LARGE_DP: f32 = 1600.0f
+
+    static const HEIGHT_COMPACT: i32 = 0
+    static const HEIGHT_MEDIUM: i32 = 1
+    static const HEIGHT_EXPANDED: i32 = 2
+
+    static const HEIGHT_BP_MEDIUM_DP: f32 = 480.0f
+    static const HEIGHT_BP_EXPANDED_DP: f32 = 900.0f
+
+    var widthClass: i32 = WindowSizeClass.WIDTH_COMPACT
+    var heightClass: i32 = WindowSizeClass.HEIGHT_COMPACT
+    var widthDp: f32 = 0.0f
+    var heightDp: f32 = 0.0f
+
+    init(widthClass: i32, heightClass: i32, widthDp: f32 = 0.0f, heightDp: f32 = 0.0f):
+        self.widthClass = widthClass
+        self.heightClass = heightClass
+        self.widthDp = widthDp < 0.0f ? 0.0f : widthDp
+        self.heightDp = heightDp < 0.0f ? 0.0f : heightDp
+
+    static fn widthClassFromDp(wDp: f32) -> i32:
+        val w = wDp < 0.0f ? 0.0f : wDp
+        if w >= WindowSizeClass.WIDTH_BP_EXTRA_LARGE_DP:
+            return WindowSizeClass.WIDTH_EXTRA_LARGE
+        if w >= WindowSizeClass.WIDTH_BP_LARGE_DP:
+            return WindowSizeClass.WIDTH_LARGE
+        if w >= WindowSizeClass.WIDTH_BP_EXPANDED_DP:
+            return WindowSizeClass.WIDTH_EXPANDED
+        if w >= WindowSizeClass.WIDTH_BP_MEDIUM_DP:
+            return WindowSizeClass.WIDTH_MEDIUM
+        return WindowSizeClass.WIDTH_COMPACT
+
+    static fn heightClassFromDp(hDp: f32) -> i32:
+        val h = hDp < 0.0f ? 0.0f : hDp
+        if h >= WindowSizeClass.HEIGHT_BP_EXPANDED_DP:
+            return WindowSizeClass.HEIGHT_EXPANDED
+        if h >= WindowSizeClass.HEIGHT_BP_MEDIUM_DP:
+            return WindowSizeClass.HEIGHT_MEDIUM
+        return WindowSizeClass.HEIGHT_COMPACT
+
+    static fn calculateFromDp(wDp: f32, hDp: f32) -> WindowSizeClass:
+        val safeW = wDp < 0.0f ? 0.0f : wDp
+        val safeH = hDp < 0.0f ? 0.0f : hDp
+        return WindowSizeClass(
+            WindowSizeClass.widthClassFromDp(safeW),
+            WindowSizeClass.heightClassFromDp(safeH),
+            safeW,
+            safeH
+        )
+
+    static fn calculateFromPxDensity(wPx: i32, hPx: i32, density: f32) -> WindowSizeClass:
+        val d = density > 0.0f ? density : 1.0f
+        val safeW = wPx > 0 ? (wPx as f32) : 0.0f
+        val safeH = hPx > 0 ? (hPx as f32) : 0.0f
+        return WindowSizeClass.calculateFromDp(safeW / d, safeH / d)
+
+    static fn calculateFromPx(ctx: KoraContext, wPx: i32, hPx: i32) -> WindowSizeClass:
+        val d = (ctx != null && ctx.density > 0.0f) ? ctx.density : 1.0f
+        return WindowSizeClass.calculateFromPxDensity(wPx, hPx, d)
+
+    static fn fromAndroidContext(androidCtx: Context) -> WindowSizeClass:
+        if androidCtx == null:
+            return WindowSizeClass.calculateFromDp(0.0f, 0.0f)
+        var d = 1.0f
+        var wPx = 0
+        var hPx = 0
+        val res = androidCtx.getResources()
+        if res != null:
+            val dm = res.getDisplayMetrics()
+            if dm != null:
+                d = dm.density > 0.0f ? dm.density : 1.0f
+                wPx = dm.widthPixels
+                hPx = dm.heightPixels
+        if api >= 31:
+            try:
+                val wm = androidCtx.getSystemService(Context.WINDOW_SERVICE) as WindowManager
+                if wm != null:
+                    val metrics = wm.getCurrentWindowMetrics()
+                    if metrics != null:
+                        val b = metrics.getBounds()
+                        if b != null && b.width() > 0 && b.height() > 0:
+                            wPx = b.width()
+                            hPx = b.height()
+            catch e:
+                wPx = wPx
+        return WindowSizeClass.calculateFromPxDensity(wPx, hPx, d)
+
+    static fn widthLabelOf(cls: i32) -> String:
+        return when cls:
+            WindowSizeClass.WIDTH_COMPACT -> "Compact"
+            WindowSizeClass.WIDTH_MEDIUM -> "Medium"
+            WindowSizeClass.WIDTH_EXPANDED -> "Expanded"
+            WindowSizeClass.WIDTH_LARGE -> "Large"
+            WindowSizeClass.WIDTH_EXTRA_LARGE -> "ExtraLarge"
+            else -> "Unknown"
+
+    static fn heightLabelOf(cls: i32) -> String:
+        return when cls:
+            WindowSizeClass.HEIGHT_COMPACT -> "Compact"
+            WindowSizeClass.HEIGHT_MEDIUM -> "Medium"
+            WindowSizeClass.HEIGHT_EXPANDED -> "Expanded"
+            else -> "Unknown"
+
+    fn isAtLeastWidth(cls: i32) -> bool = widthClass >= cls
+
+    fn isAtLeastHeight(cls: i32) -> bool = heightClass >= cls
+
+    fn equalsClass(other: WindowSizeClass) -> bool:
+        if other == null:
+            return false
+        return widthClass == other.widthClass && heightClass == other.heightClass
+
+    fn widthLabel() -> String = WindowSizeClass.widthLabelOf(widthClass)
+
+    fn heightLabel() -> String = WindowSizeClass.heightLabelOf(heightClass)
+
+    fn label() -> String = f"WindowSizeClass(width={widthLabel()}, height={heightLabel()})"
+
+    override fn toString() -> String = label()

@@ -1,0 +1,366 @@
+package kora.adaptive
+
+import:
+    android.graphics: Canvas, Paint
+    java.util.ArrayList
+    kora:
+        core: HeightBounds, KoraContext, NodeDelegate, NodePool, Size2i, WidthBounds
+        md3e: FloatingNavigationBar, NavIndexCallback, NavigationBar, NavigationRail, WideNavigationRail
+
+# Internal callback fan-out keeping NavigationBar / FloatingNavigationBar / Rails synchronized.
+class NavSuiteSelectProxy implements NavIndexCallback:
+    var ctx: KoraContext = null
+    var delegate: NavSuiteDelegate = null
+
+    init(ctx: KoraContext, delegate: NavSuiteDelegate):
+        self.ctx = ctx
+        self.delegate = delegate
+
+    override fn onSelected(index: i32) -> void:
+        if delegate != null:
+            delegate.handleSelectionFromChrome(ctx, index)
+
+# Adaptive NavigationSuiteScaffold:
+# - WIDTH_COMPACT (<600dp): NavigationBar (or 2026 FloatingNavigationBar when floatingStyle=true)
+# - WIDTH_MEDIUM (600..839dp): NavigationRail
+# - WIDTH_EXPANDED+ (>=840dp): WideNavigationRail (auto-expands on LARGE+)
+class NavSuiteDelegate implements NodeDelegate:
+    static const SLOT_VIS: i32 = 751
+    static const FLOATING_BOTTOM_MARGIN_DP: f32 = 16.0f
+    static const FLOATING_SIDE_MARGIN_DP: f32 = 16.0f
+
+    var items: ArrayList = ArrayList()
+    var selectedIndex: i32 = 0
+    var contentId: i32 = -1
+    var onSelect: NavIndexCallback = null
+    var floatingStyle: bool = false
+    var navVisible: bool = true
+    var headerFabIcon: i32 = -1
+    var headerFabLabel: String = ""
+    var onFabClick: Runnable = null
+
+    var navBarNodeId: i32 = -1
+    var floatingBarNodeId: i32 = -1
+    var navRailNodeId: i32 = -1
+    var wideRailNodeId: i32 = -1
+
+    var activeType: i32 = NavigationSuiteScaffold.TYPE_NAV_BAR
+    var sizeClass: WindowSizeClass = WindowSizeClass.calculateFromDp(0.0f, 0.0f)
+    var visHandle: i32 = -1
+    var visProgress: f32 = 1.0f
+    var nodeRef: i32 = -1
+    var bgPaint: Paint = Paint(Paint.ANTI_ALIAS_FLAG)
+    var wideAutoExpanded: bool = false
+    var initializedWideState: bool = false
+
+    init(
+        items: ArrayList,
+        selectedIndex: i32,
+        contentId: i32,
+        onSelect: NavIndexCallback,
+        floatingStyle: bool,
+        headerFabIcon: i32,
+        headerFabLabel: String,
+        onFabClick: Runnable
+    ):
+        if items != null:
+            self.items = items
+        self.selectedIndex = selectedIndex
+        self.contentId = contentId
+        self.onSelect = onSelect
+        self.floatingStyle = floatingStyle
+        self.headerFabIcon = headerFabIcon
+        self.headerFabLabel = headerFabLabel != null ? headerFabLabel : ""
+        self.onFabClick = onFabClick
+        bgPaint.setStyle(Paint.Style.FILL)
+
+    fn resolveTypeForWidth(sc: WindowSizeClass) -> i32:
+        if sc.isAtLeastWidth(WindowSizeClass.WIDTH_EXPANDED):
+            return NavigationSuiteScaffold.TYPE_WIDE_NAV_RAIL
+        if sc.isAtLeastWidth(WindowSizeClass.WIDTH_MEDIUM):
+            return NavigationSuiteScaffold.TYPE_NAV_RAIL
+        return floatingStyle ? NavigationSuiteScaffold.TYPE_FLOATING_NAV_BAR : NavigationSuiteScaffold.TYPE_NAV_BAR
+
+    fn activeChromeNodeId() -> i32:
+        return when activeType:
+            NavigationSuiteScaffold.TYPE_NAV_BAR -> navBarNodeId
+            NavigationSuiteScaffold.TYPE_FLOATING_NAV_BAR -> floatingBarNodeId
+            NavigationSuiteScaffold.TYPE_NAV_RAIL -> navRailNodeId
+            NavigationSuiteScaffold.TYPE_WIDE_NAV_RAIL -> wideRailNodeId
+            else -> -1
+
+    fn syncChromeVisibility(pool: NodePool):
+        PaneLayoutMath.setVisible(pool, navBarNodeId, activeType == NavigationSuiteScaffold.TYPE_NAV_BAR && visProgress > 0.002f)
+        PaneLayoutMath.setVisible(pool, floatingBarNodeId, activeType == NavigationSuiteScaffold.TYPE_FLOATING_NAV_BAR && visProgress > 0.002f)
+        PaneLayoutMath.setVisible(pool, navRailNodeId, activeType == NavigationSuiteScaffold.TYPE_NAV_RAIL && visProgress > 0.002f)
+        PaneLayoutMath.setVisible(pool, wideRailNodeId, activeType == NavigationSuiteScaffold.TYPE_WIDE_NAV_RAIL && visProgress > 0.002f)
+
+    fn syncSelectionToAllChrome(ctx: KoraContext, idx: i32):
+        if ctx == null:
+            return
+        if navBarNodeId >= 0:
+            NavigationBar.setSelected(ctx, navBarNodeId, idx)
+        if floatingBarNodeId >= 0:
+            FloatingNavigationBar.setSelected(ctx, floatingBarNodeId, idx)
+        if navRailNodeId >= 0:
+            NavigationRail.setSelected(ctx, navRailNodeId, idx)
+        if wideRailNodeId >= 0:
+            NavigationRail.setSelected(ctx, wideRailNodeId, idx)
+
+    fn handleSelectionFromChrome(ctx: KoraContext, idx: i32):
+        selectedIndex = idx
+        syncSelectionToAllChrome(ctx, idx)
+        if onSelect != null:
+            onSelect.onSelected(idx)
+
+    fn setSelected(ctx: KoraContext, idx: i32):
+        val n = items.size()
+        val clamped = n > 0 ? (idx < 0 ? 0 : (idx >= n ? (n - 1) : idx)) : 0
+        selectedIndex = clamped
+        syncSelectionToAllChrome(ctx, clamped)
+
+    fn setBadge(ctx: KoraContext, idx: i32, count: i32, showDot: bool):
+        if navBarNodeId >= 0:
+            NavigationBar.setBadge(ctx, navBarNodeId, idx, count, showDot)
+        if floatingBarNodeId >= 0:
+            FloatingNavigationBar.setBadge(ctx, floatingBarNodeId, idx, count, showDot)
+
+    fn setNavVisible(ctx: KoraContext, visible: bool):
+        if navVisible == visible:
+            return
+        navVisible = visible
+        val goal = visible ? 1.0f : 0.0f
+        if ctx != null && nodeRef >= 0:
+            val ms = PaneLayoutMath.motionOrDefault(ctx)
+            visHandle = ctx.springs.animate(nodeRef, NavSuiteDelegate.SLOT_VIS, visProgress, goal, ms.defaultSpatialStiffness, ms.defaultSpatialDamping)
+            ctx.requestTick(nodeRef)
+            ctx.markDirty(nodeRef, (NodePool.DF_MEASURE | NodePool.DF_LAYOUT | NodePool.DF_DRAW))
+        else:
+            visProgress = goal
+
+    fn ensureFloatingBar(ctx: KoraContext):
+        if floatingBarNodeId >= 0 || ctx == null || nodeRef < 0:
+            return
+        val proxy = NavSuiteSelectProxy(ctx, self)
+        ctx.pushParent(nodeRef)
+        defer ctx.popParent()
+        floatingBarNodeId = FloatingNavigationBar.create(ctx, items, selectedIndex, false, proxy)
+        PaneLayoutMath.setVisible(ctx.pool, floatingBarNodeId, false)
+
+    fn ensureNavBar(ctx: KoraContext):
+        if navBarNodeId >= 0 || ctx == null || nodeRef < 0:
+            return
+        val proxy = NavSuiteSelectProxy(ctx, self)
+        ctx.pushParent(nodeRef)
+        defer ctx.popParent()
+        navBarNodeId = NavigationBar.create(ctx, items, selectedIndex, proxy)
+        PaneLayoutMath.setVisible(ctx.pool, navBarNodeId, false)
+
+    fn setFloatingStyle(ctx: KoraContext, enabled: bool):
+        if floatingStyle == enabled:
+            return
+        floatingStyle = enabled
+        if enabled:
+            ensureFloatingBar(ctx)
+        else:
+            ensureNavBar(ctx)
+        activeType = resolveTypeForWidth(sizeClass)
+        if ctx != null && nodeRef >= 0:
+            syncChromeVisibility(ctx.pool)
+            ctx.markDirty(nodeRef, (NodePool.DF_MEASURE | NodePool.DF_LAYOUT | NodePool.DF_DRAW))
+
+    fn syncWideExpansionForSizeClass(ctx: KoraContext):
+        if wideRailNodeId < 0 || activeType != NavigationSuiteScaffold.TYPE_WIDE_NAV_RAIL:
+            return
+        val wantExpanded = sizeClass.isAtLeastWidth(WindowSizeClass.WIDTH_LARGE)
+        if !initializedWideState || wantExpanded != wideAutoExpanded:
+            initializedWideState = true
+            wideAutoExpanded = wantExpanded
+            WideNavigationRail.setExpanded(ctx, wideRailNodeId, wantExpanded)
+
+    @kora_measure
+    override fn onMeasure(ctx: KoraContext, nodeId: i32, wBounds: WidthBounds, hBounds: HeightBounds) -> Size2i:
+        nodeRef = nodeId
+        val w = wBounds.hasMax() ? wBounds.max : ((360.0f * ctx.density) as i32)
+        val h = hBounds.hasMax() ? hBounds.max : ((640.0f * ctx.density) as i32)
+        sizeClass = WindowSizeClass.calculateFromPx(ctx, w, h)
+        activeType = resolveTypeForWidth(sizeClass)
+        syncWideExpansionForSizeClass(ctx)
+        val pool = ctx.pool
+        val d = ctx.density
+        val p = PaneLayoutMath.clamp01(visProgress)
+        val chromeId = activeChromeNodeId()
+
+        if activeType == NavigationSuiteScaffold.TYPE_FLOATING_NAV_BAR:
+            val sideMargin = ((NavSuiteDelegate.FLOATING_SIDE_MARGIN_DP * 2.0f) * d) as i32
+            val maxBarW = PaneLayoutMath.maxI(0, w - sideMargin)
+            if chromeId >= 0:
+                PaneLayoutMath.measureChild(ctx, chromeId, WidthBounds.atMost(maxBarW), HeightBounds.atMost(h))
+            PaneLayoutMath.measureChild(ctx, contentId, WidthBounds.exact(w), HeightBounds.exact(h))
+        elif activeType == NavigationSuiteScaffold.TYPE_NAV_BAR:
+            var barH = 0
+            if chromeId >= 0:
+                val sz = PaneLayoutMath.measureChild(ctx, chromeId, WidthBounds.exact(w), HeightBounds.atMost(h))
+                barH = ((sz.h as f32) * p) as i32
+            val contentH = PaneLayoutMath.maxI(0, h - barH)
+            PaneLayoutMath.measureChild(ctx, contentId, WidthBounds.exact(w), HeightBounds.exact(contentH))
+        else:
+            var railW = 0
+            if chromeId >= 0:
+                val sz = PaneLayoutMath.measureChild(ctx, chromeId, WidthBounds.atMost(w), HeightBounds.exact(h))
+                railW = ((sz.w as f32) * p) as i32
+            val contentW = PaneLayoutMath.maxI(0, w - railW)
+            PaneLayoutMath.measureChild(ctx, contentId, WidthBounds.exact(contentW), HeightBounds.exact(h))
+        syncChromeVisibility(pool)
+        return Size2i(wBounds.constrain(w), hBounds.constrain(h))
+
+    override fn onLayout(ctx: KoraContext, nodeId: i32, w: i32, h: i32) -> void:
+        nodeRef = nodeId
+        val pool = ctx.pool
+        val d = ctx.density
+        val p = PaneLayoutMath.clamp01(visProgress)
+        sizeClass = WindowSizeClass.calculateFromPx(ctx, w, h)
+        activeType = resolveTypeForWidth(sizeClass)
+        syncChromeVisibility(pool)
+        val chromeId = activeChromeNodeId()
+        PaneLayoutMath.setVisible(pool, contentId, true)
+
+        if activeType == NavigationSuiteScaffold.TYPE_FLOATING_NAV_BAR:
+            PaneLayoutMath.layoutChildAt(ctx, contentId, 0.0f, 0.0f, w, h)
+            if chromeId >= 0 && pool.isValid(chromeId):
+                val bw = pool.measuredW[chromeId]
+                val bh = pool.measuredH[chromeId]
+                val bx = ((w - bw) / 2) as f32
+                val marginB = NavSuiteDelegate.FLOATING_BOTTOM_MARGIN_DP * d
+                val by = ((h - bh) as f32) - marginB
+                val slideOffset = ((bh as f32) + marginB) * (1.0f - p)
+                PaneLayoutMath.layoutChildAt(ctx, chromeId, bx, by, bw, bh)
+                PaneLayoutMath.setAlphaTransY(pool, chromeId, slideOffset, 1.0f)
+        elif activeType == NavigationSuiteScaffold.TYPE_NAV_BAR:
+            var bh = 0
+            if chromeId >= 0 && pool.isValid(chromeId):
+                bh = pool.measuredH[chromeId]
+            val visH = ((bh as f32) * p) as i32
+            val contentH = PaneLayoutMath.maxI(0, h - visH)
+            PaneLayoutMath.layoutChildAt(ctx, contentId, 0.0f, 0.0f, w, contentH)
+            if chromeId >= 0 && pool.isValid(chromeId):
+                PaneLayoutMath.layoutChildAt(ctx, chromeId, 0.0f, contentH as f32, w, bh)
+                PaneLayoutMath.setAlphaTransY(pool, chromeId, 0.0f, 1.0f)
+        else:
+            var rw = 0
+            if chromeId >= 0 && pool.isValid(chromeId):
+                rw = pool.measuredW[chromeId]
+            val visW = ((rw as f32) * p) as i32
+            val contentW = PaneLayoutMath.maxI(0, w - visW)
+            if chromeId >= 0 && pool.isValid(chromeId):
+                val railX = -((rw - visW) as f32)
+                PaneLayoutMath.layoutChildAt(ctx, chromeId, railX, 0.0f, rw, h)
+                PaneLayoutMath.setAlphaTransX(pool, chromeId, 0.0f, 1.0f)
+            PaneLayoutMath.layoutChildAt(ctx, contentId, visW as f32, 0.0f, contentW, h)
+
+    @kora_draw
+    override fn onDraw(ctx: KoraContext, nodeId: i32, canvas: Canvas, w: f32, h: f32) -> void:
+        if canvas == null || w <= 0.0f || h <= 0.0f:
+            return
+        val bg = ctx.pool.bgColor[nodeId] != 0 ? ctx.pool.bgColor[nodeId] : ctx.colors.background
+        bgPaint.setColor(bg)
+        canvas.drawRect(0.0f, 0.0f, w, h, bgPaint)
+
+    override fn onTouch(ctx: KoraContext, nodeId: i32, action: i32, x: f32, y: f32, rawX: f32, rawY: f32) -> bool = false
+    override fn onClick(ctx: KoraContext, nodeId: i32) -> void:
+        return
+
+    @kora_frame_hot
+    override fn onTick(ctx: KoraContext, nodeId: i32, dtSec: f32) -> bool:
+        if visHandle >= 0:
+            val goal = navVisible ? 1.0f : 0.0f
+            visProgress = PaneLayoutMath.clamp01(ctx.springs.getValue(visHandle, goal))
+            val active = !ctx.springs.isSettled(visHandle)
+            if !active:
+                visProgress = goal
+            ctx.markDirty(nodeId, (NodePool.DF_MEASURE | NodePool.DF_LAYOUT | NodePool.DF_DRAW))
+            return active
+        return false
+
+    override fn onDetach(ctx: KoraContext, nodeId: i32) -> void:
+        ctx.springs.cancelNode(nodeId)
+
+object NavigationSuiteScaffold:
+    static const TYPE_NONE: i32 = 0
+    static const TYPE_NAV_BAR: i32 = 1
+    static const TYPE_FLOATING_NAV_BAR: i32 = 2
+    static const TYPE_NAV_RAIL: i32 = 3
+    static const TYPE_WIDE_NAV_RAIL: i32 = 4
+
+    static fn create(
+        ctx: KoraContext,
+        items: ArrayList,
+        selectedIndex: i32,
+        contentId: i32,
+        onSelect: NavIndexCallback,
+        floatingStyle: bool = false,
+        headerFabIcon: i32 = -1,
+        headerFabLabel: String = "",
+        onFabClick: Runnable = null
+    ) -> i32:
+        val pool = ctx.pool
+        val id = pool.alloc(NodePool.NK_CUSTOM)
+        pool.setSize(id, -2.0f, -2.0f)
+        pool.setFlag(id, NodePool.NF_CLIP, true)
+        val del = NavSuiteDelegate(items, selectedIndex, contentId, onSelect, floatingStyle, headerFabIcon, headerFabLabel, onFabClick)
+        del.nodeRef = id
+        pool.setDelegate(id, del)
+        if pool.isValid(contentId):
+            pool.appendChild(id, contentId)
+        ctx.attachToParent(id)
+
+        val proxy = NavSuiteSelectProxy(ctx, del)
+        ctx.pushParent(id)
+        defer ctx.popParent()
+        if floatingStyle:
+            del.floatingBarNodeId = FloatingNavigationBar.create(ctx, items, selectedIndex, false, proxy)
+        else:
+            del.navBarNodeId = NavigationBar.create(ctx, items, selectedIndex, proxy)
+        del.navRailNodeId = NavigationRail.create(ctx, items, selectedIndex, headerFabIcon, proxy, onFabClick)
+        del.wideRailNodeId = WideNavigationRail.create(ctx, items, selectedIndex, false, headerFabIcon, headerFabLabel, proxy, onFabClick)
+        del.syncChromeVisibility(pool)
+        return id
+
+    static fn getActiveType(ctx: KoraContext, scaffoldId: i32) -> i32:
+        val del = ctx.pool.getDelegate(scaffoldId) as? NavSuiteDelegate
+        return del != null ? del.activeType : NavigationSuiteScaffold.TYPE_NONE
+
+    static fn getSizeClass(ctx: KoraContext, scaffoldId: i32) -> WindowSizeClass:
+        val del = ctx.pool.getDelegate(scaffoldId) as? NavSuiteDelegate
+        return del != null ? del.sizeClass : WindowSizeClass.calculateFromDp(0.0f, 0.0f)
+
+    static fn getSelectedIndex(ctx: KoraContext, scaffoldId: i32) -> i32:
+        val del = ctx.pool.getDelegate(scaffoldId) as? NavSuiteDelegate
+        return del != null ? del.selectedIndex : 0
+
+    static fn setSelected(ctx: KoraContext, scaffoldId: i32, index: i32):
+        val del = ctx.pool.getDelegate(scaffoldId) as? NavSuiteDelegate
+        if del != null:
+            del.setSelected(ctx, index)
+
+    static fn setBadge(ctx: KoraContext, scaffoldId: i32, index: i32, count: i32, showDot: bool = false):
+        val del = ctx.pool.getDelegate(scaffoldId) as? NavSuiteDelegate
+        if del != null:
+            del.setBadge(ctx, index, count, showDot)
+
+    static fn setFloatingStyle(ctx: KoraContext, scaffoldId: i32, floating: bool):
+        val del = ctx.pool.getDelegate(scaffoldId) as? NavSuiteDelegate
+        if del != null:
+            del.setFloatingStyle(ctx, floating)
+
+    static fn setNavVisible(ctx: KoraContext, scaffoldId: i32, visible: bool):
+        val del = ctx.pool.getDelegate(scaffoldId) as? NavSuiteDelegate
+        if del != null:
+            del.setNavVisible(ctx, visible)
+
+    static fn setWideRailExpanded(ctx: KoraContext, scaffoldId: i32, expanded: bool):
+        val del = ctx.pool.getDelegate(scaffoldId) as? NavSuiteDelegate
+        if del != null && del.wideRailNodeId >= 0:
+            del.initializedWideState = true
+            del.wideAutoExpanded = expanded
+            WideNavigationRail.setExpanded(ctx, del.wideRailNodeId, expanded)

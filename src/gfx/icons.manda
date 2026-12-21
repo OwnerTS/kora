@@ -1,0 +1,195 @@
+package kora.gfx
+
+import:
+    android:
+        content.res.AssetManager
+        graphics: Canvas, Paint, Path, Typeface
+    std.col
+
+# Decoder for KICO binary pack (Material Symbols Rounded outlines + filled variants):
+# Header: 4B magic "KICO" + u16 ver + u16 count
+# Dir:    u32 outOff + u16 outLen + u32 fillOff + u16 fillLen (12B per symbol)
+# Stream: 0x01 M (x,y), 0x02 L (x,y), 0x03 C (x1,y1,x2,y2,x3,y3), 0x04 Q (x1,y1,x2,y2), 0x05 Z
+# Coords are little-endian u16 scaled by 1.0f / 2400.0f into [0..1]x[0..1].
+object KoraIcons:
+    static var rawBytes: [i8] = null
+    static var iconCount: i32 = 0
+    static var headerParsed: bool = false
+    static var validPack: bool = false
+    static var pathCache: IntObjMap = null
+    static var drawPaint: Paint = null
+    static var emptyPath: Path = null
+
+    static const COORD_SCALE: f32 = 1.0f / 2400.0f
+
+    static fn readU8(data: [i8], off: i32) -> i32 = ((data[off] as i32) & 0xFF)
+
+    static fn closeContour(path: Path) -> void:
+        path.close()
+
+    static fn readU16Le(data: [i8], off: i32) -> i32:
+        val b0 = ((data[off] as i32) & 0xFF)
+        val b1 = ((data[off + 1] as i32) & 0xFF)
+        return (b0 | (b1 << 8))
+
+    static fn readU32Le(data: [i8], off: i32) -> i32:
+        val b0 = ((data[off] as i32) & 0xFF)
+        val b1 = ((data[off + 1] as i32) & 0xFF)
+        val b2 = ((data[off + 2] as i32) & 0xFF)
+        val b3 = ((data[off + 3] as i32) & 0xFF)
+        return (b0 | (b1 << 8) | (b2 << 16) | (b3 << 24))
+
+    static fn ensureHeader() -> void:
+        if headerParsed:
+            return
+        headerParsed = true
+        rawBytes = PackedAssets.decodeZlibB64(PackedAssets.icons_z(), PackedAssets.ICONS_RAW_LEN)
+        pathCache = IntObjMap(128)
+        drawPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+        drawPaint.setStyle(Paint.Style.FILL)
+        emptyPath = Path()
+        if rawBytes != null && rawBytes.length >= 8:
+            val m0 = ((rawBytes[0] as i32) & 0xFF)
+            val m1 = ((rawBytes[1] as i32) & 0xFF)
+            val m2 = ((rawBytes[2] as i32) & 0xFF)
+            val m3 = ((rawBytes[3] as i32) & 0xFF)
+            if m0 == 75 && m1 == 73 && m2 == 67 && m3 == 79:
+                validPack = true
+                iconCount = readU16Le(rawBytes, 6)
+
+    static fn count() -> i32:
+        ensureHeader()
+        return iconCount > 0 ? iconCount : Symbol.count()
+
+    static fn nameOf(symbolId: i32) -> String = Symbol.nameOf(symbolId)
+
+    static fn findByName(name: String) -> i32 = Symbol.findByName(name)
+
+    static fn decodeStream(data: [i8], startOff: i32, byteLen: i32) -> Path:
+        val p = Path()
+        if startOff < 0 || byteLen <= 0 || startOff + byteLen > data.length:
+            return p
+        val endOff = startOff + byteLen
+        var pos = startOff
+        while pos < endOff:
+            val cmd = readU8(data, pos)
+            pos += 1
+            if cmd == 1 && pos + 4 <= endOff:
+                val x = (readU16Le(data, pos) as f32) * COORD_SCALE
+                val y = (readU16Le(data, pos + 2) as f32) * COORD_SCALE
+                p.moveTo(x, y)
+                pos += 4
+            elif cmd == 2 && pos + 4 <= endOff:
+                val x = (readU16Le(data, pos) as f32) * COORD_SCALE
+                val y = (readU16Le(data, pos + 2) as f32) * COORD_SCALE
+                p.lineTo(x, y)
+                pos += 4
+            elif cmd == 3 && pos + 12 <= endOff:
+                val x1 = (readU16Le(data, pos) as f32) * COORD_SCALE
+                val y1 = (readU16Le(data, pos + 2) as f32) * COORD_SCALE
+                val x2 = (readU16Le(data, pos + 4) as f32) * COORD_SCALE
+                val y2 = (readU16Le(data, pos + 6) as f32) * COORD_SCALE
+                val x3 = (readU16Le(data, pos + 8) as f32) * COORD_SCALE
+                val y3 = (readU16Le(data, pos + 10) as f32) * COORD_SCALE
+                p.cubicTo(x1, y1, x2, y2, x3, y3)
+                pos += 12
+            elif cmd == 4 && pos + 8 <= endOff:
+                val x1 = (readU16Le(data, pos) as f32) * COORD_SCALE
+                val y1 = (readU16Le(data, pos + 2) as f32) * COORD_SCALE
+                val x2 = (readU16Le(data, pos + 4) as f32) * COORD_SCALE
+                val y2 = (readU16Le(data, pos + 6) as f32) * COORD_SCALE
+                p.quadTo(x1, y1, x2, y2)
+                pos += 8
+            elif cmd == 5:
+                closeContour(p)
+            else:
+                break
+        return p
+
+    static fn getPath(symbolId: i32, filled: bool) -> Path:
+        ensureHeader()
+        if !validPack || symbolId < 0 || symbolId >= iconCount:
+            return emptyPath
+        val key = ((symbolId << 1) | (filled ? 1 : 0))
+        val cached = pathCache.get(key) as? Path
+        if cached != null:
+            return cached
+        val dirOff = 8 + (symbolId * 12)
+        if dirOff + 12 > rawBytes.length:
+            return emptyPath
+        val outOff = readU32Le(rawBytes, dirOff)
+        val outLen = readU16Le(rawBytes, dirOff + 4)
+        val fillOff = readU32Le(rawBytes, dirOff + 6)
+        val fillLen = readU16Le(rawBytes, dirOff + 10)
+        var useOff = outOff
+        var useLen = outLen
+        if filled && fillLen > 0:
+            useOff = fillOff
+            useLen = fillLen
+        val decoded = decodeStream(rawBytes, useOff, useLen)
+        pathCache.put(key, decoded)
+        return decoded
+
+    static fn draw(canvas: Canvas, symbolId: i32, filled: bool, cx: f32, cy: f32, sizePx: f32, color: i32) -> void:
+        if canvas == null || !(sizePx > 0.0f) || (sizePx - sizePx) != 0.0f || symbolId < 0:
+            return
+        ensureHeader()
+        if !validPack || symbolId >= iconCount:
+            return
+        val src = getPath(symbolId, filled)
+        if src == emptyPath || src.isEmpty():
+            return
+        drawPaint.setColor(color)
+        val sc = canvas.save()
+        canvas.translate(cx - (sizePx * 0.5f), cy - (sizePx * 0.5f))
+        canvas.scale(sizePx, sizePx)
+        canvas.drawPath(src, drawPaint)
+        canvas.restoreToCount(sc)
+
+# Optional Material Symbols Rounded variable font helper (3,500+ symbols when bundled in assets/).
+object MaterialSymbolFont:
+    static var cachedTypeface: Typeface = null
+    static var loadAttempted: bool = false
+    static var lastFill: i32 = -1
+    static var lastWeight: i32 = -1
+    static var lastGrade: i32 = -999
+    static var lastOpsz: i32 = -1
+    static var lastVarSettings: String = null
+
+    static fn loadFromAssets(assets: AssetManager, path: String) -> Typeface:
+        if loadAttempted:
+            return cachedTypeface
+        loadAttempted = true
+        if assets == null:
+            return null
+        val fontPath = path != null ? path : "fonts/MaterialSymbolsRounded.ttf"
+        try:
+            cachedTypeface = Typeface.createFromAsset(assets, fontPath)
+        catch e:
+            cachedTypeface = null
+        return cachedTypeface
+
+    static fn isAvailable() -> bool = cachedTypeface != null
+
+    static fn configurePaint(paint: Paint, sizePx: f32, color: i32, filled: bool, weight: i32, grade: i32) -> bool:
+        if paint == null || cachedTypeface == null:
+            return false
+        paint.setTypeface(cachedTypeface)
+        paint.setTextSize(sizePx)
+        paint.setColor(color)
+        paint.setTextAlign(Paint.Align.CENTER)
+        val fillVal = filled ? 1 : 0
+        val w = weight < 100 ? 100 : (weight > 700 ? 700 : weight)
+        val g = grade < -50 ? -50 : (grade > 200 ? 200 : grade)
+        val opsz = sizePx < 20.0f ? 20 : (sizePx > 48.0f ? 48 : (sizePx as i32))
+        if lastVarSettings == null || fillVal != lastFill || w != lastWeight || g != lastGrade || opsz != lastOpsz:
+            lastFill = fillVal
+            lastWeight = w
+            lastGrade = g
+            lastOpsz = opsz
+            lastVarSettings = f"'FILL' {fillVal}, 'wght' {w}, 'GRAD' {g}, 'opsz' {opsz}"
+        try:
+            paint.setFontVariationSettings(lastVarSettings)
+        catch e:
+            return true
+        return true

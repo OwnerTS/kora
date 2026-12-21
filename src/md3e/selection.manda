@@ -1,0 +1,1987 @@
+package kora.md3e
+
+import:
+    android:
+        graphics: Canvas, Paint, Path, RectF
+        view: MotionEvent, ViewParent
+    java.lang.Math
+    kora:
+        core: HeightBounds, KoraContext, NodeDelegate, NodePool, SignalBool, SignalF32, Size2i, WidthBounds
+        gfx: CornerMorphState, KoraIcons, RippleState, Symbol
+        tokens: CheckboxTokenVals, ColorArgb, RadioTokenVals, SliderTokenVals, SwitchTokenVals
+
+interface FloatChangeListener:
+    fn onValueChange(value: f32) -> void
+
+interface RangeChangeListener:
+    fn onRangeChange(startVal: f32, endVal: f32) -> void
+
+# ---------- Checkbox (tri-state animated checkmark stroke!) ----------
+
+class CheckboxDelegate implements NodeDelegate:
+    static const STATE_OFF: i32 = 0
+    static const STATE_ON: i32 = 1
+    static const STATE_INDETERMINATE: i32 = 2
+
+    var state: i32 = STATE_OFF
+    var label: String = ""
+    var checkProgress: f32 = 0.0f
+    var indetProgress: f32 = 0.0f
+    var checkHandle: i32 = -1
+    var indetHandle: i32 = -1
+    var onToggle: Runnable = null
+    var ripple: RippleState = RippleState(false)
+    var fillPaint: Paint = Paint(Paint.ANTI_ALIAS_FLAG)
+    var strokePaint: Paint = Paint(Paint.ANTI_ALIAS_FLAG)
+    var tickPaint: Paint = Paint(Paint.ANTI_ALIAS_FLAG)
+    var textPaint: Paint = Paint(Paint.ANTI_ALIAS_FLAG)
+    var rect: RectF = RectF()
+    var tickPath: Path = Path()
+    var rippleClipPath: Path = Path()
+    var lastRippleLayerSz: f32 = -1.0f
+
+    init(state: i32, label: String):
+        self.state = Md3eStyle.clampI(state, STATE_OFF, STATE_INDETERMINATE)
+        self.label = label != null ? label : ""
+        self.checkProgress = self.state == STATE_OFF ? 0.0f : 1.0f
+        self.indetProgress = self.state == STATE_INDETERMINATE ? 1.0f : 0.0f
+        fillPaint.setStyle(Paint.Style.FILL)
+        strokePaint.setStyle(Paint.Style.STROKE)
+        tickPaint.setStyle(Paint.Style.STROKE)
+        tickPaint.setStrokeCap(Paint.Cap.ROUND)
+        tickPaint.setStrokeJoin(Paint.Join.ROUND)
+        textPaint.setTextAlign(Paint.Align.LEFT)
+
+    fn setStateValue(ctx: KoraContext, nodeId: i32, next: i32, fireCallback: bool):
+        val clamped = Md3eStyle.clampI(next, STATE_OFF, STATE_INDETERMINATE)
+        if state == clamped:
+            return
+        state = clamped
+        ctx.pool.setFlag(nodeId, NodePool.NF_CHECKED, clamped == STATE_ON)
+        val ms = ctx.motionScheme
+        checkHandle = ctx.springs.animate(nodeId, 1, checkProgress, clamped == STATE_OFF ? 0.0f : 1.0f, ms.fastEffectsStiffness, ms.fastEffectsDamping)
+        indetHandle = ctx.springs.animate(nodeId, 2, indetProgress, clamped == STATE_INDETERMINATE ? 1.0f : 0.0f, ms.fastSpatialStiffness, ms.fastSpatialDamping)
+        ctx.requestTick(nodeId)
+        if fireCallback && onToggle != null:
+            onToggle.run()
+
+    @kora_measure
+    override fn onMeasure(ctx: KoraContext, nodeId: i32, wBounds: WidthBounds, hBounds: HeightBounds) -> Size2i:
+        val d = ctx.density
+        val hitPx = Math.max(48.0f, CheckboxTokenVals.StateLayerSize) * d
+        var w = hitPx
+        if label.length() > 0:
+            ctx.typeScale.applyToPaint(textPaint, ctx.typeScale.bodyLarge, d, ctx.fontScale)
+            w = w + (8.0f * d) + textPaint.measureText(label)
+        return Size2i(wBounds.constrain(Math.ceil(w as f64) as i32), hBounds.constrain(Math.ceil(hitPx as f64) as i32))
+
+    override fn onLayout(ctx: KoraContext, nodeId: i32, w: i32, h: i32) -> void:
+        return
+
+    override fn onDraw(ctx: KoraContext, nodeId: i32, canvas: Canvas, w: f32, h: f32) -> void:
+        val d = ctx.density
+        val cs = ctx.colors
+        val enabled = ctx.pool.hasFlag(nodeId, NodePool.NF_ENABLED)
+        if checkHandle >= 0:
+            checkProgress = Md3eStyle.clampF(ctx.springs.getValue(checkHandle, checkProgress), 0.0f, 1.0f)
+        if indetHandle >= 0:
+            indetProgress = Md3eStyle.clampF(ctx.springs.getValue(indetHandle, indetProgress), 0.0f, 1.0f)
+        val hitSz = Math.max(48.0f, CheckboxTokenVals.StateLayerSize) * d
+        val layerSz = CheckboxTokenVals.StateLayerSize * d
+        val boxSz = CheckboxTokenVals.ContainerSize * d
+        val r = CheckboxTokenVals.ContainerShape * d
+        val cx = hitSz * 0.5f
+        val cy = h * 0.5f
+        val left = cx - (boxSz * 0.5f)
+        val top = cy - (boxSz * 0.5f)
+        if enabled && ripple.active:
+            if layerSz != lastRippleLayerSz:
+                val rr = layerSz * 0.5f
+                rippleClipPath.reset()
+                rippleClipPath.addCircle(rr, rr, rr, Path.Direction.CW)
+                lastRippleLayerSz = layerSz
+            val sc = canvas.save()
+            canvas.translate(cx - (layerSz * 0.5f), cy - (layerSz * 0.5f))
+            ripple.draw(canvas, layerSz, layerSz, d, state == STATE_OFF ? cs.onSurface : cs.primary, rippleClipPath)
+            canvas.restoreToCount(sc)
+
+        val borderColor = enabled ? cs.onSurfaceVariant : Md3eStyle.disabledContentColor(cs.onSurface)
+        val fillColor = enabled ? cs.primary : Md3eStyle.disabledContentColor(cs.onSurface)
+        val markColor = enabled ? cs.onPrimary : cs.surface
+        if checkProgress > 0.01f:
+            rect.set(left, top, left + boxSz, top + boxSz)
+            fillPaint.setColor(ColorArgb.withAlpha(fillColor, checkProgress * ((ColorArgb.alphaOf(fillColor) as f32) / 255.0f)))
+            canvas.drawRoundRect(rect, r, r, fillPaint)
+        if checkProgress < 0.99f:
+            val sw = CheckboxTokenVals.UnselectedOutlineWidth * d
+            val half = sw * 0.5f
+            rect.set(left + half, top + half, left + boxSz - half, top + boxSz - half)
+            strokePaint.setStrokeWidth(sw)
+            strokePaint.setColor(borderColor)
+            canvas.drawRoundRect(rect, r, r, strokePaint)
+        if checkProgress > 0.05f:
+            tickPaint.setStrokeWidth(2.0f * d)
+            tickPaint.setColor(markColor)
+            val p1x = left + (boxSz * 0.22f)
+            val p1y = top + (boxSz * 0.52f)
+            val p2x = left + (boxSz * 0.42f)
+            val p2y = top + (boxSz * 0.72f)
+            val p3x = left + (boxSz * 0.78f)
+            val p3y = top + (boxSz * 0.30f)
+            val dashY = top + (boxSz * 0.50f)
+            val dashX1 = left + (boxSz * 0.25f)
+            val dashX2 = left + (boxSz * 0.75f)
+            val s1x = Md3eStyle.lerpF(p1x, dashX1, indetProgress)
+            val s1y = Md3eStyle.lerpF(p1y, dashY, indetProgress)
+            val s2x = Md3eStyle.lerpF(p2x, (dashX1 + dashX2) * 0.5f, indetProgress)
+            val s2y = Md3eStyle.lerpF(p2y, dashY, indetProgress)
+            val s3x = Md3eStyle.lerpF(p3x, dashX2, indetProgress)
+            val s3y = Md3eStyle.lerpF(p3y, dashY, indetProgress)
+            tickPath.reset()
+            tickPath.moveTo(s1x, s1y)
+            val seg1 = Md3eStyle.clampF(checkProgress * 2.0f, 0.0f, 1.0f)
+            tickPath.lineTo(Md3eStyle.lerpF(s1x, s2x, seg1), Md3eStyle.lerpF(s1y, s2y, seg1))
+            if checkProgress > 0.5f:
+                val seg2 = Md3eStyle.clampF((checkProgress - 0.5f) * 2.0f, 0.0f, 1.0f)
+                tickPath.lineTo(Md3eStyle.lerpF(s2x, s3x, seg2), Md3eStyle.lerpF(s2y, s3y, seg2))
+            canvas.drawPath(tickPath, tickPaint)
+
+        if label.length() > 0:
+            ctx.typeScale.applyToPaint(textPaint, ctx.typeScale.bodyLarge, d, ctx.fontScale)
+            textPaint.setColor(enabled ? cs.onSurface : Md3eStyle.disabledContentColor(cs.onSurface))
+            canvas.drawText(label, hitSz + (8.0f * d), Md3eStyle.textBaselineCenter(textPaint, cy), textPaint)
+
+    override fn onTouch(ctx: KoraContext, nodeId: i32, action: i32, x: f32, y: f32, rawX: f32, rawY: f32) -> bool:
+        if !ctx.pool.hasFlag(nodeId, NodePool.NF_ENABLED):
+            return false
+        val layerSz = CheckboxTokenVals.StateLayerSize * ctx.density
+        if action == MotionEvent.ACTION_DOWN:
+            ripple.press(layerSz * 0.5f, layerSz * 0.5f)
+            ctx.requestTick(nodeId)
+            return true
+        elif action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL:
+            ripple.release()
+            if ripple.active:
+                ctx.requestTick(nodeId)
+            return true
+        return false
+
+    override fn onClick(ctx: KoraContext, nodeId: i32) -> void:
+        if !ctx.pool.hasFlag(nodeId, NodePool.NF_ENABLED):
+            return
+        val next = state == STATE_ON ? STATE_OFF : STATE_ON
+        setStateValue(ctx, nodeId, next, true)
+
+    @kora_frame_hot
+    override fn onTick(ctx: KoraContext, nodeId: i32, dtSec: f32) -> bool:
+        val rA = ripple.step(dtSec)
+        var cA = false
+        if checkHandle >= 0:
+            checkProgress = Md3eStyle.clampF(ctx.springs.getValue(checkHandle, checkProgress), 0.0f, 1.0f)
+            if ctx.springs.isSettled(checkHandle):
+                checkHandle = -1
+            else:
+                cA = true
+        var iA = false
+        if indetHandle >= 0:
+            indetProgress = Md3eStyle.clampF(ctx.springs.getValue(indetHandle, indetProgress), 0.0f, 1.0f)
+            if ctx.springs.isSettled(indetHandle):
+                indetHandle = -1
+            else:
+                iA = true
+        return rA || cA || iA
+
+    override fn onDetach(ctx: KoraContext, nodeId: i32) -> void:
+        ripple.cancel()
+        ctx.springs.cancelNode(nodeId)
+
+object Checkbox:
+    static const STATE_OFF: i32 = 0
+    static const STATE_ON: i32 = 1
+    static const STATE_INDETERMINATE: i32 = 2
+
+    static fn create(
+        ctx: KoraContext,
+        state: i32 = Checkbox.STATE_OFF,
+        label: String = null,
+        enabled: bool = true,
+        onToggle: Runnable = null
+    ) -> i32:
+        val id = ctx.pool.alloc(NodePool.NK_CUSTOM)
+        val del = CheckboxDelegate(state, label)
+        del.onToggle = onToggle
+        ctx.pool.setDelegate(id, del)
+        ctx.pool.setFlag(id, (NodePool.NF_INTERACTIVE | NodePool.NF_CLICKABLE | NodePool.NF_FOCUSABLE), true)
+        ctx.pool.setFlag(id, NodePool.NF_ENABLED, enabled)
+        ctx.pool.setFlag(id, NodePool.NF_CHECKED, state == STATE_ON)
+        ctx.pool.setA11y(id, "checkbox", label != null ? label : "Checkbox")
+        ctx.attachToParent(id)
+        return id
+
+    static fn setState(ctx: KoraContext, nodeId: i32, state: i32) -> void:
+        val d = ctx.pool.getDelegate(nodeId) as? CheckboxDelegate
+        if d != null:
+            d.setStateValue(ctx, nodeId, state, false)
+
+    static fn getState(ctx: KoraContext, nodeId: i32) -> i32:
+        val d = ctx.pool.getDelegate(nodeId) as? CheckboxDelegate
+        return d != null ? d.state : STATE_OFF
+
+    static fn bindSignal(ctx: KoraContext, nodeId: i32, sig: SignalBool) -> void:
+        if sig == null:
+            return
+        sig.bindContext(ctx)
+        Checkbox.setState(ctx, nodeId, sig.get() ? STATE_ON : STATE_OFF)
+        val ctxRef = ctx
+        val sigRef = sig
+        val nid = nodeId
+        val d = ctx.pool.getDelegate(nodeId) as? CheckboxDelegate
+        if d != null:
+            val prev = d.onToggle
+            val cb: Runnable = || => {
+                sigRef.set(Checkbox.getState(ctxRef, nid) == STATE_ON)
+                if prev != null:
+                    prev.run()
+            }
+            d.onToggle = cb
+        sig.subscribeCallback(|| => {
+            Checkbox.setState(ctxRef, nid, sigRef.get() ? STATE_ON : STATE_OFF)
+        })
+
+# ---------- RadioButton ----------
+
+class RadioDelegate implements NodeDelegate:
+    var selected: bool = false
+    var label: String = ""
+    var dotProgress: f32 = 0.0f
+    var dotHandle: i32 = -1
+    var onSelect: Runnable = null
+    var ripple: RippleState = RippleState(false)
+    var ringPaint: Paint = Paint(Paint.ANTI_ALIAS_FLAG)
+    var dotPaint: Paint = Paint(Paint.ANTI_ALIAS_FLAG)
+    var textPaint: Paint = Paint(Paint.ANTI_ALIAS_FLAG)
+    var rippleClipPath: Path = Path()
+    var lastRippleLayerSz: f32 = -1.0f
+
+    init(selected: bool, label: String):
+        self.selected = selected
+        self.label = label != null ? label : ""
+        self.dotProgress = selected ? 1.0f : 0.0f
+        ringPaint.setStyle(Paint.Style.STROKE)
+        dotPaint.setStyle(Paint.Style.FILL)
+        textPaint.setTextAlign(Paint.Align.LEFT)
+
+    fn setSelectedState(ctx: KoraContext, nodeId: i32, next: bool, fireCallback: bool):
+        if selected == next:
+            return
+        selected = next
+        ctx.pool.setFlag(nodeId, NodePool.NF_SELECTED, next)
+        val ms = ctx.motionScheme
+        dotHandle = ctx.springs.animate(nodeId, 1, dotProgress, next ? 1.0f : 0.0f, ms.fastSpatialStiffness, ms.fastSpatialDamping)
+        ctx.requestTick(nodeId)
+        if fireCallback && onSelect != null:
+            onSelect.run()
+
+    @kora_measure
+    override fn onMeasure(ctx: KoraContext, nodeId: i32, wBounds: WidthBounds, hBounds: HeightBounds) -> Size2i:
+        val d = ctx.density
+        val hitSz = Math.max(48.0f, RadioTokenVals.StateLayerSize) * d
+        var w = hitSz
+        if label.length() > 0:
+            ctx.typeScale.applyToPaint(textPaint, ctx.typeScale.bodyLarge, d, ctx.fontScale)
+            w = w + (8.0f * d) + textPaint.measureText(label)
+        return Size2i(wBounds.constrain(Math.ceil(w as f64) as i32), hBounds.constrain(Math.ceil(hitSz as f64) as i32))
+
+    override fn onLayout(ctx: KoraContext, nodeId: i32, w: i32, h: i32) -> void:
+        return
+
+    @kora_draw
+    override fn onDraw(ctx: KoraContext, nodeId: i32, canvas: Canvas, w: f32, h: f32) -> void:
+        val d = ctx.density
+        val cs = ctx.colors
+        val enabled = ctx.pool.hasFlag(nodeId, NodePool.NF_ENABLED)
+        if dotHandle >= 0:
+            dotProgress = Md3eStyle.clampF(ctx.springs.getValue(dotHandle, dotProgress), 0.0f, 1.25f)
+        val hitSz = Math.max(48.0f, RadioTokenVals.StateLayerSize) * d
+        val layerSz = RadioTokenVals.StateLayerSize * d
+        val cx = hitSz * 0.5f
+        val cy = h * 0.5f
+        if enabled && ripple.active:
+            if layerSz != lastRippleLayerSz:
+                val rr = layerSz * 0.5f
+                rippleClipPath.reset()
+                rippleClipPath.addCircle(rr, rr, rr, Path.Direction.CW)
+                lastRippleLayerSz = layerSz
+            val sc = canvas.save()
+            canvas.translate(cx - (layerSz * 0.5f), cy - (layerSz * 0.5f))
+            ripple.draw(canvas, layerSz, layerSz, d, selected ? cs.primary : cs.onSurface, rippleClipPath)
+            canvas.restoreToCount(sc)
+        val baseRing = ColorArgb.lerpColor(cs.onSurfaceVariant, cs.primary, Md3eStyle.clampF(dotProgress, 0.0f, 1.0f))
+        val ringColor = enabled ? baseRing : Md3eStyle.disabledContentColor(cs.onSurface)
+        val outerR = (RadioTokenVals.IconSize * 0.5f) * d
+        val sw = 2.0f * d
+        ringPaint.setStrokeWidth(sw)
+        ringPaint.setColor(ringColor)
+        canvas.drawCircle(cx, cy, outerR - (sw * 0.5f), ringPaint)
+        if dotProgress > 0.02f:
+            dotPaint.setColor(ringColor)
+            canvas.drawCircle(cx, cy, (5.0f * d) * dotProgress, dotPaint)
+        if label.length() > 0:
+            ctx.typeScale.applyToPaint(textPaint, ctx.typeScale.bodyLarge, d, ctx.fontScale)
+            textPaint.setColor(enabled ? cs.onSurface : Md3eStyle.disabledContentColor(cs.onSurface))
+            canvas.drawText(label, hitSz + (8.0f * d), Md3eStyle.textBaselineCenter(textPaint, cy), textPaint)
+
+    override fn onTouch(ctx: KoraContext, nodeId: i32, action: i32, x: f32, y: f32, rawX: f32, rawY: f32) -> bool:
+        if !ctx.pool.hasFlag(nodeId, NodePool.NF_ENABLED):
+            return false
+        val layerSz = RadioTokenVals.StateLayerSize * ctx.density
+        if action == MotionEvent.ACTION_DOWN:
+            ripple.press(layerSz * 0.5f, layerSz * 0.5f)
+            ctx.requestTick(nodeId)
+            return true
+        elif action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL:
+            ripple.release()
+            if ripple.active:
+                ctx.requestTick(nodeId)
+            return true
+        return false
+
+    override fn onClick(ctx: KoraContext, nodeId: i32) -> void:
+        if ctx.pool.hasFlag(nodeId, NodePool.NF_ENABLED):
+            setSelectedState(ctx, nodeId, true, true)
+
+    @kora_frame_hot
+    override fn onTick(ctx: KoraContext, nodeId: i32, dtSec: f32) -> bool:
+        val rA = ripple.step(dtSec)
+        var dA = false
+        if dotHandle >= 0:
+            dotProgress = Md3eStyle.clampF(ctx.springs.getValue(dotHandle, dotProgress), 0.0f, 1.25f)
+            if ctx.springs.isSettled(dotHandle):
+                dotHandle = -1
+            else:
+                dA = true
+        return rA || dA
+
+    override fn onDetach(ctx: KoraContext, nodeId: i32) -> void:
+        ripple.cancel()
+        ctx.springs.cancelNode(nodeId)
+
+object RadioButton:
+    static fn create(
+        ctx: KoraContext,
+        selected: bool = false,
+        label: String = null,
+        enabled: bool = true,
+        onSelect: Runnable = null
+    ) -> i32:
+        val id = ctx.pool.alloc(NodePool.NK_CUSTOM)
+        val del = RadioDelegate(selected, label)
+        del.onSelect = onSelect
+        ctx.pool.setDelegate(id, del)
+        ctx.pool.setFlag(id, (NodePool.NF_INTERACTIVE | NodePool.NF_CLICKABLE | NodePool.NF_FOCUSABLE), true)
+        ctx.pool.setFlag(id, NodePool.NF_ENABLED, enabled)
+        ctx.pool.setFlag(id, NodePool.NF_SELECTED, selected)
+        ctx.pool.setA11y(id, "radio", label != null ? label : "Radio button")
+        ctx.attachToParent(id)
+        return id
+
+    static fn setSelected(ctx: KoraContext, nodeId: i32, selected: bool) -> void:
+        val d = ctx.pool.getDelegate(nodeId) as? RadioDelegate
+        if d != null:
+            d.setSelectedState(ctx, nodeId, selected, false)
+
+    static fn isSelected(ctx: KoraContext, nodeId: i32) -> bool:
+        val d = ctx.pool.getDelegate(nodeId) as? RadioDelegate
+        return d != null && d.selected
+
+# ---------- Switch (MD3e thumb diameter morph 16 -> 24 -> 28dp + Material Symbols Rounded icon!) ----------
+
+class SwitchDelegate implements NodeDelegate:
+    var checked: bool = false
+    var withIcons: bool = true
+    var label: String = ""
+    var pressed: bool = false
+    var posProgress: f32 = 0.0f
+    var thumbDp: f32 = SwitchTokenVals.UnselectedHandleWidth
+    var posHandle: i32 = -1
+    var thumbHandle: i32 = -1
+    var onToggle: Runnable = null
+    var ripple: RippleState = RippleState(false)
+    var trackPaint: Paint = Paint(Paint.ANTI_ALIAS_FLAG)
+    var outlinePaint: Paint = Paint(Paint.ANTI_ALIAS_FLAG)
+    var thumbPaint: Paint = Paint(Paint.ANTI_ALIAS_FLAG)
+    var textPaint: Paint = Paint(Paint.ANTI_ALIAS_FLAG)
+    var rect: RectF = RectF()
+    var rippleClipPath: Path = Path()
+    var lastRippleLayerSz: f32 = -1.0f
+
+    init(checked: bool, withIcons: bool, label: String):
+        self.checked = checked
+        self.withIcons = withIcons
+        self.label = label != null ? label : ""
+        self.posProgress = checked ? 1.0f : 0.0f
+        self.thumbDp = checked ? SwitchTokenVals.SelectedHandleWidth : (withIcons ? SwitchTokenVals.SelectedHandleWidth : SwitchTokenVals.UnselectedHandleWidth)
+        trackPaint.setStyle(Paint.Style.FILL)
+        outlinePaint.setStyle(Paint.Style.STROKE)
+        thumbPaint.setStyle(Paint.Style.FILL)
+        textPaint.setTextAlign(Paint.Align.LEFT)
+
+    fn targetThumbDp() -> f32:
+        if pressed:
+            return SwitchTokenVals.PressedHandleWidth
+        if checked || withIcons:
+            return SwitchTokenVals.SelectedHandleWidth
+        return SwitchTokenVals.UnselectedHandleWidth
+
+    fn setCheckedState(ctx: KoraContext, nodeId: i32, next: bool, fireCallback: bool):
+        if checked == next:
+            return
+        checked = next
+        ctx.pool.setFlag(nodeId, NodePool.NF_CHECKED, next)
+        val ms = ctx.motionScheme
+        posHandle = ctx.springs.animate(nodeId, 1, posProgress, next ? 1.0f : 0.0f, ms.fastSpatialStiffness, ms.fastSpatialDamping)
+        thumbHandle = ctx.springs.animate(nodeId, 2, thumbDp, targetThumbDp(), ms.fastSpatialStiffness, ms.fastSpatialDamping)
+        ctx.requestTick(nodeId)
+        if fireCallback && onToggle != null:
+            onToggle.run()
+
+    @kora_measure
+    override fn onMeasure(ctx: KoraContext, nodeId: i32, wBounds: WidthBounds, hBounds: HeightBounds) -> Size2i:
+        val d = ctx.density
+        val trackW = SwitchTokenVals.TrackWidth * d
+        val h = Math.max(48.0f, Math.max(SwitchTokenVals.StateLayerSize, SwitchTokenVals.TrackHeight)) * d
+        var w = trackW
+        if label.length() > 0:
+            ctx.typeScale.applyToPaint(textPaint, ctx.typeScale.bodyLarge, d, ctx.fontScale)
+            w = w + (12.0f * d) + textPaint.measureText(label)
+        return Size2i(wBounds.constrain(Math.ceil(w as f64) as i32), hBounds.constrain(Math.ceil(h as f64) as i32))
+
+    override fn onLayout(ctx: KoraContext, nodeId: i32, w: i32, h: i32) -> void:
+        return
+
+    override fn onDraw(ctx: KoraContext, nodeId: i32, canvas: Canvas, w: f32, h: f32) -> void:
+        val d = ctx.density
+        val cs = ctx.colors
+        val enabled = ctx.pool.hasFlag(nodeId, NodePool.NF_ENABLED)
+        if posHandle >= 0:
+            posProgress = Md3eStyle.clampF(ctx.springs.getValue(posHandle, posProgress), -0.05f, 1.05f)
+        if thumbHandle >= 0:
+            thumbDp = Md3eStyle.clampF(ctx.springs.getValue(thumbHandle, thumbDp), 12.0f, 31.0f)
+        val clampedT = Md3eStyle.clampF(posProgress, 0.0f, 1.0f)
+        val trackW = SwitchTokenVals.TrackWidth * d
+        val trackH = SwitchTokenVals.TrackHeight * d
+        val cy = h * 0.5f
+        val trackTop = cy - (trackH * 0.5f)
+        val trackR = trackH * 0.5f
+        val trackBg = enabled ? ColorArgb.lerpColor(cs.surfaceContainerHighest, cs.primary, clampedT) : Md3eStyle.disabledContainerColor(cs.onSurface)
+        rect.set(0.0f, trackTop, trackW, trackTop + trackH)
+        trackPaint.setColor(trackBg)
+        canvas.drawRoundRect(rect, trackR, trackR, trackPaint)
+        if clampedT < 0.98f:
+            val sw = SwitchTokenVals.TrackOutlineWidth * d
+            val half = sw * 0.5f
+            val baseOut = enabled ? cs.outline : Md3eStyle.disabledContentColor(cs.onSurface)
+            val oa = ((ColorArgb.alphaOf(baseOut) as f32) / 255.0f) * (1.0f - clampedT)
+            outlinePaint.setStrokeWidth(sw)
+            outlinePaint.setColor(ColorArgb.withAlpha(baseOut, oa))
+            rect.set(half, trackTop + half, trackW - half, trackTop + trackH - half)
+            canvas.drawRoundRect(rect, trackR - half, trackR - half, outlinePaint)
+
+        val thumbStartX = 16.0f * d
+        val thumbEndX = trackW - (16.0f * d)
+        val thumbCx = Md3eStyle.lerpF(thumbStartX, thumbEndX, posProgress)
+        val layerSz = SwitchTokenVals.StateLayerSize * d
+        if enabled && ripple.active:
+            if layerSz != lastRippleLayerSz:
+                val rr = layerSz * 0.5f
+                rippleClipPath.reset()
+                rippleClipPath.addCircle(rr, rr, rr, Path.Direction.CW)
+                lastRippleLayerSz = layerSz
+            val sc = canvas.save()
+            canvas.translate(thumbCx - (layerSz * 0.5f), cy - (layerSz * 0.5f))
+            ripple.draw(canvas, layerSz, layerSz, d, checked ? cs.primary : cs.onSurface, rippleClipPath)
+            canvas.restoreToCount(sc)
+        val thumbR = (thumbDp * d) * 0.5f
+        val thumbCol = enabled ? ColorArgb.lerpColor(cs.outline, cs.onPrimary, clampedT) : (checked ? cs.surface : Md3eStyle.disabledContentColor(cs.onSurface))
+        thumbPaint.setColor(thumbCol)
+        canvas.drawCircle(thumbCx, cy, thumbR, thumbPaint)
+        if withIcons:
+            val iconCol = enabled ? ColorArgb.lerpColor(cs.surfaceContainerHighest, cs.onPrimaryContainer, clampedT) : Md3eStyle.disabledContentColor(cs.onSurface)
+            val iconSz = SwitchTokenVals.SelectedIconSize * d
+            val sym = clampedT >= 0.5f ? Symbol.CHECK : Symbol.CLOSE
+            KoraIcons.draw(canvas, sym, false, thumbCx, cy, iconSz, iconCol)
+        if label.length() > 0:
+            ctx.typeScale.applyToPaint(textPaint, ctx.typeScale.bodyLarge, d, ctx.fontScale)
+            textPaint.setColor(enabled ? cs.onSurface : Md3eStyle.disabledContentColor(cs.onSurface))
+            val textX = trackW + (12.0f * d)
+            val drawnLabel = NavDrawUtil.ellipsizeToWidth(label, w - textX, textPaint)
+            if drawnLabel.length() > 0:
+                canvas.drawText(drawnLabel, textX, Md3eStyle.textBaselineCenter(textPaint, cy), textPaint)
+
+    override fn onTouch(ctx: KoraContext, nodeId: i32, action: i32, x: f32, y: f32, rawX: f32, rawY: f32) -> bool:
+        if !ctx.pool.hasFlag(nodeId, NodePool.NF_ENABLED):
+            return false
+        val ms = ctx.motionScheme
+        val layerSz = SwitchTokenVals.StateLayerSize * ctx.density
+        if action == MotionEvent.ACTION_DOWN:
+            pressed = true
+            ripple.press(layerSz * 0.5f, layerSz * 0.5f)
+            thumbHandle = ctx.springs.animate(nodeId, 2, thumbDp, targetThumbDp(), ms.fastSpatialStiffness, ms.fastSpatialDamping)
+            ctx.requestTick(nodeId)
+            return true
+        elif action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL:
+            val wasPressed = pressed
+            pressed = false
+            ripple.release()
+            if wasPressed:
+                thumbHandle = ctx.springs.animate(nodeId, 2, thumbDp, targetThumbDp(), ms.fastSpatialStiffness, ms.fastSpatialDamping)
+            if wasPressed || ripple.active:
+                ctx.requestTick(nodeId)
+            return true
+        return false
+
+    override fn onClick(ctx: KoraContext, nodeId: i32) -> void:
+        if ctx.pool.hasFlag(nodeId, NodePool.NF_ENABLED):
+            setCheckedState(ctx, nodeId, !checked, true)
+
+    @kora_frame_hot
+    override fn onTick(ctx: KoraContext, nodeId: i32, dtSec: f32) -> bool:
+        val rA = ripple.step(dtSec)
+        var pA = false
+        if posHandle >= 0:
+            posProgress = Md3eStyle.clampF(ctx.springs.getValue(posHandle, posProgress), -0.05f, 1.05f)
+            if ctx.springs.isSettled(posHandle):
+                posHandle = -1
+            else:
+                pA = true
+        var tA = false
+        if thumbHandle >= 0:
+            thumbDp = Md3eStyle.clampF(ctx.springs.getValue(thumbHandle, thumbDp), 12.0f, 31.0f)
+            if ctx.springs.isSettled(thumbHandle):
+                thumbHandle = -1
+            else:
+                tA = true
+        return rA || pA || tA
+
+    override fn onDetach(ctx: KoraContext, nodeId: i32) -> void:
+        ripple.cancel()
+        ctx.springs.cancelNode(nodeId)
+
+object Switch:
+    static fn create(
+        ctx: KoraContext,
+        checked: bool = false,
+        withIcons: bool = true,
+        label: String = null,
+        enabled: bool = true,
+        onToggle: Runnable = null
+    ) -> i32:
+        val id = ctx.pool.alloc(NodePool.NK_CUSTOM)
+        val del = SwitchDelegate(checked, withIcons, label)
+        del.onToggle = onToggle
+        ctx.pool.setDelegate(id, del)
+        ctx.pool.setFlag(id, (NodePool.NF_INTERACTIVE | NodePool.NF_CLICKABLE | NodePool.NF_FOCUSABLE), true)
+        ctx.pool.setFlag(id, NodePool.NF_ENABLED, enabled)
+        ctx.pool.setFlag(id, NodePool.NF_CHECKED, checked)
+        ctx.pool.setA11y(id, "switch", label != null ? label : "Switch")
+        ctx.attachToParent(id)
+        return id
+
+    static fn setChecked(ctx: KoraContext, nodeId: i32, checked: bool) -> void:
+        val d = ctx.pool.getDelegate(nodeId) as? SwitchDelegate
+        if d != null:
+            d.setCheckedState(ctx, nodeId, checked, false)
+
+    static fn isChecked(ctx: KoraContext, nodeId: i32) -> bool:
+        val d = ctx.pool.getDelegate(nodeId) as? SwitchDelegate
+        return d != null && d.checked
+
+    static fn bindSignal(ctx: KoraContext, nodeId: i32, sig: SignalBool) -> void:
+        if sig == null:
+            return
+        sig.bindContext(ctx)
+        Switch.setChecked(ctx, nodeId, sig.get())
+        val ctxRef = ctx
+        val sigRef = sig
+        val nid = nodeId
+        val d = ctx.pool.getDelegate(nodeId) as? SwitchDelegate
+        if d != null:
+            val prev = d.onToggle
+            val cb: Runnable = || => {
+                sigRef.set(Switch.isChecked(ctxRef, nid))
+                if prev != null:
+                    prev.run()
+            }
+            d.onToggle = cb
+        sig.subscribeCallback(|| => {
+            Switch.setChecked(ctxRef, nid, sigRef.get())
+        })
+
+# ---------- Chip (Assist / Filter / Input / Suggestion / 2026 People rounded avatar chip!) ----------
+
+class ChipDelegate implements NodeDelegate:
+    var kind: i32 = Chip.KIND_ASSIST
+    var label: String = ""
+    var avatarText: String = ""
+    var leadingIconId: i32 = -1
+    var trailingIconId: i32 = -1
+    var selected: bool = false
+    var elevated: bool = false
+    var tonal: bool = false
+    var selProgress: f32 = 0.0f
+    var selHandle: i32 = -1
+    var pressed: bool = false
+    var closeDown: bool = false
+    var closeTapped: bool = false
+    var onToggle: Runnable = null
+    var onClose: Runnable = null
+    var corners: CornerMorphState = null
+    var ripple: RippleState = RippleState(true)
+    var fillPaint: Paint = Paint(Paint.ANTI_ALIAS_FLAG)
+    var strokePaint: Paint = Paint(Paint.ANTI_ALIAS_FLAG)
+    var shadowPaint: Paint = Paint(Paint.ANTI_ALIAS_FLAG)
+    var textPaint: Paint = Paint(Paint.ANTI_ALIAS_FLAG)
+    var avatarPaint: Paint = Paint(Paint.ANTI_ALIAS_FLAG)
+    var rect: RectF = RectF()
+    var path: Path = Path()
+    var radii: [f32] = [f32; 8]
+
+    init(kind: i32, label: String, leadingIconId: i32, trailingIconId: i32, selected: bool, avatarText: String, elevated: bool = false, tonal: bool = false):
+        self.kind = kind
+        self.label = label != null ? label : ""
+        self.leadingIconId = leadingIconId
+        self.trailingIconId = trailingIconId
+        self.selected = selected
+        self.elevated = elevated
+        self.tonal = tonal
+        self.selProgress = selected ? 1.0f : 0.0f
+        self.avatarText = avatarText != null ? avatarText : ""
+        self.corners = CornerMorphState.uniform(restCornerDp(), 800.0f, 0.6f)
+        fillPaint.setStyle(Paint.Style.FILL)
+        strokePaint.setStyle(Paint.Style.STROKE)
+        shadowPaint.setStyle(Paint.Style.FILL)
+        avatarPaint.setStyle(Paint.Style.FILL)
+        textPaint.setTextAlign(Paint.Align.LEFT)
+
+    static fn lerpBg(fromCol: i32, toCol: i32, t: f32) -> i32:
+        val ct = Md3eStyle.clampF(t, 0.0f, 1.0f)
+        if ColorArgb.alphaOf(fromCol) == 0 && ColorArgb.alphaOf(toCol) == 0:
+            return 0
+        if ColorArgb.alphaOf(fromCol) == 0:
+            return ColorArgb.withAlpha(toCol, ((ColorArgb.alphaOf(toCol) as f32) / 255.0f) * ct)
+        if ColorArgb.alphaOf(toCol) == 0:
+            return ColorArgb.withAlpha(fromCol, ((ColorArgb.alphaOf(fromCol) as f32) / 255.0f) * (1.0f - ct))
+        return ColorArgb.lerpColor(fromCol, toCol, ct)
+
+    fn restCornerDp() -> f32:
+        if kind == Chip.KIND_PEOPLE:
+            return 16.0f
+        if selected && (kind == Chip.KIND_FILTER || kind == Chip.KIND_INPUT):
+            return 16.0f
+        return 12.0f
+
+    fn setSelectedState(ctx: KoraContext, nodeId: i32, next: bool, fireCallback: bool):
+        if selected == next:
+            return
+        selected = next
+        ctx.pool.setFlag(nodeId, NodePool.NF_SELECTED, next)
+        ctx.pool.setA11yStateDescription(nodeId, next ? "Selected" : "Not selected")
+        val ms = ctx.motionScheme
+        selHandle = ctx.springs.animate(nodeId, 1, selProgress, next ? 1.0f : 0.0f, ms.fastEffectsStiffness, ms.fastEffectsDamping)
+        val r = pressed ? 8.0f : restCornerDp()
+        corners.stiffness = ms.fastSpatialStiffness
+        corners.dampingRatio = ms.fastSpatialDamping
+        corners.setTarget(r, r, r, r)
+        if kind == Chip.KIND_FILTER || kind == Chip.KIND_INPUT || kind == Chip.KIND_PEOPLE:
+            ctx.markDirty(nodeId, (NodePool.DF_MEASURE | NodePool.DF_LAYOUT | NodePool.DF_DRAW))
+        ctx.requestTick(nodeId)
+        if fireCallback && onToggle != null:
+            try:
+                onToggle.run()
+            catch e:
+                ctx.errorCount = ctx.errorCount + 1
+
+    @kora_measure
+    override fn onMeasure(ctx: KoraContext, nodeId: i32, wBounds: WidthBounds, hBounds: HeightBounds) -> Size2i:
+        val d = ctx.density
+        val hDp = 32.0f
+        ctx.typeScale.applyToPaint(textPaint, ctx.typeScale.labelLarge, d, ctx.fontScale)
+        val tw = textPaint.measureText(label)
+        val hasLead = leadingIconId >= 0 || (kind == Chip.KIND_FILTER && selected) || kind == Chip.KIND_PEOPLE
+        val hasTrail = trailingIconId >= 0
+        val noIconPad = kind == Chip.KIND_INPUT ? (12.0f * d) : (16.0f * d)
+        val leadSz = kind == Chip.KIND_PEOPLE ? (24.0f * d) : (18.0f * d)
+        val trailSz = 18.0f * d
+        val padL = kind == Chip.KIND_PEOPLE ? (4.0f * d) : (hasLead ? (8.0f * d) : noIconPad)
+        val padR = hasTrail ? (8.0f * d) : noIconPad
+        val leadW = hasLead ? (leadSz + (8.0f * d)) : 0.0f
+        val trailW = hasTrail ? (trailSz + (8.0f * d)) : 0.0f
+        return Size2i(wBounds.constrain(Math.ceil((padL + leadW + tw + trailW + padR) as f64) as i32), hBounds.constrain(Math.ceil((hDp * d) as f64) as i32))
+
+    override fn onLayout(ctx: KoraContext, nodeId: i32, w: i32, h: i32) -> void:
+        return
+
+    @kora_draw
+    override fn onDraw(ctx: KoraContext, nodeId: i32, canvas: Canvas, w: f32, h: f32) -> void:
+        val d = ctx.density
+        val cs = ctx.colors
+        val enabled = ctx.pool.hasFlag(nodeId, NodePool.NF_ENABLED)
+        if selHandle >= 0:
+            selProgress = Md3eStyle.clampF(ctx.springs.getValue(selHandle, selProgress), 0.0f, 1.0f)
+        corners.updateCached()
+        val tl = corners.curTL * d
+        val tr = corners.curTR * d
+        val br = corners.curBR * d
+        val bl = corners.curBL * d
+        val unselBg = elevated ? cs.surfaceContainerLow : (tonal ? cs.surfaceContainerHighest : 0)
+        val selBg = cs.secondaryContainer
+        val bg = enabled ? ChipDelegate.lerpBg(unselBg, selBg, selProgress) : ((elevated || tonal) ? Md3eStyle.disabledContainerColor(cs.onSurface) : 0)
+        val fg = enabled ? ColorArgb.lerpColor(cs.onSurfaceVariant, cs.onSecondaryContainer, selProgress) : Md3eStyle.disabledContentColor(cs.onSurface)
+        if elevated && enabled && !cs.isDark():
+            Md3eStyle.drawElevationShadow(canvas, rect, radii, path, w, h, tl, tr, br, bl, pressed ? 1.0f : 1.5f, d, shadowPaint, cs.scrim)
+        if ColorArgb.alphaOf(bg) > 0:
+            fillPaint.setColor(bg)
+            Md3eStyle.drawRoundRectFast(canvas, rect, radii, path, 0.0f, 0.0f, w, h, tl, tr, br, bl, fillPaint)
+        if enabled && ripple.active:
+            Md3eStyle.fillRoundRectPath(path, rect, radii, 0.0f, 0.0f, w, h, tl, tr, br, bl)
+            ripple.draw(canvas, w, h, d, fg, path)
+        if !elevated && !tonal && selProgress < 0.95f:
+            val sw = 1.0f * d
+            val half = sw * 0.5f
+            val outCol = enabled ? cs.outlineVariant : Md3eStyle.disabledContainerColor(cs.onSurface)
+            strokePaint.setStrokeWidth(sw)
+            strokePaint.setColor(ColorArgb.withAlpha(outCol, ((ColorArgb.alphaOf(outCol) as f32) / 255.0f) * (1.0f - selProgress)))
+            Md3eStyle.drawRoundRectFast(canvas, rect, radii, path, half, half, w - half, h - half, tl - half, tr - half, br - half, bl - half, strokePaint)
+
+        val cy = h * 0.5f
+        val hasLead = leadingIconId >= 0 || (kind == Chip.KIND_FILTER && selected) || kind == Chip.KIND_PEOPLE
+        val hasTrail = trailingIconId >= 0
+        val noIconPad = kind == Chip.KIND_INPUT ? (12.0f * d) : (16.0f * d)
+        val trailSz = 18.0f * d
+        val padR = hasTrail ? (8.0f * d) : noIconPad
+        var curX = kind == Chip.KIND_PEOPLE ? (4.0f * d) : (hasLead ? (8.0f * d) : noIconPad)
+        if kind == Chip.KIND_PEOPLE:
+            val avR = 12.0f * d
+            val avCx = curX + avR
+            val avFg = enabled ? cs.onPrimary : Md3eStyle.disabledContentColor(cs.onSurface)
+            avatarPaint.setColor(enabled ? cs.primary : Md3eStyle.disabledContainerColor(cs.onSurface))
+            canvas.drawCircle(avCx, cy, avR, avatarPaint)
+            if avatarText.length() > 0:
+                ctx.typeScale.applyToPaint(textPaint, ctx.typeScale.labelMedium, d, ctx.fontScale)
+                textPaint.setTextAlign(Paint.Align.CENTER)
+                textPaint.setColor(avFg)
+                canvas.drawText(avatarText, avCx, Md3eStyle.textBaselineCenter(textPaint, cy), textPaint)
+                textPaint.setTextAlign(Paint.Align.LEFT)
+            else:
+                KoraIcons.draw(canvas, Symbol.PERSON, true, avCx, cy, 16.0f * d, avFg)
+            curX = curX + (avR * 2.0f) + (8.0f * d)
+        elif hasLead:
+            val sym = (kind == Chip.KIND_FILTER && selected) ? Symbol.CHECK : leadingIconId
+            if sym >= 0:
+                val leadTint = (enabled && !selected && (kind == Chip.KIND_ASSIST || kind == Chip.KIND_SUGGESTION || (!tonal && kind == Chip.KIND_FILTER))) ? cs.primary : fg
+                KoraIcons.draw(canvas, sym, false, curX + (9.0f * d), cy, 18.0f * d, leadTint)
+            curX = curX + (18.0f * d) + (8.0f * d)
+
+        ctx.typeScale.applyToPaint(textPaint, ctx.typeScale.labelLarge, d, ctx.fontScale)
+        val unselLabelCol = (kind == Chip.KIND_ASSIST || kind == Chip.KIND_PEOPLE) ? cs.onSurface : cs.onSurfaceVariant
+        textPaint.setColor(enabled ? ColorArgb.lerpColor(unselLabelCol, cs.onSecondaryContainer, selProgress) : Md3eStyle.disabledContentColor(cs.onSurface))
+        val maxLabelW = Math.max(0.0f, w - curX - (hasTrail ? (trailSz + (8.0f * d) + padR) : padR))
+        val drawnLabel = NavDrawUtil.ellipsizeToWidth(label, maxLabelW, textPaint)
+        if drawnLabel.length() > 0:
+            canvas.drawText(drawnLabel, curX, Md3eStyle.textBaselineCenter(textPaint, cy), textPaint)
+        if hasTrail:
+            KoraIcons.draw(canvas, trailingIconId, false, w - (17.0f * d), cy, trailSz, fg)
+
+    override fn onTouch(ctx: KoraContext, nodeId: i32, action: i32, x: f32, y: f32, rawX: f32, rawY: f32) -> bool:
+        if !ctx.pool.hasFlag(nodeId, NodePool.NF_ENABLED):
+            return false
+        val ms = ctx.motionScheme
+        val w = ctx.pool.w[nodeId]
+        val h = ctx.pool.h[nodeId]
+        val hasTrail = trailingIconId >= 0
+        val closeHitX = w - Math.min(32.0f * ctx.density, w * 0.42f)
+        if action == MotionEvent.ACTION_DOWN:
+            pressed = true
+            closeTapped = false
+            closeDown = hasTrail && onClose != null && x >= closeHitX && y >= 0.0f && y <= h
+            ripple.press(x, y)
+            corners.stiffness = ms.fastSpatialStiffness
+            corners.dampingRatio = ms.fastSpatialDamping
+            val r = 8.0f
+            corners.setTarget(r, r, r, r)
+            ctx.requestTick(nodeId)
+            return true
+        elif action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL:
+            val wasCloseDown = closeDown
+            pressed = false
+            closeDown = false
+            ripple.release()
+            val r = restCornerDp()
+            corners.setTarget(r, r, r, r)
+            if action == MotionEvent.ACTION_UP && wasCloseDown && hasTrail && onClose != null && x >= closeHitX && y >= 0.0f && y <= h:
+                closeTapped = true
+                try:
+                    onClose.run()
+                catch e:
+                    ctx.errorCount = ctx.errorCount + 1
+                ctx.requestTick(nodeId)
+                return true
+            closeTapped = false
+            ctx.requestTick(nodeId)
+            return true
+        return false
+
+    override fn onClick(ctx: KoraContext, nodeId: i32) -> void:
+        if closeTapped:
+            closeTapped = false
+            return
+        if !ctx.pool.hasFlag(nodeId, NodePool.NF_ENABLED):
+            return
+        if kind == Chip.KIND_FILTER || kind == Chip.KIND_INPUT || kind == Chip.KIND_PEOPLE:
+            setSelectedState(ctx, nodeId, !selected, true)
+
+    @kora_frame_hot
+    override fn onTick(ctx: KoraContext, nodeId: i32, dtSec: f32) -> bool:
+        val cA = corners.step(dtSec)
+        val rA = ripple.step(dtSec)
+        var sA = false
+        if selHandle >= 0:
+            selProgress = Md3eStyle.clampF(ctx.springs.getValue(selHandle, selProgress), 0.0f, 1.0f)
+            if ctx.springs.isSettled(selHandle):
+                selProgress = selected ? 1.0f : 0.0f
+                selHandle = -1
+            else:
+                sA = true
+        return cA || rA || sA
+
+    override fn onDetach(ctx: KoraContext, nodeId: i32) -> void:
+        ripple.cancel()
+        ctx.springs.cancelNode(nodeId)
+
+object Chip:
+    static const KIND_ASSIST: i32 = 0
+    static const KIND_FILTER: i32 = 1
+    static const KIND_INPUT: i32 = 2
+    static const KIND_SUGGESTION: i32 = 3
+    static const KIND_PEOPLE: i32 = 4
+
+    static fn assist(ctx: KoraContext, label: String, iconId: i32 = -1, onClick: Runnable = null, tonal: bool = true) -> i32:
+        val id = ctx.pool.alloc(NodePool.NK_CUSTOM)
+        ctx.pool.setDelegate(id, ChipDelegate(KIND_ASSIST, label, iconId, -1, false, "", false, tonal))
+        ctx.pool.setFlag(id, (NodePool.NF_INTERACTIVE | NodePool.NF_CLICKABLE | NodePool.NF_FOCUSABLE), true)
+        ctx.pool.setA11y(id, "button", label)
+        if onClick != null:
+            ctx.pool.setClick(id, onClick)
+        ctx.attachToParent(id)
+        return id
+
+    static fn filter(ctx: KoraContext, label: String, selected: bool = false, iconId: i32 = -1, onToggle: Runnable = null, tonal: bool = true) -> i32:
+        val id = ctx.pool.alloc(NodePool.NK_CUSTOM)
+        val del = ChipDelegate(KIND_FILTER, label, iconId, -1, selected, "", false, tonal)
+        del.onToggle = onToggle
+        ctx.pool.setDelegate(id, del)
+        ctx.pool.setFlag(id, (NodePool.NF_INTERACTIVE | NodePool.NF_CLICKABLE | NodePool.NF_FOCUSABLE), true)
+        ctx.pool.setFlag(id, NodePool.NF_SELECTED, selected)
+        ctx.pool.setA11y(id, "button", label)
+        ctx.pool.setA11yStateDescription(id, selected ? "Selected" : "Not selected")
+        ctx.attachToParent(id)
+        return id
+
+    static fn input(ctx: KoraContext, label: String, selected: bool = false, iconId: i32 = -1, onClose: Runnable = null, onToggle: Runnable = null, tonal: bool = true) -> i32:
+        val id = ctx.pool.alloc(NodePool.NK_CUSTOM)
+        val del = ChipDelegate(KIND_INPUT, label, iconId, onClose != null ? Symbol.CLOSE : -1, selected, "", false, tonal)
+        del.onToggle = onToggle
+        del.onClose = onClose
+        ctx.pool.setDelegate(id, del)
+        ctx.pool.setFlag(id, (NodePool.NF_INTERACTIVE | NodePool.NF_CLICKABLE | NodePool.NF_FOCUSABLE), true)
+        ctx.pool.setFlag(id, NodePool.NF_SELECTED, selected)
+        ctx.pool.setA11y(id, "button", label)
+        ctx.pool.setA11yStateDescription(id, selected ? "Selected" : "Not selected")
+        ctx.attachToParent(id)
+        return id
+
+    static fn suggestion(ctx: KoraContext, label: String, iconId: i32 = -1, onClick: Runnable = null, tonal: bool = true) -> i32:
+        val id = ctx.pool.alloc(NodePool.NK_CUSTOM)
+        ctx.pool.setDelegate(id, ChipDelegate(KIND_SUGGESTION, label, iconId, -1, false, "", false, tonal))
+        ctx.pool.setFlag(id, (NodePool.NF_INTERACTIVE | NodePool.NF_CLICKABLE | NodePool.NF_FOCUSABLE), true)
+        ctx.pool.setA11y(id, "button", label)
+        if onClick != null:
+            ctx.pool.setClick(id, onClick)
+        ctx.attachToParent(id)
+        return id
+
+    static fn people(ctx: KoraContext, name: String, initials: String = "", selected: bool = false, onClose: Runnable = null, tonal: bool = true, onToggle: Runnable = null) -> i32:
+        val id = ctx.pool.alloc(NodePool.NK_CUSTOM)
+        val del = ChipDelegate(KIND_PEOPLE, name, -1, onClose != null ? Symbol.CLOSE : -1, selected, initials, false, tonal)
+        del.onToggle = onToggle
+        del.onClose = onClose
+        ctx.pool.setDelegate(id, del)
+        ctx.pool.setFlag(id, (NodePool.NF_INTERACTIVE | NodePool.NF_CLICKABLE | NodePool.NF_FOCUSABLE), true)
+        ctx.pool.setFlag(id, NodePool.NF_SELECTED, selected)
+        ctx.pool.setA11y(id, "button", name)
+        ctx.pool.setA11yStateDescription(id, selected ? "Selected" : "Not selected")
+        ctx.attachToParent(id)
+        return id
+
+    static fn setSelected(ctx: KoraContext, nodeId: i32, selected: bool) -> void:
+        val d = ctx.pool.getDelegate(nodeId) as? ChipDelegate
+        if d != null:
+            d.setSelectedState(ctx, nodeId, selected, false)
+
+    static fn isSelected(ctx: KoraContext, nodeId: i32) -> bool:
+        val d = ctx.pool.getDelegate(nodeId) as? ChipDelegate
+        return d != null && d.selected
+
+    static fn setText(ctx: KoraContext, nodeId: i32, label: String) -> void:
+        val d = ctx.pool.getDelegate(nodeId) as? ChipDelegate
+        if d != null:
+            val safe = label != null ? label : ""
+            if d.label == safe || d.label.equals(safe):
+                return
+            d.label = safe
+            ctx.pool.setA11y(nodeId, "button", d.label)
+            ctx.markDirty(nodeId, (NodePool.DF_MEASURE | NodePool.DF_LAYOUT | NodePool.DF_DRAW))
+
+    static fn setEnabled(ctx: KoraContext, nodeId: i32, enabled: bool) -> void:
+        if ctx.pool.hasFlag(nodeId, NodePool.NF_ENABLED) == enabled:
+            return
+        ctx.pool.setFlag(nodeId, NodePool.NF_ENABLED, enabled)
+        ctx.markDirty(nodeId, NodePool.DF_DRAW)
+
+    static fn elevatedAssist(ctx: KoraContext, label: String, iconId: i32 = -1, onClick: Runnable = null) -> i32:
+        val id = ctx.pool.alloc(NodePool.NK_CUSTOM)
+        ctx.pool.setDelegate(id, ChipDelegate(KIND_ASSIST, label, iconId, -1, false, "", true, false))
+        ctx.pool.setFlag(id, (NodePool.NF_INTERACTIVE | NodePool.NF_CLICKABLE | NodePool.NF_FOCUSABLE), true)
+        ctx.pool.setA11y(id, "button", label)
+        if onClick != null:
+            ctx.pool.setClick(id, onClick)
+        ctx.attachToParent(id)
+        return id
+
+    static fn elevatedFilter(ctx: KoraContext, label: String, selected: bool = false, iconId: i32 = -1, onToggle: Runnable = null) -> i32:
+        val id = ctx.pool.alloc(NodePool.NK_CUSTOM)
+        val del = ChipDelegate(KIND_FILTER, label, iconId, -1, selected, "", true, false)
+        del.onToggle = onToggle
+        ctx.pool.setDelegate(id, del)
+        ctx.pool.setFlag(id, (NodePool.NF_INTERACTIVE | NodePool.NF_CLICKABLE | NodePool.NF_FOCUSABLE), true)
+        ctx.pool.setFlag(id, NodePool.NF_SELECTED, selected)
+        ctx.pool.setA11y(id, "button", label)
+        ctx.pool.setA11yStateDescription(id, selected ? "Selected" : "Not selected")
+        ctx.attachToParent(id)
+        return id
+
+    static fn elevatedSuggestion(ctx: KoraContext, label: String, iconId: i32 = -1, onClick: Runnable = null) -> i32:
+        val id = ctx.pool.alloc(NodePool.NK_CUSTOM)
+        ctx.pool.setDelegate(id, ChipDelegate(KIND_SUGGESTION, label, iconId, -1, false, "", true, false))
+        ctx.pool.setFlag(id, (NodePool.NF_INTERACTIVE | NodePool.NF_CLICKABLE | NodePool.NF_FOCUSABLE), true)
+        ctx.pool.setA11y(id, "button", label)
+        if onClick != null:
+            ctx.pool.setClick(id, onClick)
+        ctx.attachToParent(id)
+        return id
+
+    static fn tonalFilter(ctx: KoraContext, label: String, selected: bool = false, iconId: i32 = -1, onToggle: Runnable = null) -> i32:
+        val id = ctx.pool.alloc(NodePool.NK_CUSTOM)
+        val del = ChipDelegate(KIND_FILTER, label, iconId, -1, selected, "", false, true)
+        del.onToggle = onToggle
+        ctx.pool.setDelegate(id, del)
+        ctx.pool.setFlag(id, (NodePool.NF_INTERACTIVE | NodePool.NF_CLICKABLE | NodePool.NF_FOCUSABLE), true)
+        ctx.pool.setFlag(id, NodePool.NF_SELECTED, selected)
+        ctx.pool.setA11y(id, "button", label)
+        ctx.pool.setA11yStateDescription(id, selected ? "Selected" : "Not selected")
+        ctx.attachToParent(id)
+        return id
+
+    static fn tonalInput(ctx: KoraContext, label: String, selected: bool = false, iconId: i32 = -1, onClose: Runnable = null, onToggle: Runnable = null) -> i32:
+        val id = ctx.pool.alloc(NodePool.NK_CUSTOM)
+        val del = ChipDelegate(KIND_INPUT, label, iconId, onClose != null ? Symbol.CLOSE : -1, selected, "", false, true)
+        del.onToggle = onToggle
+        del.onClose = onClose
+        ctx.pool.setDelegate(id, del)
+        ctx.pool.setFlag(id, (NodePool.NF_INTERACTIVE | NodePool.NF_CLICKABLE | NodePool.NF_FOCUSABLE), true)
+        ctx.pool.setFlag(id, NodePool.NF_SELECTED, selected)
+        ctx.pool.setA11y(id, "button", label)
+        ctx.pool.setA11yStateDescription(id, selected ? "Selected" : "Not selected")
+        ctx.attachToParent(id)
+        return id
+
+# ---------- Slider (MD3e track gap, stop dot, handle pill morph, floating value bubble!) ----------
+
+class SliderDelegate implements NodeDelegate:
+    var value: f32 = 0.5f
+    var minVal: f32 = 0.0f
+    var maxVal: f32 = 1.0f
+    var steps: i32 = 0
+    var showBubble: bool = true
+    var dragging: bool = false
+    var isHorizontalDrag: bool = false
+    var downRawX: f32 = 0.0f
+    var downLocalX: f32 = 0.0f
+    var downY: f32 = 0.0f
+    var rawActive: bool = false
+    var startValue: f32 = 0.5f
+    var handleWDp: f32 = SliderTokenVals.HandleWidth
+    var bubbleScale: f32 = 0.0f
+    var handleWHandle: i32 = -1
+    var bubbleHandle: i32 = -1
+    var cachedBubbleText: String = ""
+    var lastBubbleKey: i32 = -999999
+    var onChange: FloatChangeListener = null
+    var activePaint: Paint = Paint(Paint.ANTI_ALIAS_FLAG)
+    var inactivePaint: Paint = Paint(Paint.ANTI_ALIAS_FLAG)
+    var handlePaint: Paint = Paint(Paint.ANTI_ALIAS_FLAG)
+    var stopPaint: Paint = Paint(Paint.ANTI_ALIAS_FLAG)
+    var bubblePaint: Paint = Paint(Paint.ANTI_ALIAS_FLAG)
+    var textPaint: Paint = Paint(Paint.ANTI_ALIAS_FLAG)
+    var rect: RectF = RectF()
+    var path: Path = Path()
+    var radii: [f32] = [f32; 8]
+    var centered: bool = false
+    var centerFraction: f32 = 0.5f
+
+    init(value: f32, minVal: f32, maxVal: f32, steps: i32, showBubble: bool, centered: bool = false, centerFraction: f32 = 0.5f):
+        self.minVal = minVal
+        self.maxVal = maxVal > minVal ? maxVal : (minVal + 1.0f)
+        self.value = Md3eStyle.clampF(value, self.minVal, self.maxVal)
+        self.steps = steps < 0 ? 0 : steps
+        self.showBubble = showBubble
+        self.centered = centered
+        self.centerFraction = Md3eStyle.clampF(centerFraction, 0.0f, 1.0f)
+        activePaint.setStyle(Paint.Style.FILL)
+        inactivePaint.setStyle(Paint.Style.FILL)
+        handlePaint.setStyle(Paint.Style.FILL)
+        stopPaint.setStyle(Paint.Style.FILL)
+        bubblePaint.setStyle(Paint.Style.FILL)
+        textPaint.setTextAlign(Paint.Align.CENTER)
+
+    fn normValue() -> f32 = (value - minVal) / (maxVal - minVal)
+
+    fn effectiveX(x: f32, rawX: f32) -> f32:
+        if rawActive && (rawX != downRawX || x == downLocalX):
+            return downLocalX + (rawX - downRawX)
+        return x
+
+    fn setParentDisallow(ctx: KoraContext, disallow: bool):
+        val hv = ctx.hostView
+        if hv != null:
+            val p: ViewParent = hv.getParent()
+            if p != null:
+                p.requestDisallowInterceptTouchEvent(disallow)
+
+    fn setFromX(ctx: KoraContext, nodeId: i32, x: f32, w: f32):
+        val d = ctx.density
+        val pad = (SliderTokenVals.HandleWidth * 0.5f) * d
+        val trackW = w - (pad * 2.0f)
+        if trackW <= 1.0f:
+            return
+        var t = Md3eStyle.clampF((x - pad) / trackW, 0.0f, 1.0f)
+        if steps > 0:
+            val stepCount = (steps + 1) as f32
+            t = (Math.round((t * stepCount) as f64) as f32) / stepCount
+        val nextVal = minVal + (t * (maxVal - minVal))
+        if nextVal != value:
+            value = nextVal
+            if onChange != null:
+                onChange.onValueChange(value)
+            ctx.markDirty(nodeId, NodePool.DF_DRAW)
+
+    @kora_measure
+    override fn onMeasure(ctx: KoraContext, nodeId: i32, wBounds: WidthBounds, hBounds: HeightBounds) -> Size2i:
+        val d = ctx.density
+        val minW = Math.ceil((200.0f * d) as f64) as i32
+        val w = wBounds.hasMax() ? wBounds.max : minW
+        val h = Math.ceil((SliderTokenVals.HandleHeight * d) as f64) as i32
+        return Size2i(wBounds.constrain(w), hBounds.constrain(h))
+
+    override fn onLayout(ctx: KoraContext, nodeId: i32, w: i32, h: i32) -> void:
+        return
+
+    override fn onDraw(ctx: KoraContext, nodeId: i32, canvas: Canvas, w: f32, h: f32) -> void:
+        val d = ctx.density
+        val cs = ctx.colors
+        val enabled = ctx.pool.hasFlag(nodeId, NodePool.NF_ENABLED)
+        if handleWHandle >= 0:
+            handleWDp = Md3eStyle.clampF(ctx.springs.getValue(handleWHandle, handleWDp), 1.5f, 12.0f)
+        if bubbleHandle >= 0:
+            bubbleScale = Md3eStyle.clampF(ctx.springs.getValue(bubbleHandle, bubbleScale), 0.0f, 1.25f)
+        val pad = (SliderTokenVals.HandleWidth * 0.5f) * d
+        val trackLeft = pad
+        val trackRight = w - pad
+        val trackW = trackRight - trackLeft
+        if trackW <= 2.0f:
+            return
+        val cy = h * 0.5f
+        val trackH = SliderTokenVals.ActiveTrackHeight * d
+        val trackTop = cy - (trackH * 0.5f)
+        val trackBot = cy + (trackH * 0.5f)
+        val outerR = trackH * 0.5f
+        val innerR = 2.0f * d
+        val t = normValue()
+        val thumbX = trackLeft + (trackW * t)
+        val gapPx = SliderTokenVals.ActiveHandleLeadingSpace * d
+        val hwPx = handleWDp * d
+        val hhPx = SliderTokenVals.HandleHeight * d
+        val activeCol = enabled ? cs.primary : Md3eStyle.disabledContentColor(cs.onSurface)
+        val inactiveCol = enabled ? cs.secondaryContainer : Md3eStyle.disabledContainerColor(cs.onSurface)
+        val stopCol = enabled ? cs.onSecondaryContainer : Md3eStyle.disabledContentColor(cs.onSurface)
+        val stopR = (SliderTokenVals.StopIndicatorSize * d) * 0.5f
+        val leftGapEnd = thumbX - (hwPx * 0.5f) - gapPx
+        val rightGapStart = thumbX + (hwPx * 0.5f) + gapPx
+
+        if centered:
+            val centerX = trackLeft + (trackW * centerFraction)
+            inactivePaint.setColor(inactiveCol)
+            activePaint.setColor(activeCol)
+            if thumbX >= centerX:
+                if leftGapEnd > trackLeft:
+                    Md3eStyle.drawRoundRectFast(canvas, rect, radii, path, trackLeft, trackTop, leftGapEnd, trackBot, outerR, innerR, innerR, outerR, inactivePaint)
+                if leftGapEnd > centerX:
+                    Md3eStyle.drawRoundRectFast(canvas, rect, radii, path, centerX, trackTop, leftGapEnd, trackBot, innerR, innerR, innerR, innerR, activePaint)
+                if rightGapStart < trackRight:
+                    Md3eStyle.drawRoundRectFast(canvas, rect, radii, path, rightGapStart, trackTop, trackRight, trackBot, innerR, outerR, outerR, innerR, inactivePaint)
+            else:
+                if rightGapStart < trackRight:
+                    Md3eStyle.drawRoundRectFast(canvas, rect, radii, path, rightGapStart, trackTop, trackRight, trackBot, innerR, outerR, outerR, innerR, inactivePaint)
+                if rightGapStart < centerX:
+                    Md3eStyle.drawRoundRectFast(canvas, rect, radii, path, rightGapStart, trackTop, centerX, trackBot, innerR, innerR, innerR, innerR, activePaint)
+                if leftGapEnd > trackLeft:
+                    Md3eStyle.drawRoundRectFast(canvas, rect, radii, path, trackLeft, trackTop, leftGapEnd, trackBot, outerR, innerR, innerR, outerR, inactivePaint)
+            stopPaint.setColor(stopCol)
+            if trackLeft + (4.0f * d) < leftGapEnd:
+                canvas.drawCircle(trackLeft + (4.0f * d) + stopR, cy, stopR, stopPaint)
+            if trackRight - (4.0f * d) > rightGapStart:
+                canvas.drawCircle(trackRight - (4.0f * d) - stopR, cy, stopR, stopPaint)
+            if Md3eStyle.absF(thumbX - centerX) > (hwPx + gapPx):
+                stopPaint.setColor(enabled ? cs.onPrimary : cs.surface)
+                canvas.drawCircle(centerX, cy, stopR * 0.9f, stopPaint)
+        else:
+            if leftGapEnd > trackLeft:
+                activePaint.setColor(activeCol)
+                Md3eStyle.fillRoundRectPath(path, rect, radii, trackLeft, trackTop, leftGapEnd, trackBot, outerR, innerR, innerR, outerR)
+                canvas.drawPath(path, activePaint)
+            if rightGapStart < trackRight:
+                inactivePaint.setColor(inactiveCol)
+                Md3eStyle.fillRoundRectPath(path, rect, radii, rightGapStart, trackTop, trackRight, trackBot, innerR, outerR, outerR, innerR)
+                canvas.drawPath(path, inactivePaint)
+            stopPaint.setColor(stopCol)
+            if trackRight - (4.0f * d) > rightGapStart:
+                canvas.drawCircle(trackRight - (4.0f * d) - stopR, cy, stopR, stopPaint)
+            if steps > 0:
+                val stepCount = steps + 1
+                var i = 1
+                while i < stepCount:
+                    val sx = trackLeft + (trackW * ((i as f32) / (stepCount as f32)))
+                    if sx < leftGapEnd - stopR:
+                        stopPaint.setColor(enabled ? cs.onPrimary : cs.surface)
+                        canvas.drawCircle(sx, cy, stopR * 0.9f, stopPaint)
+                    elif sx > rightGapStart + stopR:
+                        stopPaint.setColor(stopCol)
+                        canvas.drawCircle(sx, cy, stopR * 0.9f, stopPaint)
+                    i += 1
+        handlePaint.setColor(activeCol)
+        rect.set(thumbX - (hwPx * 0.5f), cy - (hhPx * 0.5f), thumbX + (hwPx * 0.5f), cy + (hhPx * 0.5f))
+        canvas.drawRoundRect(rect, hwPx * 0.5f, hwPx * 0.5f, handlePaint)
+
+        if showBubble && bubbleScale > 0.02f:
+            val bw = 40.0f * d * bubbleScale
+            val bh = 32.0f * d * bubbleScale
+            val bx = Md3eStyle.clampF(thumbX, bw * 0.5f, w - (bw * 0.5f))
+            val by = cy - (hhPx * 0.5f) - (SliderTokenVals.ValueIndicatorActiveBottomSpace * d) - (bh * 0.5f)
+            bubblePaint.setColor(cs.inverseSurface)
+            rect.set(bx - (bw * 0.5f), by - (bh * 0.5f), bx + (bw * 0.5f), by + (bh * 0.5f))
+            canvas.drawRoundRect(rect, bh * 0.5f, bh * 0.5f, bubblePaint)
+            if bubbleScale > 0.45f:
+                val pctMode = (minVal == 0.0f && maxVal == 1.0f)
+                val bKey = pctMode ? (Math.round((value * 100.0f) as f64) as i32) : (Math.round(value as f64) as i32)
+                if bKey != lastBubbleKey:
+                    lastBubbleKey = bKey
+                    cachedBubbleText = pctMode ? f"{bKey}%" : f"{bKey}"
+                ctx.typeScale.applyToPaint(textPaint, ctx.typeScale.labelMedium, d, ctx.fontScale)
+                textPaint.setColor(cs.inverseOnSurface)
+                canvas.drawText(cachedBubbleText, bx, Md3eStyle.textBaselineCenter(textPaint, by), textPaint)
+
+    override fn onTouch(ctx: KoraContext, nodeId: i32, action: i32, x: f32, y: f32, rawX: f32, rawY: f32) -> bool:
+        if !ctx.pool.hasFlag(nodeId, NodePool.NF_ENABLED):
+            return false
+        val ms = ctx.motionScheme
+        if action == MotionEvent.ACTION_DOWN:
+            dragging = true
+            isHorizontalDrag = false
+            downRawX = rawX
+            downLocalX = x
+            downY = y
+            rawActive = (rawX != 0.0f || rawY != 0.0f)
+            startValue = value
+            handleWHandle = ctx.springs.animate(nodeId, 1, handleWDp, SliderTokenVals.PressedHandleWidth, ms.fastSpatialStiffness, ms.fastSpatialDamping)
+            bubbleHandle = ctx.springs.animate(nodeId, 2, bubbleScale, 1.0f, ms.fastSpatialStiffness, ms.fastSpatialDamping)
+            setFromX(ctx, nodeId, x, ctx.pool.w[nodeId])
+            ctx.requestTick(nodeId)
+            return true
+        elif action == MotionEvent.ACTION_MOVE && dragging:
+            val effX = effectiveX(x, rawX)
+            if !isHorizontalDrag:
+                val slop = 8.0f * ctx.density
+                val absDx = Md3eStyle.absF(effX - downLocalX)
+                val absDy = Md3eStyle.absF(y - downY)
+                if absDy > slop && absDy > (absDx * 1.25f):
+                    dragging = false
+                    isHorizontalDrag = false
+                    setParentDisallow(ctx, false)
+                    if value != startValue:
+                        value = startValue
+                        if onChange != null:
+                            onChange.onValueChange(value)
+                        ctx.markDirty(nodeId, NodePool.DF_DRAW)
+                    handleWHandle = ctx.springs.animate(nodeId, 1, handleWDp, SliderTokenVals.HandleWidth, ms.fastSpatialStiffness, ms.fastSpatialDamping)
+                    bubbleHandle = ctx.springs.animate(nodeId, 2, bubbleScale, 0.0f, ms.fastSpatialStiffness, ms.fastSpatialDamping)
+                    ctx.requestTick(nodeId)
+                    return false
+                if absDx > slop && absDx >= absDy:
+                    isHorizontalDrag = true
+                    setParentDisallow(ctx, true)
+            setFromX(ctx, nodeId, effX, ctx.pool.w[nodeId])
+            return true
+        elif action == MotionEvent.ACTION_UP:
+            if dragging:
+                setFromX(ctx, nodeId, effectiveX(x, rawX), ctx.pool.w[nodeId])
+            dragging = false
+            isHorizontalDrag = false
+            setParentDisallow(ctx, false)
+            handleWHandle = ctx.springs.animate(nodeId, 1, handleWDp, SliderTokenVals.HandleWidth, ms.fastSpatialStiffness, ms.fastSpatialDamping)
+            bubbleHandle = ctx.springs.animate(nodeId, 2, bubbleScale, 0.0f, ms.fastSpatialStiffness, ms.fastSpatialDamping)
+            ctx.requestTick(nodeId)
+            return true
+        elif action == MotionEvent.ACTION_CANCEL:
+            val wasHDrag = isHorizontalDrag
+            dragging = false
+            isHorizontalDrag = false
+            setParentDisallow(ctx, false)
+            if !wasHDrag && value != startValue:
+                value = startValue
+                if onChange != null:
+                    onChange.onValueChange(value)
+                ctx.markDirty(nodeId, NodePool.DF_DRAW)
+            handleWHandle = ctx.springs.animate(nodeId, 1, handleWDp, SliderTokenVals.HandleWidth, ms.fastSpatialStiffness, ms.fastSpatialDamping)
+            bubbleHandle = ctx.springs.animate(nodeId, 2, bubbleScale, 0.0f, ms.fastSpatialStiffness, ms.fastSpatialDamping)
+            ctx.requestTick(nodeId)
+            return true
+        return false
+
+    override fn onClick(ctx: KoraContext, nodeId: i32) -> void:
+        return
+
+    @kora_frame_hot
+    override fn onTick(ctx: KoraContext, nodeId: i32, dtSec: f32) -> bool:
+        var hA = false
+        if handleWHandle >= 0:
+            handleWDp = Md3eStyle.clampF(ctx.springs.getValue(handleWHandle, handleWDp), 1.5f, 12.0f)
+            if ctx.springs.isSettled(handleWHandle):
+                handleWHandle = -1
+            else:
+                hA = true
+        var bA = false
+        if bubbleHandle >= 0:
+            bubbleScale = Md3eStyle.clampF(ctx.springs.getValue(bubbleHandle, bubbleScale), 0.0f, 1.25f)
+            if ctx.springs.isSettled(bubbleHandle):
+                bubbleHandle = -1
+            else:
+                bA = true
+        return hA || bA
+
+    override fn onDetach(ctx: KoraContext, nodeId: i32) -> void:
+        ctx.springs.cancelNode(nodeId)
+
+class SignalFloatBridge implements FloatChangeListener:
+    var sig: SignalF32 = null
+    var prev: FloatChangeListener = null
+
+    init(sig: SignalF32, prev: FloatChangeListener = null):
+        self.sig = sig
+        self.prev = prev
+
+    override fn onValueChange(value: f32) -> void:
+        if sig != null:
+            sig.set(value)
+        if prev != null:
+            prev.onValueChange(value)
+
+object Slider:
+    static fn create(
+        ctx: KoraContext,
+        value: f32 = 0.5f,
+        minVal: f32 = 0.0f,
+        maxVal: f32 = 1.0f,
+        steps: i32 = 0,
+        showBubble: bool = true,
+        enabled: bool = true,
+        onChange: FloatChangeListener = null
+    ) -> i32:
+        val id = ctx.pool.alloc(NodePool.NK_CUSTOM)
+        val del = SliderDelegate(value, minVal, maxVal, steps, showBubble)
+        del.onChange = onChange
+        ctx.pool.setDelegate(id, del)
+        ctx.pool.setSize(id, -2.0f, -1.0f)
+        ctx.pool.setFlag(id, (NodePool.NF_INTERACTIVE | NodePool.NF_FOCUSABLE), true)
+        ctx.pool.setFlag(id, NodePool.NF_ENABLED, enabled)
+        ctx.pool.setA11y(id, "slider", "Slider")
+        ctx.attachToParent(id)
+        return id
+
+    static fn setValue(ctx: KoraContext, nodeId: i32, value: f32) -> void:
+        val d = ctx.pool.getDelegate(nodeId) as? SliderDelegate
+        if d != null:
+            val next = Md3eStyle.clampF(value, d.minVal, d.maxVal)
+            if next != d.value:
+                d.value = next
+                ctx.markDirty(nodeId, NodePool.DF_DRAW)
+
+    static fn getValue(ctx: KoraContext, nodeId: i32) -> f32:
+        val d = ctx.pool.getDelegate(nodeId) as? SliderDelegate
+        return d != null ? d.value : 0.0f
+
+    static fn bindSignal(ctx: KoraContext, nodeId: i32, sig: SignalF32) -> void:
+        if sig == null:
+            return
+        sig.bindContext(ctx)
+        Slider.setValue(ctx, nodeId, sig.get())
+        val d = ctx.pool.getDelegate(nodeId) as? SliderDelegate
+        if d != null:
+            d.onChange = SignalFloatBridge(sig, d.onChange)
+        val ctxRef = ctx
+        val nid = nodeId
+        val sigRef = sig
+        sig.subscribeCallback(|| => {
+            Slider.setValue(ctxRef, nid, sigRef.get())
+        })
+
+# ---------- CenteredSlider & VerticalSlider ----------
+
+object CenteredSlider:
+    static fn create(
+        ctx: KoraContext,
+        initialVal: f32 = 0.0f,
+        minVal: f32 = -1.0f,
+        maxVal: f32 = 1.0f,
+        centerFraction: f32 = 0.5f,
+        steps: i32 = 0,
+        showBubble: bool = true,
+        enabled: bool = true,
+        onChange: FloatChangeListener = null
+    ) -> i32:
+        val id = ctx.pool.alloc(NodePool.NK_CUSTOM)
+        val del = SliderDelegate(initialVal, minVal, maxVal, steps, showBubble, true, centerFraction)
+        del.onChange = onChange
+        ctx.pool.setDelegate(id, del)
+        ctx.pool.setSize(id, -2.0f, -1.0f)
+        ctx.pool.setFlag(id, (NodePool.NF_INTERACTIVE | NodePool.NF_FOCUSABLE), true)
+        ctx.pool.setFlag(id, NodePool.NF_ENABLED, enabled)
+        ctx.pool.setA11y(id, "slider", "Centered slider")
+        ctx.attachToParent(id)
+        return id
+
+    static fn setValue(ctx: KoraContext, nodeId: i32, nextVal: f32) -> void:
+        Slider.setValue(ctx, nodeId, nextVal)
+
+    static fn getValue(ctx: KoraContext, nodeId: i32) -> f32:
+        return Slider.getValue(ctx, nodeId)
+
+    static fn bindSignal(ctx: KoraContext, nodeId: i32, sig: SignalF32) -> void:
+        Slider.bindSignal(ctx, nodeId, sig)
+
+class VerticalSliderDelegate implements NodeDelegate:
+    var currentVal: f32 = 0.5f
+    var minVal: f32 = 0.0f
+    var maxVal: f32 = 1.0f
+    var steps: i32 = 0
+    var showBubble: bool = true
+    var dragging: bool = false
+    var downRawY: f32 = 0.0f
+    var downLocalY: f32 = 0.0f
+    var rawActive: bool = false
+    var handleHDp: f32 = SliderTokenVals.HandleWidth
+    var bubbleScale: f32 = 0.0f
+    var handleHHandle: i32 = -1
+    var bubbleHandle: i32 = -1
+    var cachedBubbleText: String = ""
+    var lastBubbleKey: i32 = -999999
+    var onChange: FloatChangeListener = null
+    var activePaint: Paint = Paint(Paint.ANTI_ALIAS_FLAG)
+    var inactivePaint: Paint = Paint(Paint.ANTI_ALIAS_FLAG)
+    var handlePaint: Paint = Paint(Paint.ANTI_ALIAS_FLAG)
+    var stopPaint: Paint = Paint(Paint.ANTI_ALIAS_FLAG)
+    var bubblePaint: Paint = Paint(Paint.ANTI_ALIAS_FLAG)
+    var textPaint: Paint = Paint(Paint.ANTI_ALIAS_FLAG)
+    var rect: RectF = RectF()
+    var path: Path = Path()
+    var radii: [f32] = [f32; 8]
+
+    init(initialVal: f32, minVal: f32, maxVal: f32, steps: i32, showBubble: bool):
+        self.minVal = minVal
+        self.maxVal = maxVal > minVal ? maxVal : (minVal + 1.0f)
+        self.currentVal = Md3eStyle.clampF(initialVal, self.minVal, self.maxVal)
+        self.steps = steps < 0 ? 0 : steps
+        self.showBubble = showBubble
+        activePaint.setStyle(Paint.Style.FILL)
+        inactivePaint.setStyle(Paint.Style.FILL)
+        handlePaint.setStyle(Paint.Style.FILL)
+        stopPaint.setStyle(Paint.Style.FILL)
+        bubblePaint.setStyle(Paint.Style.FILL)
+        textPaint.setTextAlign(Paint.Align.CENTER)
+
+    fn normValue() -> f32 = (currentVal - minVal) / (maxVal - minVal)
+
+    fn effectiveY(y: f32, rawY: f32) -> f32:
+        if rawActive && (rawY != downRawY || y == downLocalY):
+            return downLocalY + (rawY - downRawY)
+        return y
+
+    fn setFromY(ctx: KoraContext, nodeId: i32, y: f32, h: f32):
+        val d = ctx.density
+        val pad = (SliderTokenVals.HandleWidth * 0.5f) * d
+        val trackH = h - (pad * 2.0f)
+        if trackH <= 1.0f:
+            return
+        var t = 1.0f - Md3eStyle.clampF((y - pad) / trackH, 0.0f, 1.0f)
+        if steps > 0:
+            val stepCount = (steps + 1) as f32
+            t = (Math.round((t * stepCount) as f64) as f32) / stepCount
+        val nextVal = minVal + (t * (maxVal - minVal))
+        if nextVal != currentVal:
+            currentVal = nextVal
+            if onChange != null:
+                onChange.onValueChange(currentVal)
+            ctx.markDirty(nodeId, NodePool.DF_DRAW)
+
+    @kora_measure
+    override fn onMeasure(ctx: KoraContext, nodeId: i32, wBounds: WidthBounds, hBounds: HeightBounds) -> Size2i:
+        val d = ctx.density
+        val w = Math.ceil((Math.max(48.0f, SliderTokenVals.HandleHeight) * d) as f64) as i32
+        val minH = Math.ceil((200.0f * d) as f64) as i32
+        val h = hBounds.hasMax() ? hBounds.max : minH
+        return Size2i(wBounds.constrain(w), hBounds.constrain(h))
+
+    override fn onLayout(ctx: KoraContext, nodeId: i32, w: i32, h: i32) -> void:
+        return
+
+    override fn onDraw(ctx: KoraContext, nodeId: i32, canvas: Canvas, w: f32, h: f32) -> void:
+        val d = ctx.density
+        val cs = ctx.colors
+        val enabled = ctx.pool.hasFlag(nodeId, NodePool.NF_ENABLED)
+        if handleHHandle >= 0:
+            handleHDp = Md3eStyle.clampF(ctx.springs.getValue(handleHHandle, handleHDp), 1.5f, 12.0f)
+        if bubbleHandle >= 0:
+            bubbleScale = Md3eStyle.clampF(ctx.springs.getValue(bubbleHandle, bubbleScale), 0.0f, 1.25f)
+        val pad = (SliderTokenVals.HandleWidth * 0.5f) * d
+        val trackTop = pad
+        val trackBot = h - pad
+        val trackLen = trackBot - trackTop
+        if trackLen <= 2.0f:
+            return
+        val cx = w * 0.5f
+        val trackW = SliderTokenVals.ActiveTrackHeight * d
+        val trackLeft = cx - (trackW * 0.5f)
+        val trackRight = cx + (trackW * 0.5f)
+        val outerR = trackW * 0.5f
+        val innerR = 2.0f * d
+        val t = normValue()
+        val thumbY = trackBot - (trackLen * t)
+        val gapPx = SliderTokenVals.ActiveHandleLeadingSpace * d
+        val hwPx = SliderTokenVals.HandleHeight * d
+        val hhPx = handleHDp * d
+        val activeCol = enabled ? cs.primary : Md3eStyle.disabledContentColor(cs.onSurface)
+        val inactiveCol = enabled ? cs.secondaryContainer : Md3eStyle.disabledContainerColor(cs.onSurface)
+        val stopCol = enabled ? cs.onSecondaryContainer : Md3eStyle.disabledContentColor(cs.onSurface)
+        val stopR = (SliderTokenVals.StopIndicatorSize * d) * 0.5f
+
+        val inactiveEnd = thumbY - (hhPx * 0.5f) - gapPx
+        if inactiveEnd > trackTop:
+            inactivePaint.setColor(inactiveCol)
+            Md3eStyle.fillRoundRectPath(path, rect, radii, trackLeft, trackTop, trackRight, inactiveEnd, outerR, outerR, innerR, innerR)
+            canvas.drawPath(path, inactivePaint)
+        val activeStart = thumbY + (hhPx * 0.5f) + gapPx
+        if activeStart < trackBot:
+            activePaint.setColor(activeCol)
+            Md3eStyle.fillRoundRectPath(path, rect, radii, trackLeft, activeStart, trackRight, trackBot, innerR, innerR, outerR, outerR)
+            canvas.drawPath(path, activePaint)
+        stopPaint.setColor(stopCol)
+        if trackTop + (4.0f * d) < inactiveEnd:
+            canvas.drawCircle(cx, trackTop + (4.0f * d) + stopR, stopR, stopPaint)
+        if steps > 0:
+            val stepCount = steps + 1
+            var i = 1
+            while i < stepCount:
+                val sy = trackBot - (trackLen * ((i as f32) / (stepCount as f32)))
+                if sy > activeStart + stopR:
+                    stopPaint.setColor(enabled ? cs.onPrimary : cs.surface)
+                    canvas.drawCircle(cx, sy, stopR * 0.9f, stopPaint)
+                elif sy < inactiveEnd - stopR:
+                    stopPaint.setColor(stopCol)
+                    canvas.drawCircle(cx, sy, stopR * 0.9f, stopPaint)
+                i += 1
+        handlePaint.setColor(activeCol)
+        rect.set(cx - (hwPx * 0.5f), thumbY - (hhPx * 0.5f), cx + (hwPx * 0.5f), thumbY + (hhPx * 0.5f))
+        canvas.drawRoundRect(rect, hhPx * 0.5f, hhPx * 0.5f, handlePaint)
+
+        if showBubble && bubbleScale > 0.02f:
+            val bw = 40.0f * d * bubbleScale
+            val bh = 32.0f * d * bubbleScale
+            val bx = cx - (hwPx * 0.5f) - (SliderTokenVals.ValueIndicatorActiveBottomSpace * d) - (bw * 0.5f)
+            val by = Md3eStyle.clampF(thumbY, bh * 0.5f, h - (bh * 0.5f))
+            bubblePaint.setColor(cs.inverseSurface)
+            rect.set(bx - (bw * 0.5f), by - (bh * 0.5f), bx + (bw * 0.5f), by + (bh * 0.5f))
+            canvas.drawRoundRect(rect, bh * 0.5f, bh * 0.5f, bubblePaint)
+            if bubbleScale > 0.45f:
+                val pctMode = (minVal == 0.0f && maxVal == 1.0f)
+                val bKey = pctMode ? (Math.round((currentVal * 100.0f) as f64) as i32) : (Math.round(currentVal as f64) as i32)
+                if bKey != lastBubbleKey:
+                    lastBubbleKey = bKey
+                    cachedBubbleText = pctMode ? f"{bKey}%" : f"{bKey}"
+                ctx.typeScale.applyToPaint(textPaint, ctx.typeScale.labelMedium, d, ctx.fontScale)
+                textPaint.setColor(cs.inverseOnSurface)
+                canvas.drawText(cachedBubbleText, bx, Md3eStyle.textBaselineCenter(textPaint, by), textPaint)
+
+    override fn onTouch(ctx: KoraContext, nodeId: i32, action: i32, x: f32, y: f32, rawX: f32, rawY: f32) -> bool:
+        if !ctx.pool.hasFlag(nodeId, NodePool.NF_ENABLED):
+            return false
+        val ms = ctx.motionScheme
+        val hv = ctx.hostView
+        if action == MotionEvent.ACTION_DOWN:
+            dragging = true
+            downRawY = rawY
+            downLocalY = y
+            rawActive = (rawX != 0.0f || rawY != 0.0f)
+            if hv != null:
+                val p: ViewParent = hv.getParent()
+                if p != null:
+                    p.requestDisallowInterceptTouchEvent(true)
+            handleHHandle = ctx.springs.animate(nodeId, 1, handleHDp, SliderTokenVals.PressedHandleWidth, ms.fastSpatialStiffness, ms.fastSpatialDamping)
+            bubbleHandle = ctx.springs.animate(nodeId, 2, bubbleScale, 1.0f, ms.fastSpatialStiffness, ms.fastSpatialDamping)
+            setFromY(ctx, nodeId, y, ctx.pool.h[nodeId])
+            ctx.requestTick(nodeId)
+            return true
+        elif action == MotionEvent.ACTION_MOVE && dragging:
+            setFromY(ctx, nodeId, effectiveY(y, rawY), ctx.pool.h[nodeId])
+            return true
+        elif action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL:
+            if action == MotionEvent.ACTION_UP && dragging:
+                setFromY(ctx, nodeId, effectiveY(y, rawY), ctx.pool.h[nodeId])
+            dragging = false
+            if hv != null:
+                val p: ViewParent = hv.getParent()
+                if p != null:
+                    p.requestDisallowInterceptTouchEvent(false)
+            handleHHandle = ctx.springs.animate(nodeId, 1, handleHDp, SliderTokenVals.HandleWidth, ms.fastSpatialStiffness, ms.fastSpatialDamping)
+            bubbleHandle = ctx.springs.animate(nodeId, 2, bubbleScale, 0.0f, ms.fastSpatialStiffness, ms.fastSpatialDamping)
+            ctx.requestTick(nodeId)
+            return true
+        return false
+
+    override fn onClick(ctx: KoraContext, nodeId: i32) -> void:
+        return
+
+    @kora_frame_hot
+    override fn onTick(ctx: KoraContext, nodeId: i32, dtSec: f32) -> bool:
+        var hA = false
+        if handleHHandle >= 0:
+            handleHDp = Md3eStyle.clampF(ctx.springs.getValue(handleHHandle, handleHDp), 1.5f, 12.0f)
+            if ctx.springs.isSettled(handleHHandle):
+                handleHHandle = -1
+            else:
+                hA = true
+        var bA = false
+        if bubbleHandle >= 0:
+            bubbleScale = Md3eStyle.clampF(ctx.springs.getValue(bubbleHandle, bubbleScale), 0.0f, 1.25f)
+            if ctx.springs.isSettled(bubbleHandle):
+                bubbleHandle = -1
+            else:
+                bA = true
+        return hA || bA
+
+    override fn onDetach(ctx: KoraContext, nodeId: i32) -> void:
+        ctx.springs.cancelNode(nodeId)
+
+object VerticalSlider:
+    static fn create(
+        ctx: KoraContext,
+        initialVal: f32 = 0.5f,
+        minVal: f32 = 0.0f,
+        maxVal: f32 = 1.0f,
+        steps: i32 = 0,
+        showBubble: bool = true,
+        enabled: bool = true,
+        onChange: FloatChangeListener = null
+    ) -> i32:
+        val id = ctx.pool.alloc(NodePool.NK_CUSTOM)
+        val del = VerticalSliderDelegate(initialVal, minVal, maxVal, steps, showBubble)
+        del.onChange = onChange
+        ctx.pool.setDelegate(id, del)
+        ctx.pool.setSize(id, -1.0f, 200.0f * ctx.density)
+        ctx.pool.setFlag(id, (NodePool.NF_INTERACTIVE | NodePool.NF_FOCUSABLE), true)
+        ctx.pool.setFlag(id, NodePool.NF_ENABLED, enabled)
+        ctx.pool.setA11y(id, "slider", "Vertical slider")
+        ctx.attachToParent(id)
+        return id
+
+    static fn setValue(ctx: KoraContext, nodeId: i32, nextVal: f32) -> void:
+        val d = ctx.pool.getDelegate(nodeId) as? VerticalSliderDelegate
+        if d != null:
+            val next = Md3eStyle.clampF(nextVal, d.minVal, d.maxVal)
+            if next != d.currentVal:
+                d.currentVal = next
+                ctx.markDirty(nodeId, NodePool.DF_DRAW)
+
+    static fn getValue(ctx: KoraContext, nodeId: i32) -> f32:
+        val d = ctx.pool.getDelegate(nodeId) as? VerticalSliderDelegate
+        return d != null ? d.currentVal : 0.0f
+
+    static fn bindSignal(ctx: KoraContext, nodeId: i32, sig: SignalF32) -> void:
+        if sig == null:
+            return
+        sig.bindContext(ctx)
+        VerticalSlider.setValue(ctx, nodeId, sig.get())
+        val d = ctx.pool.getDelegate(nodeId) as? VerticalSliderDelegate
+        if d != null:
+            d.onChange = SignalFloatBridge(sig, d.onChange)
+        val ctxRef = ctx
+        val nid = nodeId
+        val sigRef = sig
+        sig.subscribeCallback(|| => {
+            VerticalSlider.setValue(ctxRef, nid, sigRef.get())
+        })
+
+# ---------- RangeSlider (2 interactive thumbs + gap + active range!) ----------
+
+class RangeSliderDelegate implements NodeDelegate:
+    var startVal: f32 = 0.25f
+    var endVal: f32 = 0.75f
+    var minVal: f32 = 0.0f
+    var maxVal: f32 = 1.0f
+    var activeThumb: i32 = 0
+    var isHorizontalDrag: bool = false
+    var downRawX: f32 = 0.0f
+    var downLocalX: f32 = 0.0f
+    var downY: f32 = 0.0f
+    var rawActive: bool = false
+    var savedStartVal: f32 = 0.25f
+    var savedEndVal: f32 = 0.75f
+    var showBubble: bool = true
+    var wStartDp: f32 = SliderTokenVals.HandleWidth
+    var wEndDp: f32 = SliderTokenVals.HandleWidth
+    var bubbleStartScale: f32 = 0.0f
+    var bubbleEndScale: f32 = 0.0f
+    var wStartH: i32 = -1
+    var wEndH: i32 = -1
+    var bStartH: i32 = -1
+    var bEndH: i32 = -1
+    var cachedStartText: String = ""
+    var cachedEndText: String = ""
+    var lastStartKey: i32 = -999999
+    var lastEndKey: i32 = -999999
+    var onChange: RangeChangeListener = null
+    var paint: Paint = Paint(Paint.ANTI_ALIAS_FLAG)
+    var textPaint: Paint = Paint(Paint.ANTI_ALIAS_FLAG)
+    var rect: RectF = RectF()
+    var path: Path = Path()
+    var radii: [f32] = [f32; 8]
+
+    init(startVal: f32, endVal: f32, minVal: f32, maxVal: f32, showBubble: bool):
+        self.minVal = minVal
+        self.maxVal = maxVal > minVal ? maxVal : (minVal + 1.0f)
+        val lo = Md3eStyle.clampF(startVal, self.minVal, self.maxVal)
+        val hi = Md3eStyle.clampF(endVal, lo, self.maxVal)
+        self.startVal = lo
+        self.endVal = hi
+        self.showBubble = showBubble
+        paint.setStyle(Paint.Style.FILL)
+        textPaint.setTextAlign(Paint.Align.CENTER)
+
+    @kora_measure
+    override fn onMeasure(ctx: KoraContext, nodeId: i32, wBounds: WidthBounds, hBounds: HeightBounds) -> Size2i:
+        val d = ctx.density
+        val minW = Math.ceil((200.0f * d) as f64) as i32
+        val w = wBounds.hasMax() ? wBounds.max : minW
+        val h = Math.ceil((SliderTokenVals.HandleHeight * d) as f64) as i32
+        return Size2i(wBounds.constrain(w), hBounds.constrain(h))
+
+    override fn onLayout(ctx: KoraContext, nodeId: i32, w: i32, h: i32) -> void:
+        return
+
+    override fn onDraw(ctx: KoraContext, nodeId: i32, canvas: Canvas, w: f32, h: f32) -> void:
+        val d = ctx.density
+        val cs = ctx.colors
+        val enabled = ctx.pool.hasFlag(nodeId, NodePool.NF_ENABLED)
+        if wStartH >= 0:
+            wStartDp = Md3eStyle.clampF(ctx.springs.getValue(wStartH, wStartDp), 1.5f, 12.0f)
+        if wEndH >= 0:
+            wEndDp = Md3eStyle.clampF(ctx.springs.getValue(wEndH, wEndDp), 1.5f, 12.0f)
+        if bStartH >= 0:
+            bubbleStartScale = Md3eStyle.clampF(ctx.springs.getValue(bStartH, bubbleStartScale), 0.0f, 1.25f)
+        if bEndH >= 0:
+            bubbleEndScale = Md3eStyle.clampF(ctx.springs.getValue(bEndH, bubbleEndScale), 0.0f, 1.25f)
+        val pad = (SliderTokenVals.HandleWidth * 0.5f) * d
+        val trackLeft = pad
+        val trackRight = w - pad
+        val trackW = trackRight - trackLeft
+        if trackW <= 2.0f:
+            return
+        val span = maxVal - minVal
+        val x1 = trackLeft + (trackW * ((startVal - minVal) / span))
+        val x2 = trackLeft + (trackW * ((endVal - minVal) / span))
+        val cy = h * 0.5f
+        val trackH = SliderTokenVals.ActiveTrackHeight * d
+        val trackTop = cy - (trackH * 0.5f)
+        val trackBot = cy + (trackH * 0.5f)
+        val outerR = trackH * 0.5f
+        val innerR = 2.0f * d
+        val gapPx = SliderTokenVals.ActiveHandleLeadingSpace * d
+        val hw1 = wStartDp * d
+        val hw2 = wEndDp * d
+        val hh = SliderTokenVals.HandleHeight * d
+        val activeCol = enabled ? cs.primary : Md3eStyle.disabledContentColor(cs.onSurface)
+        val inactiveCol = enabled ? cs.secondaryContainer : Md3eStyle.disabledContainerColor(cs.onSurface)
+
+        paint.setColor(inactiveCol)
+        val leftEnd = x1 - (hw1 * 0.5f) - gapPx
+        if leftEnd > trackLeft:
+            Md3eStyle.drawRoundRectFast(canvas, rect, radii, path, trackLeft, trackTop, leftEnd, trackBot, outerR, innerR, innerR, outerR, paint)
+        val rightStart = x2 + (hw2 * 0.5f) + gapPx
+        if rightStart < trackRight:
+            Md3eStyle.drawRoundRectFast(canvas, rect, radii, path, rightStart, trackTop, trackRight, trackBot, innerR, outerR, outerR, innerR, paint)
+        paint.setColor(activeCol)
+        val actStart = x1 + (hw1 * 0.5f) + gapPx
+        val actEnd = x2 - (hw2 * 0.5f) - gapPx
+        if actEnd > actStart:
+            Md3eStyle.drawRoundRectFast(canvas, rect, radii, path, actStart, trackTop, actEnd, trackBot, innerR, innerR, innerR, innerR, paint)
+        rect.set(x1 - (hw1 * 0.5f), cy - (hh * 0.5f), x1 + (hw1 * 0.5f), cy + (hh * 0.5f))
+        canvas.drawRoundRect(rect, hw1 * 0.5f, hw1 * 0.5f, paint)
+        rect.set(x2 - (hw2 * 0.5f), cy - (hh * 0.5f), x2 + (hw2 * 0.5f), cy + (hh * 0.5f))
+        canvas.drawRoundRect(rect, hw2 * 0.5f, hw2 * 0.5f, paint)
+
+        val stopR = (SliderTokenVals.StopIndicatorSize * d) * 0.5f
+        paint.setColor(enabled ? cs.onSecondaryContainer : Md3eStyle.disabledContentColor(cs.onSurface))
+        if trackLeft + (4.0f * d) < leftEnd:
+            canvas.drawCircle(trackLeft + (4.0f * d) + stopR, cy, stopR, paint)
+        if trackRight - (4.0f * d) > rightStart:
+            canvas.drawCircle(trackRight - (4.0f * d) - stopR, cy, stopR, paint)
+        if showBubble:
+            if bubbleStartScale > 0.02f:
+                drawValueBubble(ctx, canvas, x1, w, cy - (hh * 0.5f), startVal, bubbleStartScale, d, true)
+            if bubbleEndScale > 0.02f:
+                drawValueBubble(ctx, canvas, x2, w, cy - (hh * 0.5f), endVal, bubbleEndScale, d, false)
+
+    fn drawValueBubble(ctx: KoraContext, canvas: Canvas, cx: f32, totalW: f32, topHandleY: f32, valNum: f32, sc: f32, d: f32, isStart: bool):
+        val cs = ctx.colors
+        val bw = 40.0f * d * sc
+        val bh = 32.0f * d * sc
+        val bx = Md3eStyle.clampF(cx, bw * 0.5f, totalW - (bw * 0.5f))
+        val by = topHandleY - (SliderTokenVals.ValueIndicatorActiveBottomSpace * d) - (bh * 0.5f)
+        paint.setColor(cs.inverseSurface)
+        rect.set(bx - (bw * 0.5f), by - (bh * 0.5f), bx + (bw * 0.5f), by + (bh * 0.5f))
+        canvas.drawRoundRect(rect, bh * 0.5f, bh * 0.5f, paint)
+        if sc > 0.45f:
+            val pctMode = (minVal == 0.0f && maxVal == 1.0f)
+            val bKey = pctMode ? (Math.round((valNum * 100.0f) as f64) as i32) : (Math.round(valNum as f64) as i32)
+            var txt = ""
+            if isStart:
+                if bKey != lastStartKey:
+                    lastStartKey = bKey
+                    cachedStartText = pctMode ? f"{bKey}%" : f"{bKey}"
+                txt = cachedStartText
+            else:
+                if bKey != lastEndKey:
+                    lastEndKey = bKey
+                    cachedEndText = pctMode ? f"{bKey}%" : f"{bKey}"
+                txt = cachedEndText
+            ctx.typeScale.applyToPaint(textPaint, ctx.typeScale.labelMedium, d, ctx.fontScale)
+            textPaint.setColor(cs.inverseOnSurface)
+            canvas.drawText(txt, bx, Md3eStyle.textBaselineCenter(textPaint, by), textPaint)
+
+    fn effectiveX(x: f32, rawX: f32) -> f32:
+        if rawActive && (rawX != downRawX || x == downLocalX):
+            return downLocalX + (rawX - downRawX)
+        return x
+
+    fn setParentDisallow(ctx: KoraContext, disallow: bool):
+        val hv = ctx.hostView
+        if hv != null:
+            val p: ViewParent = hv.getParent()
+            if p != null:
+                p.requestDisallowInterceptTouchEvent(disallow)
+
+    fn updateFromX(ctx: KoraContext, nodeId: i32, x: f32, w: f32):
+        val pad = (SliderTokenVals.HandleWidth * 0.5f) * ctx.density
+        val trackW = w - (pad * 2.0f)
+        if trackW <= 1.0f:
+            return
+        val t = Md3eStyle.clampF((x - pad) / trackW, 0.0f, 1.0f)
+        val v = minVal + (t * (maxVal - minVal))
+        val prevS = startVal
+        val prevE = endVal
+        if activeThumb == 1:
+            startVal = v > endVal ? endVal : v
+        elif activeThumb == 2:
+            endVal = v < startVal ? startVal : v
+        if startVal != prevS || endVal != prevE:
+            if onChange != null:
+                onChange.onRangeChange(startVal, endVal)
+            ctx.markDirty(nodeId, NodePool.DF_DRAW)
+
+    override fn onTouch(ctx: KoraContext, nodeId: i32, action: i32, x: f32, y: f32, rawX: f32, rawY: f32) -> bool:
+        if !ctx.pool.hasFlag(nodeId, NodePool.NF_ENABLED):
+            return false
+        val d = ctx.density
+        val ms = ctx.motionScheme
+        val w = ctx.pool.w[nodeId]
+        val pad = (SliderTokenVals.HandleWidth * 0.5f) * d
+        val trackW = w - (pad * 2.0f)
+        if action == MotionEvent.ACTION_DOWN:
+            downRawX = rawX
+            downLocalX = x
+            downY = y
+            rawActive = (rawX != 0.0f || rawY != 0.0f)
+            isHorizontalDrag = false
+            savedStartVal = startVal
+            savedEndVal = endVal
+            val span = maxVal - minVal
+            val x1 = pad + (trackW * ((startVal - minVal) / span))
+            val x2 = pad + (trackW * ((endVal - minVal) / span))
+            if Md3eStyle.absF(x1 - x2) < 1.0f:
+                activeThumb = x >= x2 ? 2 : 1
+            else:
+                activeThumb = Md3eStyle.absF(x - x1) <= Md3eStyle.absF(x - x2) ? 1 : 2
+            if activeThumb == 1:
+                wStartH = ctx.springs.animate(nodeId, 1, wStartDp, SliderTokenVals.PressedHandleWidth, ms.fastSpatialStiffness, ms.fastSpatialDamping)
+                bStartH = ctx.springs.animate(nodeId, 3, bubbleStartScale, 1.0f, ms.fastSpatialStiffness, ms.fastSpatialDamping)
+            else:
+                wEndH = ctx.springs.animate(nodeId, 2, wEndDp, SliderTokenVals.PressedHandleWidth, ms.fastSpatialStiffness, ms.fastSpatialDamping)
+                bEndH = ctx.springs.animate(nodeId, 4, bubbleEndScale, 1.0f, ms.fastSpatialStiffness, ms.fastSpatialDamping)
+            updateFromX(ctx, nodeId, x, w)
+            ctx.requestTick(nodeId)
+            return true
+        elif action == MotionEvent.ACTION_MOVE && activeThumb != 0:
+            val effX = effectiveX(x, rawX)
+            if !isHorizontalDrag:
+                val slop = 8.0f * d
+                val absDx = Md3eStyle.absF(effX - downLocalX)
+                val absDy = Md3eStyle.absF(y - downY)
+                if absDy > slop && absDy > (absDx * 1.25f):
+                    activeThumb = 0
+                    isHorizontalDrag = false
+                    setParentDisallow(ctx, false)
+                    if startVal != savedStartVal || endVal != savedEndVal:
+                        startVal = savedStartVal
+                        endVal = savedEndVal
+                        if onChange != null:
+                            onChange.onRangeChange(startVal, endVal)
+                        ctx.markDirty(nodeId, NodePool.DF_DRAW)
+                    wStartH = ctx.springs.animate(nodeId, 1, wStartDp, SliderTokenVals.HandleWidth, ms.fastSpatialStiffness, ms.fastSpatialDamping)
+                    wEndH = ctx.springs.animate(nodeId, 2, wEndDp, SliderTokenVals.HandleWidth, ms.fastSpatialStiffness, ms.fastSpatialDamping)
+                    bStartH = ctx.springs.animate(nodeId, 3, bubbleStartScale, 0.0f, ms.fastSpatialStiffness, ms.fastSpatialDamping)
+                    bEndH = ctx.springs.animate(nodeId, 4, bubbleEndScale, 0.0f, ms.fastSpatialStiffness, ms.fastSpatialDamping)
+                    ctx.requestTick(nodeId)
+                    return false
+                if absDx > slop && absDx >= absDy:
+                    isHorizontalDrag = true
+                    setParentDisallow(ctx, true)
+            updateFromX(ctx, nodeId, effX, w)
+            return true
+        elif action == MotionEvent.ACTION_UP:
+            if activeThumb != 0:
+                updateFromX(ctx, nodeId, effectiveX(x, rawX), w)
+            activeThumb = 0
+            isHorizontalDrag = false
+            setParentDisallow(ctx, false)
+            wStartH = ctx.springs.animate(nodeId, 1, wStartDp, SliderTokenVals.HandleWidth, ms.fastSpatialStiffness, ms.fastSpatialDamping)
+            wEndH = ctx.springs.animate(nodeId, 2, wEndDp, SliderTokenVals.HandleWidth, ms.fastSpatialStiffness, ms.fastSpatialDamping)
+            bStartH = ctx.springs.animate(nodeId, 3, bubbleStartScale, 0.0f, ms.fastSpatialStiffness, ms.fastSpatialDamping)
+            bEndH = ctx.springs.animate(nodeId, 4, bubbleEndScale, 0.0f, ms.fastSpatialStiffness, ms.fastSpatialDamping)
+            ctx.requestTick(nodeId)
+            return true
+        elif action == MotionEvent.ACTION_CANCEL:
+            val wasHDrag = isHorizontalDrag
+            activeThumb = 0
+            isHorizontalDrag = false
+            setParentDisallow(ctx, false)
+            if !wasHDrag && (startVal != savedStartVal || endVal != savedEndVal):
+                startVal = savedStartVal
+                endVal = savedEndVal
+                if onChange != null:
+                    onChange.onRangeChange(startVal, endVal)
+                ctx.markDirty(nodeId, NodePool.DF_DRAW)
+            wStartH = ctx.springs.animate(nodeId, 1, wStartDp, SliderTokenVals.HandleWidth, ms.fastSpatialStiffness, ms.fastSpatialDamping)
+            wEndH = ctx.springs.animate(nodeId, 2, wEndDp, SliderTokenVals.HandleWidth, ms.fastSpatialStiffness, ms.fastSpatialDamping)
+            bStartH = ctx.springs.animate(nodeId, 3, bubbleStartScale, 0.0f, ms.fastSpatialStiffness, ms.fastSpatialDamping)
+            bEndH = ctx.springs.animate(nodeId, 4, bubbleEndScale, 0.0f, ms.fastSpatialStiffness, ms.fastSpatialDamping)
+            ctx.requestTick(nodeId)
+            return true
+        return false
+
+    override fn onClick(ctx: KoraContext, nodeId: i32) -> void:
+        return
+
+    @kora_frame_hot
+    override fn onTick(ctx: KoraContext, nodeId: i32, dtSec: f32) -> bool:
+        var a1 = false
+        if wStartH >= 0:
+            wStartDp = Md3eStyle.clampF(ctx.springs.getValue(wStartH, wStartDp), 1.5f, 12.0f)
+            if ctx.springs.isSettled(wStartH):
+                wStartH = -1
+            else:
+                a1 = true
+        var a2 = false
+        if wEndH >= 0:
+            wEndDp = Md3eStyle.clampF(ctx.springs.getValue(wEndH, wEndDp), 1.5f, 12.0f)
+            if ctx.springs.isSettled(wEndH):
+                wEndH = -1
+            else:
+                a2 = true
+        var b1 = false
+        if bStartH >= 0:
+            bubbleStartScale = Md3eStyle.clampF(ctx.springs.getValue(bStartH, bubbleStartScale), 0.0f, 1.25f)
+            if ctx.springs.isSettled(bStartH):
+                bStartH = -1
+            else:
+                b1 = true
+        var b2 = false
+        if bEndH >= 0:
+            bubbleEndScale = Md3eStyle.clampF(ctx.springs.getValue(bEndH, bubbleEndScale), 0.0f, 1.25f)
+            if ctx.springs.isSettled(bEndH):
+                bEndH = -1
+            else:
+                b2 = true
+        return a1 || a2 || b1 || b2
+
+    override fn onDetach(ctx: KoraContext, nodeId: i32) -> void:
+        ctx.springs.cancelNode(nodeId)
+
+object RangeSlider:
+    static fn create(
+        ctx: KoraContext,
+        startVal: f32 = 0.25f,
+        endVal: f32 = 0.75f,
+        minVal: f32 = 0.0f,
+        maxVal: f32 = 1.0f,
+        showBubble: bool = true,
+        onChange: RangeChangeListener = null,
+        enabled: bool = true
+    ) -> i32:
+        val id = ctx.pool.alloc(NodePool.NK_CUSTOM)
+        val del = RangeSliderDelegate(startVal, endVal, minVal, maxVal, showBubble)
+        del.onChange = onChange
+        ctx.pool.setDelegate(id, del)
+        ctx.pool.setSize(id, -2.0f, -1.0f)
+        ctx.pool.setFlag(id, (NodePool.NF_INTERACTIVE | NodePool.NF_FOCUSABLE), true)
+        ctx.pool.setFlag(id, NodePool.NF_ENABLED, enabled)
+        ctx.pool.setA11y(id, "slider", "Range slider")
+        ctx.attachToParent(id)
+        return id
+
+    static fn setRange(ctx: KoraContext, nodeId: i32, startVal: f32, endVal: f32) -> void:
+        val d = ctx.pool.getDelegate(nodeId) as? RangeSliderDelegate
+        if d != null:
+            val ns = Md3eStyle.clampF(startVal, d.minVal, d.maxVal)
+            val ne = Md3eStyle.clampF(endVal, ns, d.maxVal)
+            if ns != d.startVal || ne != d.endVal:
+                d.startVal = ns
+                d.endVal = ne
+                ctx.markDirty(nodeId, NodePool.DF_DRAW)

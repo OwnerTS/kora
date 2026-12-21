@@ -1,0 +1,104 @@
+package kora.motion
+
+# Exact MD3e navigation transition math matching NavigationTransitions.kt + BackHandler.kt.
+# Zero-dependency package kora.motion.
+
+@kora_state
+class BackTransformState:
+    var alpha: f32 = 1.0f
+    var scale: f32 = 1.0f
+    var offsetX: f32 = 0.0f
+    var offsetY: f32 = 0.0f
+    var pivotFractionX: f32 = 0.5f
+    var targetScale: f32 = 0.95f
+    var targetOffsetX: f32 = 0.0f
+    var targetOffsetY: f32 = 0.0f
+    var scrimAlpha: f32 = 0.0f
+
+object NavTransitions:
+    const EDGE_LEFT: i32 = 0
+    const EDGE_RIGHT: i32 = 1
+
+    const SCRIM_ALPHA_LIGHT: f32 = 0.2f
+    const SCRIM_ALPHA_DARK: f32 = 0.8f
+    const SLIDE_FRACTION: f32 = 0.2f
+    const TARGET_SCALE_DELTA: f32 = 0.05f
+    const SCALE_PROGRESS_MULTIPLIER: f32 = 0.15f
+    const DISPLAY_BOUNDS_MARGIN_DP: f32 = 8.0f
+    const PIVOT_X_RIGHT_EDGE: f32 = 0.5f
+    const PIVOT_X_DEFAULT: f32 = 0.9f
+
+    const SHARED_AXIS_FADE_DURATION_MS: i32 = 90
+    const SHARED_AXIS_FADE_DELAY_MS: i32 = 50
+    const FADE_THROUGH_OUT_MS: i32 = 90
+    const FADE_THROUGH_IN_MS: i32 = 210
+    const FADE_THROUGH_INITIAL_SCALE: f32 = 0.8f
+    const FADE_THROUGH_TARGET_SCALE: f32 = 1.05f
+
+    static fn clamp01(t: f32) -> f32 = t < 0.0f ? 0.0f : (t > 1.0f ? 1.0f : t)
+
+    # Returns eased progress for horizontal shared axis transition (0 -> 1)
+    static fn sharedAxisXProgress(t: f32) -> f32 = Easing.emphasized(clamp01(t))
+
+    static fn sharedAxisXIncomingOffset(t: f32, widthPx: f32, forward: bool) -> f32:
+        val p = sharedAxisXProgress(t)
+        val startFrac = forward ? SLIDE_FRACTION : -SLIDE_FRACTION
+        return (1.0f - p) * startFrac * widthPx
+
+    static fn sharedAxisXOutgoingOffset(t: f32, widthPx: f32, forward: bool) -> f32:
+        val p = sharedAxisXProgress(t)
+        val endFrac = forward ? -SLIDE_FRACTION : SLIDE_FRACTION
+        return p * endFrac * widthPx
+
+    static fn sharedAxisXFadeAlpha(elapsedMs: f32, incoming: bool) -> f32:
+        val local = (elapsedMs - (SHARED_AXIS_FADE_DELAY_MS as f32)) / (SHARED_AXIS_FADE_DURATION_MS as f32)
+        val p = clamp01(local)
+        return incoming ? p : (1.0f - p)
+
+    # FadeThrough transition alpha & scale (matches FadeThroughNavigationTransitions)
+    static fn fadeThroughAlpha(t: f32, incoming: bool) -> f32:
+        val totalMs = (FADE_THROUGH_OUT_MS + FADE_THROUGH_IN_MS) as f32
+        val elapsedMs = clamp01(t) * totalMs
+        if !incoming:
+            val outP = clamp01(elapsedMs / (FADE_THROUGH_OUT_MS as f32))
+            return 1.0f - outP
+        val inP = clamp01((elapsedMs - (FADE_THROUGH_OUT_MS as f32)) / (FADE_THROUGH_IN_MS as f32))
+        return inP
+
+    static fn fadeThroughScale(t: f32, incoming: bool) -> f32:
+        val p = Easing.emphasizedDecelerate(clamp01(t))
+        if incoming:
+            return FADE_THROUGH_INITIAL_SCALE + (1.0f - FADE_THROUGH_INITIAL_SCALE) * p
+        return 1.0f + (FADE_THROUGH_TARGET_SCALE - 1.0f) * p
+
+    # Exact quadratic damped vertical offset from NavigationTransitions.kt
+    static fn calculateDampedVerticalOffset(rawYDelta: f32, containerHeight: f32, currentScale: f32, displayBoundsMarginPx: f32) -> f32:
+        if containerHeight <= 0.0f:
+            return 0.0f
+        val rawMax = (containerHeight - (containerHeight * currentScale)) / 2.0f - displayBoundsMarginPx
+        val maxDeltaY = rawMax > 0.0f ? rawMax : 0.0f
+        val absDelta = rawYDelta < 0.0f ? -rawYDelta : rawYDelta
+        val rawRatio = absDelta / (containerHeight / 2.0f)
+        val deltaYRatio = rawRatio > 1.0f ? 1.0f : rawRatio
+        val inv = 1.0f - deltaYRatio
+        val interpolatedRatio = 1.0f - (inv * inv)
+        val yDir = rawYDelta < 0.0f ? -1.0f : 1.0f
+        return maxDeltaY * interpolatedRatio * yDir
+
+    static fn predictiveBackTransform(progress: f32, swipeEdge: i32, rawYDelta: f32, widthPx: f32, heightPx: f32, density: f32, isDark: bool, outState: BackTransformState) -> BackTransformState:
+        val state = outState != null ? outState : BackTransformState()
+        val p = Easing.predictiveBack(clamp01(progress))
+        val currentScale = 1.0f - (p * SCALE_PROGRESS_MULTIPLIER)
+        val marginPx = DISPLAY_BOUNDS_MARGIN_DP * (density > 0.0f ? density : 1.0f)
+        val pivotX = swipeEdge == EDGE_RIGHT ? PIVOT_X_RIGHT_EDGE : PIVOT_X_DEFAULT
+
+        state.alpha = 1.0f
+        state.scale = currentScale
+        state.pivotFractionX = pivotX
+        state.offsetX = (1.0f - currentScale) * (pivotX - 0.5f) * widthPx
+        state.offsetY = calculateDampedVerticalOffset(rawYDelta, heightPx, currentScale, marginPx)
+        state.targetScale = currentScale - TARGET_SCALE_DELTA
+        state.targetOffsetX = -SLIDE_FRACTION * widthPx * (1.0f - p)
+        state.targetOffsetY = state.offsetY
+        state.scrimAlpha = isDark ? SCRIM_ALPHA_DARK : SCRIM_ALPHA_LIGHT
+        return state

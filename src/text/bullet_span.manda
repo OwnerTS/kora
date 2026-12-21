@@ -1,0 +1,67 @@
+package kora.text
+
+import:
+    android:
+        graphics: Canvas, Paint, Path
+        text:
+            Layout, Spanned
+            style.LeadingMarginSpan
+    java.lang.CharSequence
+    kora.gfx.MaterialShapesLib
+
+# Paragraph bullet span drawing any of the 35 MaterialShapes polygons (inspired by Compose Bullet.kt).
+class ShapeBulletSpan implements LeadingMarginSpan:
+    var shapeId: i32 = 0
+    var bulletColor: i32 = 0xFF6750A4
+    var bulletSizePx: f32 = 16.0f
+    var gapPx: f32 = 24.0f
+    var rotationDeg: f32 = 0.0f
+    var bulletPath: Path
+
+    init(shapeId: i32, bulletColor: i32, bulletSizePx: f32, gapPx: f32):
+        self.shapeId = shapeId
+        self.bulletColor = bulletColor
+        self.bulletSizePx = bulletSizePx > 0.0f ? bulletSizePx : 8.0f
+        self.gapPx = gapPx >= 0.0f ? gapPx : 12.0f
+        self.bulletPath = Path()
+
+    fn withRotation(deg: f32) -> ShapeBulletSpan:
+        rotationDeg = deg
+        return self
+
+    override fn getLeadingMargin(first: bool) -> i32:
+        return (bulletSizePx + (gapPx * 2.0f)) as i32
+
+    override fn drawLeadingMargin(
+        c: Canvas,
+        p: Paint,
+        x: i32,
+        dir: i32,
+        top: i32,
+        baseline: i32,
+        bottom: i32,
+        text: CharSequence,
+        start: i32,
+        end: i32,
+        first: bool,
+        layout: Layout
+    ) -> void:
+        if c == null || p == null:
+            return
+        val spanned = text as? Spanned
+        if spanned != null && spanned.getSpanStart(self) != start:
+            return
+        val oldColor = p.getColor()
+        val oldStyle = p.getStyle()
+        val oldAa = p.isAntiAlias()
+        val halfSize = bulletSizePx * 0.5f
+        val cx = (x as f32) + ((dir as f32) * (gapPx * 0.5f + halfSize))
+        val cy = ((top + bottom) as f32) * 0.5f
+        MaterialShapesLib.writePath(shapeId, bulletPath, cx, cy, bulletSizePx, rotationDeg)
+        p.setAntiAlias(true)
+        p.setStyle(Paint.Style.FILL)
+        p.setColor(bulletColor)
+        c.drawPath(bulletPath, p)
+        p.setColor(oldColor)
+        p.setStyle(oldStyle)
+        p.setAntiAlias(oldAa)

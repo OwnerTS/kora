@@ -1,0 +1,133 @@
+package kora.tests
+
+import java.lang.Math
+import kora.gfx: CornerMorphState, RippleState
+import kora.text.SpanSpec
+import kora.tokens: ColorArgb, ColorScheme, Dp, HctColor, Sp, TypeScale
+
+test "dp and sp unit scaling":
+    val d = Dp.of(16.0f)
+    val s = Sp.of(14.0f)
+    assert d.px(2.5f) == 40.0f
+    assert s.px(2.0f, 1.5f) == 42.0f
+
+test "color argb helpers and contrast":
+    val c = ColorArgb.rgb(103, 80, 164)
+    assert c.argb == 0xFF6750A4
+    assert ColorArgb.alphaOf(c.argb) == 255
+    assert ColorArgb.redOf(c.argb) == 103
+    assert ColorArgb.greenOf(c.argb) == 80
+    assert ColorArgb.blueOf(c.argb) == 164
+    val half = ColorArgb.withAlpha(0xFF000000, 0.5f)
+    assert ColorArgb.alphaOf(half) == 128
+    val over = ColorArgb.compositeOver(half, 0xFFFFFFFF)
+    val r = ColorArgb.redOf(over)
+    assert r >= 126 && r <= 129
+    val blackLum = ColorArgb.luminance(0xFF000000)
+    val whiteLum = ColorArgb.luminance(0xFFFFFFFF)
+    assert blackLum < 0.001f
+    assert whiteLum > 0.999f
+    val cr = ColorArgb.contrastRatio(0xFF000000, 0xFFFFFFFF)
+    assert cr > 20.9f && cr < 21.1f
+
+test "color scheme baselines and tonal elevation":
+    val light = ColorScheme.lightBaseline()
+    val dark = ColorScheme.darkBaseline()
+    assert light.primary == 0xFF6750A4
+    assert light.surface == 0xFFFEF7FF
+    assert !light.isDark()
+    assert dark.primary == 0xFFD0BCFF
+    assert dark.surface == 0xFF141218
+    assert dark.isDark()
+    assert light.surfaceColorAtElevation(0.0f) == light.surface
+    val elev = light.surfaceColorAtElevation(6.0f)
+    assert elev != light.surface
+    val mid = ColorScheme.lerp(light, dark, 0.5f)
+    assert mid.primary != light.primary
+    assert mid.primary != dark.primary
+
+test "hct round trip and seed scheme":
+    val seed = 0xFF6750A4
+    val hue = HctColor.argbToHue(seed)
+    val chroma = HctColor.argbToChroma(seed)
+    val tone = HctColor.argbToTone(seed)
+    val rebuilt = HctColor.hctToArgb(hue, chroma, tone)
+    val dr = Math.abs(ColorArgb.redOf(seed) - ColorArgb.redOf(rebuilt))
+    val dg = Math.abs(ColorArgb.greenOf(seed) - ColorArgb.greenOf(rebuilt))
+    val db = Math.abs(ColorArgb.blueOf(seed) - ColorArgb.blueOf(rebuilt))
+    assert dr <= 3 && dg <= 3 && db <= 3
+    val gs = HctColor.hctToArgb(0.0f, 0.0f, 50.0f)
+    assert ColorArgb.redOf(gs) == ColorArgb.greenOf(gs)
+    assert ColorArgb.greenOf(gs) == ColorArgb.blueOf(gs)
+    val schemeLight = HctColor.schemeFromSeed(0xFF0061A4, false)
+    val schemeDark = HctColor.schemeFromSeed(0xFF0061A4, true)
+    assert !schemeLight.isDark()
+    assert schemeDark.isDark()
+    assert ColorArgb.contrastRatio(schemeLight.primary, schemeLight.onPrimary) >= 4.5f
+    assert ColorArgb.contrastRatio(schemeDark.primary, schemeDark.onPrimary) >= 4.5f
+
+test "type scale 30 roles and variation settings":
+    val ts = TypeScale.defaultScale()
+    assert ts.displayLarge.sizeSp == 57.0f
+    assert ts.displayLarge.weight == 400
+    assert !ts.displayLarge.emphasized
+    assert ts.displayLargeEmphasized.weight == 500
+    assert ts.displayLargeEmphasized.emphasized
+    assert ts.labelLarge.weight == 500
+    assert ts.labelLargeEmphasized.weight == 700
+    assert ts.bodyLarge.lineHeightSp == 24.0f
+    assert ts.titleMediumEmphasized.weight == 700
+    val defStr = ts.labelLargeEmphasized.fontVariationSettings()
+    assert defStr.equals("'wght' 700")
+    val roundStr = ts.displayLargeEmphasized.withRoundAxis(50.0f).fontVariationSettings()
+    assert roundStr.equals("'wght' 500, 'ROND' 50")
+
+test "corner morph momentum reversal and optical center":
+    val cm = CornerMorphState.uniform(8.0f, 1400.0f, 0.9f)
+    cm.setTarget(24.0f, 24.0f, 24.0f, 24.0f)
+    assert cm.step(0.016f)
+    val pMid = cm.progress
+    val vMid = cm.velocity
+    assert pMid > 0.0f && pMid < 1.0f
+    assert vMid > 0.0f
+    cm.setTarget(8.0f, 8.0f, 8.0f, 8.0f)
+    assert cm.progress > 0.0f && cm.progress < 1.0f
+    assert cm.velocity < 0.0f
+    var i = 0
+    while i < 120:
+        cm.step(0.016f)
+        i += 1
+    assert !cm.isAnimating()
+    assert cm.curTL == 8.0f
+    val opt = CornerMorphState.opticalCenterOffset(100.0f, 40.0f, 20.0f, 4.0f, 4.0f, 20.0f)
+    val expected = 0.11f * (20.0f - 4.0f)
+    assert Math.abs((opt - expected) as f64) < 0.001
+
+test "ripple state timings and bounds":
+    val r0 = RippleState.startRadius(100.0f, 60.0f)
+    assert Math.abs((r0 - 30.0f) as f64) < 0.001
+    val eB = RippleState.endRadius(60.0f, 80.0f, true, 2.0f)
+    val eU = RippleState.endRadius(60.0f, 80.0f, false, 2.0f)
+    assert Math.abs((eU - 50.0f) as f64) < 0.001
+    assert Math.abs((eB - 70.0f) as f64) < 0.001
+    assert RippleState.fastOutSlowIn(0.0f) == 0.0f
+    assert RippleState.fastOutSlowIn(1.0f) == 1.0f
+    val rs = RippleState(true)
+    rs.press(10.0f, 10.0f)
+    assert rs.active
+    assert rs.step(0.04f)
+    assert rs.alpha > 0.5f && rs.alpha < 0.6f
+    rs.release()
+    assert rs.alpha == 1.0f
+    assert rs.step(0.10f)
+    assert !rs.step(0.10f)
+    assert !rs.active
+
+test "span spec bitflags":
+    val sp = SpanSpec.create().withColor(0xFF112233).withBold(true).withWeight(600).withRoundAxis(40.0f).withUnderline(true)
+    assert sp.hasColor()
+    assert sp.isBold()
+    assert sp.isUnderline()
+    assert !sp.isItalic()
+    assert sp.needsMetricSpan()
+    assert sp.buildVarFontSettings().equals("'wght' 600, 'ROND' 40")

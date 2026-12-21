@@ -1,0 +1,2967 @@
+package kora.md3e
+
+import:
+    android:
+        content.Context
+        graphics: BlendMode, BlendModeColorFilter, Canvas, Paint, Path, RectF
+        os.Build
+        text: Editable, InputType, TextWatcher
+        util.TypedValue
+        view:
+            Gravity, KeyEvent, MotionEvent, ViewConfiguration
+            inputmethod: EditorInfo, InputMethodManager
+        widget: EditText, TextView
+    java.util.ArrayList
+    kora:
+        core: HeightBounds, KoraContext, KoraHostView, NodeDelegate, NodePool, SignalI32, Size2i, WidthBounds
+        gfx: KoraIcons, RippleState, Symbol
+        motion.MotionScheme
+        tokens: AppBarTokenVals, ColorArgb, ElevationTokenVals, NavBarTokenVals, NavRailTokenVals, TabTokenVals, TextStyleDef, ToolbarTokenVals
+
+# Shared callback interfaces for kora.md3e navigation & overlay widgets.
+interface NavIndexCallback:
+    fn onSelected(index: i32) -> void
+
+interface SearchQueryCallback:
+    fn onQueryChanged(query: String) -> void
+    fn onSubmitted(query: String) -> void
+
+# Lightweight destination model shared by Nav bars, Rails, Tabs, and Toolbars.
+class NavDestination:
+    var label: String = ""
+    var icon: i32 = 0
+    var selectedIcon: i32 = -1
+    var badgeCount: i32 = 0
+    var showBadgeDot: bool = false
+    var enabled: bool = true
+
+    init(label: String, icon: i32, selectedIcon: i32 = -1, badgeCount: i32 = 0, showBadgeDot: bool = false, enabled: bool = true):
+        self.label = label != null ? label : ""
+        self.icon = icon
+        self.selectedIcon = selectedIcon >= 0 ? selectedIcon : icon
+        self.badgeCount = badgeCount
+        self.showBadgeDot = showBadgeDot
+        self.enabled = enabled
+
+    static fn of(label: String, icon: i32) -> NavDestination = NavDestination(label, icon, icon, 0, false, true)
+
+    static fn badged(label: String, icon: i32, badgeCount: i32) -> NavDestination = NavDestination(label, icon, icon, badgeCount, badgeCount < 0, true)
+
+    static fn dot(label: String, icon: i32) -> NavDestination = NavDestination(label, icon, icon, 0, true, true)
+
+# Shared drawing & math helpers for navigation widgets (no allocations per frame).
+object NavDrawUtil:
+    static fn clampF(v: f32, lo: f32, hi: f32) -> f32 = v < lo ? lo : (v > hi ? hi : v)
+    static fn clamp01(v: f32) -> f32 = v < 0.0f ? 0.0f : (v > 1.0f ? 1.0f : v)
+    static fn lerpF(a: f32, b: f32, t: f32) -> f32 = a + ((b - a) * t)
+
+    static fn drawShadowRoundRect(canvas: Canvas, rect: RectF, radius: f32, elevationDp: f32, density: f32, shadowBase: i32, paint: Paint):
+        if elevationDp <= 0.1f || canvas == null || paint == null:
+            return
+        val prevColor = paint.getColor()
+        val prevStyle = paint.getStyle()
+        paint.setStyle(Paint.Style.FILL)
+        val e = clampF(elevationDp, 2.0f, 8.0f) * density
+        val t = clampF(elevationDp / 6.0f, 0.35f, 1.15f)
+        val l = rect.left
+        val top = rect.top
+        val r = rect.right
+        val b = rect.bottom
+        # Ultra-soft 4-pass feathered ambient + spot shadow (no harsh ring halo)
+        paint.setColor(ColorArgb.withAlpha(shadowBase, 0.012f * t))
+        rect.set(l - (e * 0.24f), top + (e * 0.10f), r + (e * 0.24f), b + (e * 0.72f))
+        canvas.drawRoundRect(rect, radius + (e * 0.24f), radius + (e * 0.24f), paint)
+        paint.setColor(ColorArgb.withAlpha(shadowBase, 0.018f * t))
+        rect.set(l - (e * 0.12f), top + (e * 0.14f), r + (e * 0.12f), b + (e * 0.50f))
+        canvas.drawRoundRect(rect, radius + (e * 0.12f), radius + (e * 0.12f), paint)
+        paint.setColor(ColorArgb.withAlpha(shadowBase, 0.024f * t))
+        rect.set(l - (e * 0.04f), top + (e * 0.18f), r + (e * 0.04f), b + (e * 0.32f))
+        canvas.drawRoundRect(rect, radius + (e * 0.04f), radius + (e * 0.04f), paint)
+        paint.setColor(ColorArgb.withAlpha(shadowBase, 0.030f * t))
+        rect.set(l, top + (e * 0.22f), r, b + (e * 0.20f))
+        canvas.drawRoundRect(rect, radius, radius, paint)
+        rect.set(l, top, r, b)
+        paint.setColor(prevColor)
+        paint.setStyle(prevStyle)
+
+    static fn drawCenteredText(canvas: Canvas, text: String, cx: f32, cy: f32, paint: Paint):
+        if text == null || text.length() == 0:
+            return
+        val fm = paint.getFontMetrics()
+        val baseline = cy - ((fm.ascent + fm.descent) * 0.5f)
+        paint.setTextAlign(Paint.Align.CENTER)
+        canvas.drawText(text, cx, baseline, paint)
+
+    static fn drawStartText(canvas: Canvas, text: String, x: f32, cy: f32, paint: Paint):
+        if text == null || text.length() == 0:
+            return
+        val fm = paint.getFontMetrics()
+        val baseline = cy - ((fm.ascent + fm.descent) * 0.5f)
+        paint.setTextAlign(Paint.Align.LEFT)
+        canvas.drawText(text, x, baseline, paint)
+
+    static fn ellipsizeToWidth(text: String, maxW: f32, paint: Paint) -> String:
+        if text == null || text.length() == 0 || maxW <= 0.0f:
+            return ""
+        if paint.measureText(text) <= maxW:
+            return text
+        val ell = "..."
+        val ellW = paint.measureText(ell)
+        if ellW >= maxW:
+            return ""
+        val avail = maxW - ellW
+        var lo = 0
+        var hi = text.length()
+        while lo < hi:
+            val mid = (lo + hi + 1) / 2
+            if paint.measureText(text, 0, mid) <= avail:
+                lo = mid
+            else:
+                hi = mid - 1
+        if lo <= 0:
+            return ""
+        return f"{text.substring(0, lo)}{ell}"
+
+    static fn drawBadge(canvas: Canvas, anchorX: f32, anchorY: f32, badgeCount: i32, showDot: bool, density: f32, errorColor: i32, onErrorColor: i32, paint: Paint, textPaint: Paint, rect: RectF, fontScale: f32 = 1.0f, cutoutColor: i32 = 0):
+        if badgeCount <= 0 && !showDot:
+            return
+        paint.setStyle(Paint.Style.FILL)
+        val ring = 1.5f * density
+        if badgeCount <= 0:
+            val r = 3.0f * density
+            if cutoutColor != 0:
+                paint.setColor(cutoutColor)
+                canvas.drawCircle(anchorX, anchorY, r + ring, paint)
+            paint.setColor(errorColor)
+            canvas.drawCircle(anchorX, anchorY, r, paint)
+            return
+        val label = badgeCount > 999 ? "999+" : f"{badgeCount}"
+        val fs = fontScale > 0.0f ? fontScale : 1.0f
+        textPaint.setColor(onErrorColor)
+        textPaint.setTextSize(11.0f * density * fs)
+        val tw = textPaint.measureText(label)
+        val h = 16.0f * density
+        val minW = 16.0f * density
+        val w = (tw + (8.0f * density)) > minW ? (tw + (8.0f * density)) : minW
+        val halfW = w * 0.5f
+        val halfH = h * 0.5f
+        if cutoutColor != 0:
+            paint.setColor(cutoutColor)
+            rect.set(anchorX - halfW - ring, anchorY - halfH - ring, anchorX + halfW + ring, anchorY + halfH + ring)
+            canvas.drawRoundRect(rect, halfH + ring, halfH + ring, paint)
+        paint.setColor(errorColor)
+        rect.set(anchorX - halfW, anchorY - halfH, anchorX + halfW, anchorY + halfH)
+        canvas.drawRoundRect(rect, halfH, halfH, paint)
+        drawCenteredText(canvas, label, anchorX, anchorY, textPaint)
+
+    static fn motionOrDefault(ctx: KoraContext) -> MotionScheme:
+        if ctx != null && ctx.motionScheme != null:
+            return ctx.motionScheme
+        return MotionScheme.expressive()
+
+    static fn layoutChildNode(ctx: KoraContext, childId: i32, w: i32, h: i32):
+        val pool = ctx.pool
+        if !pool.isValid(childId):
+            return
+        pool.w[childId] = w as f32
+        pool.h[childId] = h as f32
+        val d = pool.getDelegate(childId)
+        if d != null:
+            d.onLayout(ctx, childId, w, h)
+        pool.dirtyFlags[childId] = (pool.dirtyFlags[childId] & (~NodePool.DF_LAYOUT))
+
+    static fn dispatchChildClick(ctx: KoraContext, nodeId: i32, cb: NavIndexCallback, idx: i32):
+        if cb == null:
+            return
+        try:
+            cb.onSelected(idx)
+        catch e:
+            if ctx != null:
+                ctx.errorCount = ctx.errorCount + 1
+
+    static fn safeRun(ctx: KoraContext, r: Runnable):
+        if r == null:
+            return
+        try:
+            r.run()
+        catch e:
+            if ctx != null:
+                ctx.errorCount = ctx.errorCount + 1
+
+# ============================================================================
+# 1. FloatingNavigationBar (2026 MD3e) & NavigationBar / ShortNavigationBar
+# ============================================================================
+
+class NavBarDelegate implements NodeDelegate:
+    static const MODE_STANDARD: i32 = 0
+    static const MODE_SHORT: i32 = 1
+    static const MODE_FLOATING: i32 = 2
+
+    static const ICON_POS_TOP: i32 = 0
+    static const ICON_POS_START: i32 = 1
+
+    static const SLOT_IND_X: i32 = 101
+    static const SLOT_IND_W: i32 = 102
+    static const SLOT_SEL_BASE: i32 = 200
+    static const SLOT_SCALE_BASE: i32 = 300
+
+    var mode: i32 = MODE_STANDARD
+    var iconPosition: i32 = ICON_POS_TOP
+    var items: ArrayList = ArrayList()
+    var selectedIndex: i32 = 0
+    var onSelect: NavIndexCallback = null
+    var boundSignal: SignalI32 = null
+    var syncingSignal: bool = false
+
+    var indXHandle: i32 = -1
+    var indWHandle: i32 = -1
+    var selHandles: [i32] = [i32; 8]
+    var scaleHandles: [i32] = [i32; 8]
+    var initializedSprings: bool = false
+    var nodeRef: i32 = -1
+
+    var pressedIndex: i32 = -1
+    var downX: f32 = 0.0f
+    var downY: f32 = 0.0f
+    var touchSlop: f32 = 24.0f
+    var vcInit: bool = false
+    var moved: bool = false
+    var lastLayoutW: f32 = 0.0f
+    var lastLayoutH: f32 = 0.0f
+    var ripple: RippleState = RippleState(true)
+
+    var bgPaint: Paint = Paint(Paint.ANTI_ALIAS_FLAG)
+    var indPaint: Paint = Paint(Paint.ANTI_ALIAS_FLAG)
+    var badgePaint: Paint = Paint(Paint.ANTI_ALIAS_FLAG)
+    var textPaint: Paint = Paint(Paint.ANTI_ALIAS_FLAG)
+    var badgeTextPaint: Paint = Paint(Paint.ANTI_ALIAS_FLAG)
+    var rect: RectF = RectF()
+    var indRect: RectF = RectF()
+    var clipPath: Path = Path()
+    var itemClipPath: Path = Path()
+
+    init(mode: i32, iconPosition: i32, items: ArrayList, selectedIndex: i32, onSelect: NavIndexCallback):
+        self.mode = mode
+        self.iconPosition = iconPosition
+        if items != null:
+            self.items = items
+        val cnt = self.items.size()
+        self.selectedIndex = cnt > 0 ? (selectedIndex < 0 ? -1 : (selectedIndex >= cnt ? (cnt - 1) : selectedIndex)) : -1
+        self.onSelect = onSelect
+        for i in 0..8:
+            selHandles[i] = -1
+            scaleHandles[i] = -1
+        bgPaint.setStyle(Paint.Style.FILL)
+        indPaint.setStyle(Paint.Style.FILL)
+        badgePaint.setStyle(Paint.Style.FILL)
+
+    fn itemCount() -> i32 = items.size()
+
+    fn getItem(i: i32) -> NavDestination:
+        if i < 0 || i >= items.size():
+            return null
+        return items.get(i) as NavDestination
+
+    fn ensureSpringCap(idx: i32):
+        if idx < selHandles.length:
+            return
+        var nCap = selHandles.length * 2
+        while nCap <= idx:
+            nCap = nCap * 2
+        val ns = [i32; nCap]
+        val nc = [i32; nCap]
+        for i in 0..nCap:
+            if i < selHandles.length:
+                ns[i] = selHandles[i]
+                nc[i] = scaleHandles[i]
+            else:
+                ns[i] = -1
+                nc[i] = -1
+        selHandles = ns
+        scaleHandles = nc
+
+    fn barHeightDp() -> f32:
+        if mode == MODE_FLOATING:
+            return 64.0f
+        if mode == MODE_SHORT:
+            return NavBarTokenVals.ContainerHeight
+        return iconPosition == ICON_POS_START ? NavBarTokenVals.ContainerHeight : NavBarTokenVals.TallContainerHeight
+
+    fn horizontalPaddingPx(density: f32) -> f32:
+        if mode == MODE_FLOATING:
+            return 4.0f * density
+        return 0.0f
+
+    fn targetIndicatorCenterX(idx: i32, w: f32, density: f32) -> f32:
+        val n = itemCount()
+        if n <= 0:
+            return w * 0.5f
+        val pad = horizontalPaddingPx(density)
+        val innerW = (w - (pad * 2.0f)) > 1.0f ? (w - (pad * 2.0f)) : 1.0f
+        val cellW = innerW / (n as f32)
+        return pad + (cellW * ((idx as f32) + 0.5f))
+
+    fn targetIndicatorWidth(idx: i32, w: f32, density: f32, fontScale: f32 = 1.0f) -> f32:
+        val n = itemCount()
+        if n <= 0:
+            return 56.0f * density
+        val pad = horizontalPaddingPx(density)
+        val innerW = (w - (pad * 2.0f)) > 1.0f ? (w - (pad * 2.0f)) : 1.0f
+        val cellW = innerW / (n as f32)
+        if mode == MODE_FLOATING:
+            val avail = (cellW - (4.0f * density)) > 4.0f ? (cellW - (4.0f * density)) : cellW
+            val cap = 84.0f * density
+            return avail > cap ? cap : avail
+        if iconPosition == ICON_POS_START:
+            val item = getItem(idx)
+            var lw = 0.0f
+            if item != null && item.label.length() > 0:
+                val fs = fontScale > 0.0f ? fontScale : 1.0f
+                textPaint.setTextSize(12.0f * density * fs)
+                lw = textPaint.measureText(item.label)
+            val desired = (NavBarTokenVals.HorizontalItemActiveIndicatorLeadingSpace + NavBarTokenVals.ItemIconSize + NavBarTokenVals.HorizontalItemActiveIndicatorIconLabelSpace + lw + NavBarTokenVals.HorizontalItemActiveIndicatorTrailingSpace) * density
+            val capW = (cellW - (8.0f * density)) > 4.0f ? (cellW - (8.0f * density)) : cellW
+            return NavDrawUtil.clampF(desired, 56.0f * density < capW ? (56.0f * density) : capW, capW)
+        val vw = NavBarTokenVals.VerticalItemActiveIndicatorWidth * density
+        return vw < cellW ? vw : (cellW * 0.85f)
+
+    fn targetIndicatorHeight(density: f32) -> f32:
+        if mode == MODE_FLOATING:
+            return (iconPosition == ICON_POS_START ? 48.0f : 52.0f) * density
+        if iconPosition == ICON_POS_START:
+            return NavBarTokenVals.HorizontalItemActiveIndicatorHeight * density
+        return NavBarTokenVals.VerticalItemActiveIndicatorHeight * density
+
+    fn setSelected(ctx: KoraContext, idx: i32, notify: bool):
+        val n = itemCount()
+        if n <= 0:
+            return
+        val clamped = idx < 0 ? -1 : (idx >= n ? (n - 1) : idx)
+        val prevSel = selectedIndex
+        val changed = clamped != selectedIndex
+        selectedIndex = clamped
+        if !syncingSignal && boundSignal != null && boundSignal.get() != clamped:
+            syncingSignal = true
+            boundSignal.set(clamped)
+            syncingSignal = false
+        if ctx != null && nodeRef >= 0 && lastLayoutW > 0.0f:
+            if prevSel < 0 && clamped >= 0:
+                val tx = targetIndicatorCenterX(clamped, lastLayoutW, ctx.density)
+                val tw = targetIndicatorWidth(clamped, lastLayoutW, ctx.density, ctx.fontScale)
+                val ms = NavDrawUtil.motionOrDefault(ctx)
+                indXHandle = ctx.springs.animate(nodeRef, SLOT_IND_X, tx, tx, ms.fastSpatialStiffness, ms.fastSpatialDamping)
+                indWHandle = ctx.springs.animate(nodeRef, SLOT_IND_W, tw, tw, ms.fastSpatialStiffness, ms.fastSpatialDamping)
+            animateToSelected(ctx, nodeRef, lastLayoutW)
+            ctx.requestTick(nodeRef)
+            ctx.markDirty(nodeRef, (NodePool.DF_DRAW | NodePool.DF_LAYER))
+        if notify && changed && clamped >= 0:
+            NavDrawUtil.dispatchChildClick(ctx, nodeRef, onSelect, clamped)
+
+    fn setBadge(ctx: KoraContext, idx: i32, count: i32, showDot: bool):
+        val item = getItem(idx)
+        if item == null:
+            return
+        item.badgeCount = count
+        item.showBadgeDot = showDot
+        if ctx != null && nodeRef >= 0:
+            ctx.markDirty(nodeRef, NodePool.DF_DRAW)
+
+    fn animateToSelected(ctx: KoraContext, nodeId: i32, w: f32):
+        val ms = NavDrawUtil.motionOrDefault(ctx)
+        val sp = ctx.springs
+        val safeIdx = selectedIndex >= 0 ? selectedIndex : 0
+        val tx = targetIndicatorCenterX(safeIdx, w, ctx.density)
+        val tw = targetIndicatorWidth(safeIdx, w, ctx.density, ctx.fontScale)
+        if !initializedSprings:
+            initializedSprings = true
+            indXHandle = sp.animate(nodeId, SLOT_IND_X, tx, tx, ms.fastSpatialStiffness, ms.fastSpatialDamping)
+            indWHandle = sp.animate(nodeId, SLOT_IND_W, tw, tw, ms.fastSpatialStiffness, ms.fastSpatialDamping)
+            val n = itemCount()
+            for i in 0..n:
+                ensureSpringCap(i)
+                val v = i == selectedIndex ? 1.0f : 0.0f
+                selHandles[i] = sp.animate(nodeId, SLOT_SEL_BASE + i, v, v, ms.defaultEffectsStiffness, ms.defaultEffectsDamping)
+                scaleHandles[i] = sp.animate(nodeId, SLOT_SCALE_BASE + i, 1.0f, 1.0f, ms.fastSpatialStiffness, ms.fastSpatialDamping)
+            return
+        if selectedIndex >= 0:
+            val curX = sp.getValue(indXHandle, tx)
+            val curW = sp.getValue(indWHandle, tw)
+            indXHandle = sp.animate(nodeId, SLOT_IND_X, curX, tx, ms.fastSpatialStiffness, ms.fastSpatialDamping)
+            indWHandle = sp.animate(nodeId, SLOT_IND_W, curW, tw, ms.fastSpatialStiffness, ms.fastSpatialDamping)
+        val n = itemCount()
+        for i in 0..n:
+            ensureSpringCap(i)
+            val tgt = i == selectedIndex ? 1.0f : 0.0f
+            val curSel = sp.getValue(selHandles[i], tgt)
+            selHandles[i] = sp.animate(nodeId, SLOT_SEL_BASE + i, curSel, tgt, ms.defaultEffectsStiffness, ms.defaultEffectsDamping)
+            if i == selectedIndex:
+                scaleHandles[i] = sp.animateWithVelocity(nodeId, SLOT_SCALE_BASE + i, 0.90f, 2.2f, 1.0f, ms.fastSpatialStiffness, ms.fastSpatialDamping)
+            else:
+                val curSc = sp.getValue(scaleHandles[i], 1.0f)
+                scaleHandles[i] = sp.animate(nodeId, SLOT_SCALE_BASE + i, curSc, 1.0f, ms.fastSpatialStiffness, ms.fastSpatialDamping)
+
+    fn ensureViewConfig(ctx: KoraContext):
+        if vcInit || ctx == null:
+            return
+        touchSlop = 8.0f * ctx.density
+        if ctx.androidContext != null:
+            val vc = ViewConfiguration.get(ctx.androidContext)
+            if vc != null:
+                val slop = vc.getScaledTouchSlop() as f32
+                if slop > 0.0f:
+                    touchSlop = slop
+            vcInit = true
+
+    fn hitIndex(x: f32, w: f32, density: f32) -> i32:
+        val n = itemCount()
+        if n <= 0 || x < 0.0f || x > w:
+            return -1
+        val pad = horizontalPaddingPx(density)
+        val innerW = (w - (pad * 2.0f)) > 1.0f ? (w - (pad * 2.0f)) : 1.0f
+        var rel = x - pad
+        if rel < 0.0f:
+            rel = 0.0f
+        elif rel >= innerW:
+            rel = innerW - 0.01f
+        val idx = ((rel / innerW) * (n as f32)) as i32
+        return idx < 0 ? 0 : (idx >= n ? (n - 1) : idx)
+
+    @kora_measure
+    override fn onMeasure(ctx: KoraContext, nodeId: i32, wBounds: WidthBounds, hBounds: HeightBounds) -> Size2i:
+        val d = ctx.density
+        val hPx = ((barHeightDp() * d) + 0.5f) as i32
+        var wPx = wBounds.hasMax() ? wBounds.max : (((itemCount() > 0 ? itemCount() : 3) as f32 * 84.0f * d) as i32)
+        if mode == MODE_FLOATING && wBounds.hasMax():
+            val minTotal = ((itemCount() > 0 ? itemCount() : 3) as f32 * 76.0f + 16.0f) * d
+            val maxAllow = wBounds.max as f32
+            if minTotal < maxAllow:
+                wPx = minTotal as i32
+        return Size2i(wBounds.constrain(wPx), hBounds.constrain(hPx))
+
+    override fn onLayout(ctx: KoraContext, nodeId: i32, w: i32, h: i32) -> void:
+        nodeRef = nodeId
+        lastLayoutW = w as f32
+        lastLayoutH = h as f32
+        if !initializedSprings && lastLayoutW > 0.0f:
+            animateToSelected(ctx, nodeId, lastLayoutW)
+
+    override fn onDraw(ctx: KoraContext, nodeId: i32, canvas: Canvas, w: f32, h: f32) -> void:
+        if canvas == null || w <= 0.0f || h <= 0.0f:
+            return
+        nodeRef = nodeId
+        val d = ctx.density
+        val cs = ctx.colors
+        val pool = ctx.pool
+        val customBg = pool.bgColor[nodeId]
+        val defaultBg = (mode == MODE_FLOATING && cs.isDark()) ? cs.surfaceContainerHigh : cs.surfaceContainer
+        val containerColor = customBg != 0 ? customBg : defaultBg
+        val corner = mode == MODE_FLOATING ? (h * 0.5f) : 0.0f
+
+        rect.set(0.0f, 0.0f, w, h)
+        if mode == MODE_FLOATING:
+            NavDrawUtil.drawShadowRoundRect(canvas, rect, corner, NavBarTokenVals.ContainerElevation, d, cs.scrim, bgPaint)
+            bgPaint.setColor(containerColor)
+            canvas.drawRoundRect(rect, corner, corner, bgPaint)
+            clipPath.reset()
+            clipPath.addRoundRect(rect, corner, corner, Path.Direction.CW)
+        else:
+            bgPaint.setColor(containerColor)
+            canvas.drawRect(rect, bgPaint)
+            # Subtle top divider hairline
+            bgPaint.setColor(ColorArgb.withAlpha(cs.outlineVariant, 0.35f))
+            canvas.drawRect(0.0f, 0.0f, w, 1.0f * d > 1.0f ? 1.0f : d, bgPaint)
+            clipPath.reset()
+            clipPath.addRect(rect, Path.Direction.CW)
+
+        val n = itemCount()
+        if n <= 0:
+            return
+        if !initializedSprings:
+            animateToSelected(ctx, nodeId, w)
+
+        val pad = horizontalPaddingPx(d)
+        val innerW = (w - (pad * 2.0f)) > 1.0f ? (w - (pad * 2.0f)) : 1.0f
+        val cellW = innerW / (n as f32)
+        val sp = ctx.springs
+        val safeIdx = selectedIndex >= 0 ? selectedIndex : 0
+        val indCX = sp.getValue(indXHandle, targetIndicatorCenterX(safeIdx, w, d))
+        val indW = sp.getValue(indWHandle, targetIndicatorWidth(safeIdx, w, d, ctx.fontScale))
+        val indH = targetIndicatorHeight(d)
+        val indR = indH * 0.5f
+
+        var indCY = h * 0.5f
+        if mode != MODE_FLOATING && iconPosition == ICON_POS_TOP:
+            indCY = (mode == MODE_SHORT ? 22.0f : 28.0f) * d
+
+        # Draw spring-sliding pill active indicator (hidden when selectedIndex == -1)
+        val sc = canvas.save()
+        canvas.clipPath(clipPath)
+        if selectedIndex >= 0:
+            indRect.set(indCX - (indW * 0.5f), indCY - (indH * 0.5f), indCX + (indW * 0.5f), indCY + (indH * 0.5f))
+            indPaint.setColor(cs.secondaryContainer)
+            canvas.drawRoundRect(indRect, indR, indR, indPaint)
+
+        # Draw ripple clipped to pressed cell pill
+        if pressedIndex >= 0 && pressedIndex < n && ripple.active:
+            val pcx = pad + (cellW * ((pressedIndex as f32) + 0.5f))
+            val rx0 = pcx - (cellW * 0.5f)
+            val rx1 = pcx + (cellW * 0.5f)
+            itemClipPath.reset()
+            if mode == MODE_FLOATING:
+                itemClipPath.addRoundRect(rx0, 8.0f * d, rx1, h - (8.0f * d), h * 0.5f, h * 0.5f, Path.Direction.CW)
+            else:
+                itemClipPath.addRect(rx0, 0.0f, rx1, h, Path.Direction.CW)
+            ripple.draw(canvas, w, h, d, cs.onSecondaryContainer, itemClipPath)
+
+        # Draw each destination icon + label + optional badge
+        val iconSz = NavBarTokenVals.ItemIconSize * d
+        val activeIconCol = cs.onSecondaryContainer
+        val inactiveIconCol = cs.onSurfaceVariant
+        val activeTextCol = mode == MODE_FLOATING ? cs.onSecondaryContainer : cs.secondary
+        val inactiveTextCol = cs.onSurfaceVariant
+
+        for i in 0..n:
+            val item = getItem(i)
+            if item == null:
+                continue
+            ensureSpringCap(i)
+            val selT = NavDrawUtil.clamp01(sp.getValue(selHandles[i], i == selectedIndex ? 1.0f : 0.0f))
+            val iconScale = sp.getValue(scaleHandles[i], 1.0f)
+            val disabledMul = item.enabled ? 1.0f : 0.38f
+            val iconCol = ColorArgb.withAlpha(ColorArgb.lerpColor(inactiveIconCol, activeIconCol, selT), disabledMul)
+            val txtCol = ColorArgb.withAlpha(ColorArgb.lerpColor(inactiveTextCol, activeTextCol, selT), disabledMul)
+            val cx = pad + (cellW * ((i as f32) + 0.5f))
+            val isSel = selT >= 0.5f
+            val sym = isSel ? item.selectedIcon : item.icon
+            val hasLabel = item.label != null && item.label.length() > 0
+
+            val labelStyle: TextStyleDef = iconPosition == ICON_POS_START ? ctx.typeScale.labelMedium : (isSel ? ctx.typeScale.labelMediumEmphasized : ctx.typeScale.labelMedium)
+            ctx.typeScale.applyToPaint(textPaint, labelStyle, d, ctx.fontScale)
+            textPaint.setColor(txtCol)
+
+            if iconPosition == ICON_POS_START && hasLabel:
+                val shortLbl = NavDrawUtil.ellipsizeToWidth(item.label, cellW - iconSz - (20.0f * d), textPaint)
+                val lw = textPaint.measureText(shortLbl)
+                val gap = 4.0f * d
+                val totalW = iconSz + gap + lw
+                val startX = cx - (totalW * 0.5f)
+                val icx = startX + (iconSz * 0.5f)
+                val icy = h * 0.5f
+                KoraIcons.draw(canvas, sym, isSel, icx, icy, iconSz * iconScale, iconCol)
+                NavDrawUtil.drawStartText(canvas, shortLbl, startX + iconSz + gap, icy, textPaint)
+                NavDrawUtil.drawBadge(canvas, icx + (12.0f * d), icy - (10.0f * d), item.badgeCount, item.showBadgeDot, d, cs.error, cs.onError, badgePaint, badgeTextPaint, rect, ctx.fontScale, containerColor)
+            else:
+                val icy = hasLabel ? (mode == MODE_FLOATING ? (h * 0.34f) : ((mode == MODE_SHORT ? 22.0f : 28.0f) * d)) : (h * 0.5f)
+                KoraIcons.draw(canvas, sym, isSel, cx, icy, iconSz * iconScale, iconCol)
+                if hasLabel:
+                    val labelY = mode == MODE_FLOATING ? (h * 0.71f) : ((mode == MODE_SHORT ? 48.0f : 58.0f) * d)
+                    val shortLbl = NavDrawUtil.ellipsizeToWidth(item.label, cellW - (8.0f * d), textPaint)
+                    NavDrawUtil.drawCenteredText(canvas, shortLbl, cx, labelY, textPaint)
+                NavDrawUtil.drawBadge(canvas, cx + (12.0f * d), icy - (10.0f * d), item.badgeCount, item.showBadgeDot, d, cs.error, cs.onError, badgePaint, badgeTextPaint, rect, ctx.fontScale, containerColor)
+        canvas.restoreToCount(sc)
+
+    override fn onTouch(ctx: KoraContext, nodeId: i32, action: i32, x: f32, y: f32, rawX: f32, rawY: f32) -> bool:
+        val w = ctx.pool.w[nodeId]
+        val d = ctx.density
+        ensureViewConfig(ctx)
+        if action == MotionEvent.ACTION_DOWN:
+            downX = x
+            downY = y
+            moved = false
+            pressedIndex = hitIndex(x, w, d)
+            if pressedIndex >= 0:
+                ripple.press(x, y)
+                ctx.requestTick(nodeId)
+            return true
+        elif action == MotionEvent.ACTION_MOVE:
+            if !moved:
+                val dx = x - downX
+                val dy = y - downY
+                if ((dx * dx) + (dy * dy)) > (touchSlop * touchSlop):
+                    moved = true
+                    ripple.release()
+                    ctx.requestTick(nodeId)
+            return false
+        elif action == MotionEvent.ACTION_UP:
+            val idx = hitIndex(x, w, d)
+            val prevPressed = pressedIndex
+            pressedIndex = -1
+            ripple.release()
+            ctx.requestTick(nodeId)
+            if !moved && idx >= 0 && idx == prevPressed:
+                val item = getItem(idx)
+                if item != null && item.enabled:
+                    setSelected(ctx, idx, true)
+            moved = false
+            return true
+        elif action == MotionEvent.ACTION_CANCEL:
+            ripple.cancel()
+            pressedIndex = -1
+            moved = false
+            ctx.requestTick(nodeId)
+            return true
+        return false
+
+    override fn onClick(ctx: KoraContext, nodeId: i32) -> void:
+        return
+
+    fn hasActiveSprings(ctx: KoraContext) -> bool:
+        val sp = ctx.springs
+        if !sp.isSettled(indXHandle) || !sp.isSettled(indWHandle):
+            return true
+        val n = itemCount()
+        for i in 0..n:
+            if i < selHandles.length:
+                if !sp.isSettled(selHandles[i]) || !sp.isSettled(scaleHandles[i]):
+                    return true
+        return false
+
+    @kora_frame_hot
+    override fn onTick(ctx: KoraContext, nodeId: i32, dtSec: f32) -> bool:
+        val rActive = ripple.step(dtSec)
+        return rActive || hasActiveSprings(ctx)
+
+    fn onBoundSignalChanged(ctx: KoraContext, nid: i32, sig: SignalI32):
+        if !syncingSignal && ctx != null && !ctx.isDisposed && nodeRef == nid && boundSignal == sig && sig != null:
+            setSelected(ctx, sig.get(), false)
+
+    override fn onDetach(ctx: KoraContext, nodeId: i32) -> void:
+        ripple.cancel()
+        boundSignal = null
+        nodeRef = -1
+        ctx.springs.cancelNode(nodeId)
+
+object FloatingNavigationBar:
+    static fn create(ctx: KoraContext, items: ArrayList, selectedIndex: i32 = 0, horizontalItems: bool = false, onSelect: NavIndexCallback = null) -> i32:
+        val pool = ctx.pool
+        val id = pool.alloc(NodePool.NK_SURFACE)
+        val iconPos = horizontalItems ? NavBarDelegate.ICON_POS_START : NavBarDelegate.ICON_POS_TOP
+        val del = NavBarDelegate(NavBarDelegate.MODE_FLOATING, iconPos, items, selectedIndex, onSelect)
+        del.nodeRef = id
+        pool.setDelegate(id, del)
+        pool.setFlag(id, (NodePool.NF_INTERACTIVE | NodePool.NF_CLICKABLE), true)
+        pool.setA11y(id, "navigation", "Floating navigation bar")
+        ctx.attachToParent(id)
+        return id
+
+    static fn bindSignal(ctx: KoraContext, nodeId: i32, sig: SignalI32):
+        val del = ctx.pool.getDelegate(nodeId) as? NavBarDelegate
+        if del != null && sig != null:
+            del.boundSignal = sig
+            val ctxRef = ctx
+            val delRef = del
+            val sigRef = sig
+            val targetId = nodeId
+            sig.subscribeCallback(|| => delRef.onBoundSignalChanged(ctxRef, targetId, sigRef))
+            del.setSelected(ctx, sig.get(), false)
+
+    static fn setSelected(ctx: KoraContext, nodeId: i32, idx: i32):
+        val del = ctx.pool.getDelegate(nodeId) as? NavBarDelegate
+        if del != null:
+            del.setSelected(ctx, idx, false)
+
+    static fn setBadge(ctx: KoraContext, nodeId: i32, idx: i32, count: i32, showDot: bool = false):
+        val del = ctx.pool.getDelegate(nodeId) as? NavBarDelegate
+        if del != null:
+            del.setBadge(ctx, idx, count, showDot)
+
+object NavigationBar:
+    static fn create(ctx: KoraContext, items: ArrayList, selectedIndex: i32 = 0, onSelect: NavIndexCallback = null) -> i32:
+        val pool = ctx.pool
+        val id = pool.alloc(NodePool.NK_SURFACE)
+        val del = NavBarDelegate(NavBarDelegate.MODE_STANDARD, NavBarDelegate.ICON_POS_TOP, items, selectedIndex, onSelect)
+        del.nodeRef = id
+        pool.setDelegate(id, del)
+        pool.setFlag(id, (NodePool.NF_INTERACTIVE | NodePool.NF_CLICKABLE), true)
+        pool.setA11y(id, "navigation", "Navigation bar")
+        ctx.attachToParent(id)
+        return id
+
+    static fn setSelected(ctx: KoraContext, nodeId: i32, idx: i32):
+        val del = ctx.pool.getDelegate(nodeId) as? NavBarDelegate
+        if del != null:
+            del.setSelected(ctx, idx, false)
+
+    static fn setBadge(ctx: KoraContext, nodeId: i32, idx: i32, count: i32, showDot: bool = false):
+        val del = ctx.pool.getDelegate(nodeId) as? NavBarDelegate
+        if del != null:
+            del.setBadge(ctx, idx, count, showDot)
+
+object ShortNavigationBar:
+    static fn create(ctx: KoraContext, items: ArrayList, selectedIndex: i32 = 0, horizontalItems: bool = false, onSelect: NavIndexCallback = null) -> i32:
+        val pool = ctx.pool
+        val id = pool.alloc(NodePool.NK_SURFACE)
+        val iconPos = horizontalItems ? NavBarDelegate.ICON_POS_START : NavBarDelegate.ICON_POS_TOP
+        val del = NavBarDelegate(NavBarDelegate.MODE_SHORT, iconPos, items, selectedIndex, onSelect)
+        del.nodeRef = id
+        pool.setDelegate(id, del)
+        pool.setFlag(id, (NodePool.NF_INTERACTIVE | NodePool.NF_CLICKABLE), true)
+        pool.setA11y(id, "navigation", "Short navigation bar")
+        ctx.attachToParent(id)
+        return id
+
+    static fn setSelected(ctx: KoraContext, nodeId: i32, idx: i32):
+        val del = ctx.pool.getDelegate(nodeId) as? NavBarDelegate
+        if del != null:
+            del.setSelected(ctx, idx, false)
+
+# ============================================================================
+# 2. NavigationRail & WideNavigationRail (expandable collapsed <-> expanded)
+# ============================================================================
+
+class NavRailDelegate implements NodeDelegate:
+    static const SLOT_WIDTH: i32 = 401
+    static const SLOT_EXPAND: i32 = 402
+    static const SLOT_IND_Y: i32 = 403
+
+    var items: ArrayList = ArrayList()
+    var selectedIndex: i32 = 0
+    var expanded: bool = false
+    var wideStyle: bool = false
+    var headerFabIcon: i32 = -1
+    var headerFabLabel: String = ""
+    var showExpandToggle: bool = true
+    var onSelect: NavIndexCallback = null
+    var onFabClick: Runnable = null
+
+    var widthHandle: i32 = -1
+    var expandHandle: i32 = -1
+    var indYHandle: i32 = -1
+    var springsInit: bool = false
+    var nodeRef: i32 = -1
+    var lastLayoutH: f32 = 0.0f
+
+    var downX: f32 = 0.0f
+    var downY: f32 = 0.0f
+    var moved: bool = false
+    var lastHitZone: i32 = -1  # -2 = toggle, -3 = fab, >=0 item index
+    var ripple: RippleState = RippleState(true)
+
+    var paint: Paint = Paint(Paint.ANTI_ALIAS_FLAG)
+    var textPaint: Paint = Paint(Paint.ANTI_ALIAS_FLAG)
+    var badgeTextPaint: Paint = Paint(Paint.ANTI_ALIAS_FLAG)
+    var rect: RectF = RectF()
+    var clipPath: Path = Path()
+
+    init(items: ArrayList, selectedIndex: i32, wideStyle: bool, expanded: bool, headerFabIcon: i32, headerFabLabel: String, onSelect: NavIndexCallback, onFabClick: Runnable):
+        if items != null:
+            self.items = items
+        self.selectedIndex = selectedIndex
+        self.wideStyle = wideStyle
+        self.expanded = expanded
+        self.headerFabIcon = headerFabIcon
+        self.headerFabLabel = headerFabLabel != null ? headerFabLabel : ""
+        self.onSelect = onSelect
+        self.onFabClick = onFabClick
+        paint.setStyle(Paint.Style.FILL)
+
+    fn collapsedWidthDp() -> f32 = wideStyle ? NavRailTokenVals.CollapsedContainerWidth : NavRailTokenVals.CollapsedNarrowContainerWidth
+    fn expandedWidthDp() -> f32 = wideStyle ? 248.0f : NavRailTokenVals.ExpandedContainerWidthMinimum
+
+    fn naturalHeightDp() -> f32:
+        val n = items.size()
+        val itemsH = n > 0 ? (((n as f32) * 56.0f) + (((n - 1) as f32) * NavRailTokenVals.CollapsedItemVerticalSpace)) : 0.0f
+        var hDp = 16.0f + itemsH + 12.0f
+        if showExpandToggle:
+            hDp = hDp + 52.0f
+        if headerFabIcon >= 0:
+            hDp = hDp + 72.0f
+        return hDp
+
+    fn isCompactHeight(hPx: f32, d: f32) -> bool:
+        if hPx <= 1.0f || d <= 0.0f:
+            return false
+        return (hPx / d) < (naturalHeightDp() - 0.5f)
+
+    fn topPadPx(hPx: f32, d: f32) -> f32:
+        if !isCompactHeight(hPx, d):
+            return 16.0f * d
+        return NavDrawUtil.clampF((hPx / d) * 0.03f, 4.0f, 16.0f) * d
+
+    fn toggleBoxHPx(hPx: f32, d: f32) -> f32:
+        if !showExpandToggle:
+            return 0.0f
+        if !isCompactHeight(hPx, d):
+            return 48.0f * d
+        return NavDrawUtil.clampF((hPx / d) * 0.13f, 24.0f, 48.0f) * d
+
+    fn toggleStepPx(hPx: f32, d: f32) -> f32:
+        if !showExpandToggle:
+            return 0.0f
+        if !isCompactHeight(hPx, d):
+            return 52.0f * d
+        return toggleBoxHPx(hPx, d) + (NavDrawUtil.clampF((hPx / d) * 0.015f, 2.0f, 4.0f) * d)
+
+    fn fabSizePx(hPx: f32, d: f32) -> f32:
+        if headerFabIcon < 0:
+            return 0.0f
+        if !isCompactHeight(hPx, d):
+            return 56.0f * d
+        return NavDrawUtil.clampF((hPx / d) * 0.17f, 32.0f, 56.0f) * d
+
+    fn fabGapPx(hPx: f32, d: f32) -> f32:
+        if headerFabIcon < 0:
+            return 0.0f
+        if !isCompactHeight(hPx, d):
+            return 16.0f * d
+        return NavDrawUtil.clampF((hPx / d) * 0.03f, 4.0f, 16.0f) * d
+
+    fn bottomPadPx(hPx: f32, d: f32) -> f32:
+        if !isCompactHeight(hPx, d):
+            return 12.0f * d
+        return NavDrawUtil.clampF((hPx / d) * 0.03f, 4.0f, 12.0f) * d
+
+    fn itemGapForH(hPx: f32, d: f32) -> f32:
+        if !isCompactHeight(hPx, d):
+            return NavRailTokenVals.CollapsedItemVerticalSpace * d
+        return NavDrawUtil.clampF((hPx / d) * 0.015f, 2.0f, NavRailTokenVals.CollapsedItemVerticalSpace) * d
+
+    fn itemStartYForH(hPx: f32, d: f32) -> f32:
+        return topPadPx(hPx, d) + toggleStepPx(hPx, d) + fabSizePx(hPx, d) + fabGapPx(hPx, d)
+
+    fn itemRowHeightForH(hPx: f32, d: f32) -> f32:
+        if !isCompactHeight(hPx, d):
+            return 56.0f * d
+        val n = items.size()
+        if n <= 0:
+            return 56.0f * d
+        val gap = itemGapForH(hPx, d)
+        val avail = hPx - itemStartYForH(hPx, d) - bottomPadPx(hPx, d) - (((n - 1) as f32) * gap)
+        return NavDrawUtil.clampF(avail / (n as f32), 28.0f * d, 56.0f * d)
+
+    fn ensureSprings(ctx: KoraContext, nodeId: i32):
+        if springsInit:
+            return
+        springsInit = true
+        val d = ctx.density
+        val ms = NavDrawUtil.motionOrDefault(ctx)
+        val tw = (expanded ? expandedWidthDp() : collapsedWidthDp()) * d
+        val te = expanded ? 1.0f : 0.0f
+        val safeSlot = (selectedIndex >= 0 ? selectedIndex : 0) as f32
+        widthHandle = ctx.springs.animate(nodeId, SLOT_WIDTH, tw, tw, ms.defaultSpatialStiffness, ms.defaultSpatialDamping)
+        expandHandle = ctx.springs.animate(nodeId, SLOT_EXPAND, te, te, ms.defaultSpatialStiffness, ms.defaultSpatialDamping)
+        indYHandle = ctx.springs.animate(nodeId, SLOT_IND_Y, safeSlot, safeSlot, ms.fastSpatialStiffness, ms.fastSpatialDamping)
+
+    fn setExpanded(ctx: KoraContext, nextExpanded: bool):
+        if expanded == nextExpanded:
+            return
+        expanded = nextExpanded
+        if ctx != null && nodeRef >= 0:
+            ensureSprings(ctx, nodeRef)
+            val ms = NavDrawUtil.motionOrDefault(ctx)
+            val tw = (expanded ? expandedWidthDp() : collapsedWidthDp()) * ctx.density
+            val curW = ctx.springs.getValue(widthHandle, tw)
+            val curE = ctx.springs.getValue(expandHandle, expanded ? 0.0f : 1.0f)
+            widthHandle = ctx.springs.animate(nodeRef, SLOT_WIDTH, curW, tw, ms.defaultSpatialStiffness, ms.defaultSpatialDamping)
+            expandHandle = ctx.springs.animate(nodeRef, SLOT_EXPAND, curE, expanded ? 1.0f : 0.0f, ms.defaultSpatialStiffness, ms.defaultSpatialDamping)
+            ctx.requestTick(nodeRef)
+            ctx.markDirty(nodeRef, (NodePool.DF_MEASURE | NodePool.DF_LAYOUT | NodePool.DF_DRAW))
+
+    fn setSelected(ctx: KoraContext, idx: i32, notify: bool):
+        val n = items.size()
+        if n <= 0:
+            return
+        val c = idx < 0 ? 0 : (idx >= n ? (n - 1) : idx)
+        val prevSel = selectedIndex
+        val changed = c != selectedIndex
+        selectedIndex = c
+        if ctx != null && nodeRef >= 0:
+            ensureSprings(ctx, nodeRef)
+            val ms = NavDrawUtil.motionOrDefault(ctx)
+            val curSlot = ctx.springs.getValue(indYHandle, (prevSel >= 0 ? prevSel : c) as f32)
+            indYHandle = ctx.springs.animate(nodeRef, SLOT_IND_Y, curSlot, c as f32, ms.fastSpatialStiffness, ms.fastSpatialDamping)
+            ctx.requestTick(nodeRef)
+            ctx.markDirty(nodeRef, NodePool.DF_DRAW)
+        if notify && changed:
+            NavDrawUtil.dispatchChildClick(ctx, nodeRef, onSelect, c)
+
+    fn hitZone(y: f32, d: f32, hPx: f32) -> i32:
+        var cy = topPadPx(hPx, d)
+        if showExpandToggle:
+            val togH = toggleBoxHPx(hPx, d)
+            if y >= cy && y <= cy + togH:
+                return -2
+            cy = cy + toggleStepPx(hPx, d)
+        if headerFabIcon >= 0:
+            val fSz = fabSizePx(hPx, d)
+            if y >= cy && y <= cy + fSz:
+                return -3
+            cy = cy + fSz + fabGapPx(hPx, d)
+        val rh = itemRowHeightForH(hPx, d)
+        val gap = itemGapForH(hPx, d)
+        val step = rh + gap
+        if y < cy || (hPx > 1.0f && y > hPx):
+            return -1
+        val rel = y - cy
+        val idx = (rel / step) as i32
+        if idx >= 0 && idx < items.size():
+            return idx
+        return -1
+
+    @kora_measure
+    override fn onMeasure(ctx: KoraContext, nodeId: i32, wBounds: WidthBounds, hBounds: HeightBounds) -> Size2i:
+        nodeRef = nodeId
+        ensureSprings(ctx, nodeId)
+        val d = ctx.density
+        val fallbackW = (expanded ? expandedWidthDp() : collapsedWidthDp()) * d
+        val curW = ctx.springs.getValue(widthHandle, fallbackW) as i32
+        val hPx = hBounds.hasMax() ? hBounds.max : ((naturalHeightDp() * d) as i32)
+        return Size2i(wBounds.constrain(curW), hBounds.constrain(hPx))
+
+    override fn onLayout(ctx: KoraContext, nodeId: i32, w: i32, h: i32) -> void:
+        nodeRef = nodeId
+        lastLayoutH = h as f32
+
+    override fn onDraw(ctx: KoraContext, nodeId: i32, canvas: Canvas, w: f32, h: f32) -> void:
+        if canvas == null || w <= 0.0f || h <= 0.0f:
+            return
+        nodeRef = nodeId
+        lastLayoutH = h
+        ensureSprings(ctx, nodeId)
+        val d = ctx.density
+        val cs = ctx.colors
+        val eT = NavDrawUtil.clamp01(ctx.springs.getValue(expandHandle, expanded ? 1.0f : 0.0f))
+
+        val sc = canvas.save()
+        canvas.clipRect(0.0f, 0.0f, w, h)
+
+        # Container surface
+        val bg = ctx.pool.bgColor[nodeId] != 0 ? ctx.pool.bgColor[nodeId] : cs.surface
+        paint.setColor(bg)
+        canvas.drawRect(0.0f, 0.0f, w, h, paint)
+        paint.setColor(ColorArgb.withAlpha(cs.outlineVariant, 0.45f))
+        canvas.drawRect(w - (1.0f * d > 1.0f ? 1.0f : d), 0.0f, w, h, paint)
+
+        var cy = topPadPx(h, d)
+        val baseIconSz = NavRailTokenVals.BaselineItemIconSize * d
+        val centerCollapsedX = (collapsedWidthDp() * d) * 0.5f
+
+        # Expand / menu toggle button
+        if showExpandToggle:
+            val togH = toggleBoxHPx(h, d)
+            val togIconSz = NavDrawUtil.clampF(togH * 0.56f, 18.0f * d, baseIconSz)
+            val tx = NavDrawUtil.lerpF(centerCollapsedX, 32.0f * d, eT)
+            val ty = cy + (togH * 0.5f)
+            val toggleSym = expanded ? Symbol.MENU_OPEN : Symbol.MENU
+            KoraIcons.draw(canvas, toggleSym, false, tx, ty, togIconSz, cs.onSurfaceVariant)
+            cy = cy + toggleStepPx(h, d)
+
+        # Optional header FAB slot (morphs from square FAB to extended FAB on expand)
+        if headerFabIcon >= 0:
+            val fabH = fabSizePx(h, d)
+            val fabR = fabH * (16.0f / 56.0f)
+            val fabLeft = NavDrawUtil.lerpF(centerCollapsedX - (fabH * 0.5f), 16.0f * d, eT)
+            val fabW = NavDrawUtil.lerpF(fabH, w - (32.0f * d), eT)
+            val fabIconSz = NavDrawUtil.clampF(fabH * 0.48f, 18.0f * d, baseIconSz)
+            rect.set(fabLeft, cy, fabLeft + fabW, cy + fabH)
+            NavDrawUtil.drawShadowRoundRect(canvas, rect, fabR, ElevationTokenVals.Level1, d, cs.scrim, paint)
+            paint.setColor(cs.tertiaryContainer)
+            canvas.drawRoundRect(rect, fabR, fabR, paint)
+            val ficx = NavDrawUtil.lerpF(fabLeft + (fabW * 0.5f), fabLeft + (fabH * 0.5f), eT)
+            val ficy = cy + (fabH * 0.5f)
+            KoraIcons.draw(canvas, headerFabIcon, true, ficx, ficy, fabIconSz, cs.onTertiaryContainer)
+            if eT > 0.25f && headerFabLabel.length() > 0:
+                val la = NavDrawUtil.clamp01((eT - 0.25f) / 0.75f)
+                ctx.typeScale.applyToPaint(textPaint, ctx.typeScale.labelLarge, d, ctx.fontScale)
+                textPaint.setColor(ColorArgb.withAlpha(cs.onTertiaryContainer, la))
+                NavDrawUtil.drawStartText(canvas, headerFabLabel, fabLeft + fabH - (4.0f * d), ficy, textPaint)
+            cy = cy + fabH + fabGapPx(h, d)
+
+        # Sliding pill active indicator (centered strictly on icon when collapsed, full row when expanded)
+        val n = items.size()
+        val rh = itemRowHeightForH(h, d)
+        val gap = itemGapForH(h, d)
+        val indHCollapsed = rh < (48.0f * d) ? NavDrawUtil.clampF(rh * 0.60f, 20.0f * d, 32.0f * d) : (32.0f * d)
+        val indHExpanded = NavDrawUtil.clampF(rh - (4.0f * d), 24.0f * d, 52.0f * d)
+        val indH = NavDrawUtil.lerpF(indHCollapsed, indHExpanded, eT)
+        if n > 0 && selectedIndex >= 0:
+            val indSlot = ctx.springs.getValue(indYHandle, selectedIndex as f32)
+            val indTopRow = cy + (indSlot * (rh + gap))
+            val indCY = NavDrawUtil.lerpF(indTopRow + (indHCollapsed * 0.5f), indTopRow + (rh * 0.5f), eT)
+            val indLeft = NavDrawUtil.lerpF(centerCollapsedX - (28.0f * d), 12.0f * d, eT)
+            val indRight = NavDrawUtil.lerpF(centerCollapsedX + (28.0f * d), w - (12.0f * d), eT)
+            rect.set(indLeft, indCY - (indH * 0.5f), indRight, indCY + (indH * 0.5f))
+            paint.setColor(cs.secondaryContainer)
+            canvas.drawRoundRect(rect, indH * 0.5f, indH * 0.5f, paint)
+
+        if ripple.active:
+            clipPath.reset()
+            clipPath.addRect(0.0f, 0.0f, w, h, Path.Direction.CW)
+            ripple.draw(canvas, w, h, d, cs.onSecondaryContainer, clipPath)
+
+        # Destinations
+        val itemIconSz = rh < (48.0f * d) ? NavDrawUtil.clampF(indHCollapsed * 0.72f, 16.0f * d, baseIconSz) : baseIconSz
+        val useCompactLbl = rh < (48.0f * d)
+        for i in 0..n:
+            val item = items.get(i) as NavDestination
+            if item != null:
+                val isSel = i == selectedIndex
+                val rowTop = cy + ((i as f32) * (rh + gap))
+                val rowMidY = rowTop + (rh * 0.5f)
+                val icx = NavDrawUtil.lerpF(centerCollapsedX, 34.0f * d, eT)
+                val icyCollapsed = rowTop + (indHCollapsed * 0.5f)
+                val icy = NavDrawUtil.lerpF(icyCollapsed, rowMidY, eT)
+                val disabledMul = item.enabled ? 1.0f : 0.38f
+                val iconCol = ColorArgb.withAlpha(isSel ? cs.onSecondaryContainer : cs.onSurfaceVariant, disabledMul)
+                val collapsedTextCol = ColorArgb.withAlpha(isSel ? cs.secondary : cs.onSurfaceVariant, disabledMul)
+                val expandedTextCol = ColorArgb.withAlpha(isSel ? cs.onSecondaryContainer : cs.onSurfaceVariant, disabledMul)
+                val sym = isSel ? item.selectedIcon : item.icon
+                KoraIcons.draw(canvas, sym, isSel, icx, icy, itemIconSz, iconCol)
+                NavDrawUtil.drawBadge(canvas, icx + (itemIconSz * 0.48f), icy - (itemIconSz * 0.40f), item.badgeCount, item.showBadgeDot, d, cs.error, cs.onError, paint, badgeTextPaint, rect, ctx.fontScale, bg)
+                if item.label.length() > 0:
+                    if eT < 0.5f:
+                        ctx.typeScale.applyToPaint(textPaint, useCompactLbl ? ctx.typeScale.labelSmall : ctx.typeScale.labelMedium, d, ctx.fontScale)
+                        textPaint.setColor(ColorArgb.withAlpha(collapsedTextCol, NavDrawUtil.clamp01(1.0f - (eT * 2.0f)) * disabledMul))
+                        val lbl = NavDrawUtil.ellipsizeToWidth(item.label, (collapsedWidthDp() - 8.0f) * d, textPaint)
+                        val lblY = rowTop + indHCollapsed + ((rh - indHCollapsed) * 0.5f)
+                        NavDrawUtil.drawCenteredText(canvas, lbl, centerCollapsedX, lblY, textPaint)
+                    else:
+                        ctx.typeScale.applyToPaint(textPaint, ctx.typeScale.labelLarge, d, ctx.fontScale)
+                        textPaint.setColor(ColorArgb.withAlpha(expandedTextCol, NavDrawUtil.clamp01((eT - 0.5f) * 2.0f) * disabledMul))
+                        val lbl = NavDrawUtil.ellipsizeToWidth(item.label, w - (72.0f * d), textPaint)
+                        NavDrawUtil.drawStartText(canvas, lbl, 58.0f * d, rowMidY, textPaint)
+
+        canvas.restoreToCount(sc)
+
+    override fn onTouch(ctx: KoraContext, nodeId: i32, action: i32, x: f32, y: f32, rawX: f32, rawY: f32) -> bool:
+        val d = ctx.density
+        val hPx = ctx.pool.h[nodeId] > 1.0f ? ctx.pool.h[nodeId] : lastLayoutH
+        if action == MotionEvent.ACTION_DOWN:
+            downX = x
+            downY = y
+            moved = false
+            lastHitZone = hitZone(y, d, hPx)
+            ripple.press(x, y)
+            ctx.requestTick(nodeId)
+            return true
+        elif action == MotionEvent.ACTION_MOVE:
+            val dx = x - downX
+            val dy = y - downY
+            if ((dx * dx) + (dy * dy)) > ((14.0f * d) * (14.0f * d)):
+                moved = true
+                ripple.release()
+            return false
+        elif action == MotionEvent.ACTION_UP:
+            ripple.release()
+            ctx.requestTick(nodeId)
+            if !moved:
+                val z = hitZone(y, d, hPx)
+                if z == -2 && showExpandToggle:
+                    setExpanded(ctx, !expanded)
+                elif z == -3 && headerFabIcon >= 0:
+                    NavDrawUtil.safeRun(ctx, onFabClick)
+                elif z >= 0:
+                    val item = items.get(z) as NavDestination
+                    if item != null && item.enabled:
+                        setSelected(ctx, z, true)
+            lastHitZone = -1
+            return true
+        elif action == MotionEvent.ACTION_CANCEL:
+            ripple.cancel()
+            lastHitZone = -1
+            ctx.requestTick(nodeId)
+            return true
+        return false
+
+    override fn onClick(ctx: KoraContext, nodeId: i32) -> void:
+        return
+
+    @kora_frame_hot
+    override fn onTick(ctx: KoraContext, nodeId: i32, dtSec: f32) -> bool:
+        val rA = ripple.step(dtSec)
+        val sp = ctx.springs
+        val sA = !sp.isSettled(widthHandle) || !sp.isSettled(expandHandle) || !sp.isSettled(indYHandle)
+        if sA:
+            ctx.markDirty(nodeId, (NodePool.DF_MEASURE | NodePool.DF_LAYOUT | NodePool.DF_DRAW))
+        return rA || sA
+
+    override fn onDetach(ctx: KoraContext, nodeId: i32) -> void:
+        ripple.cancel()
+        ctx.springs.cancelNode(nodeId)
+
+object NavigationRail:
+    static fn create(ctx: KoraContext, items: ArrayList, selectedIndex: i32 = 0, headerFabIcon: i32 = -1, onSelect: NavIndexCallback = null, onFabClick: Runnable = null) -> i32:
+        val pool = ctx.pool
+        val id = pool.alloc(NodePool.NK_SURFACE)
+        val del = NavRailDelegate(items, selectedIndex, false, false, headerFabIcon, "", onSelect, onFabClick)
+        del.nodeRef = id
+        pool.setDelegate(id, del)
+        pool.setFlag(id, (NodePool.NF_INTERACTIVE | NodePool.NF_CLICKABLE), true)
+        pool.setA11y(id, "navigation", "Navigation rail")
+        ctx.attachToParent(id)
+        return id
+
+    static fn setExpanded(ctx: KoraContext, nodeId: i32, expanded: bool):
+        val del = ctx.pool.getDelegate(nodeId) as? NavRailDelegate
+        if del != null:
+            del.setExpanded(ctx, expanded)
+
+    static fn setSelected(ctx: KoraContext, nodeId: i32, idx: i32):
+        val del = ctx.pool.getDelegate(nodeId) as? NavRailDelegate
+        if del != null:
+            del.setSelected(ctx, idx, false)
+
+object WideNavigationRail:
+    static fn create(ctx: KoraContext, items: ArrayList, selectedIndex: i32 = 0, expanded: bool = false, headerFabIcon: i32 = -1, headerFabLabel: String = "", onSelect: NavIndexCallback = null, onFabClick: Runnable = null) -> i32:
+        val pool = ctx.pool
+        val id = pool.alloc(NodePool.NK_SURFACE)
+        val del = NavRailDelegate(items, selectedIndex, true, expanded, headerFabIcon, headerFabLabel, onSelect, onFabClick)
+        del.nodeRef = id
+        pool.setDelegate(id, del)
+        pool.setFlag(id, (NodePool.NF_INTERACTIVE | NodePool.NF_CLICKABLE), true)
+        pool.setA11y(id, "navigation", "Wide navigation rail")
+        ctx.attachToParent(id)
+        return id
+
+    static fn setExpanded(ctx: KoraContext, nodeId: i32, expanded: bool):
+        val del = ctx.pool.getDelegate(nodeId) as? NavRailDelegate
+        if del != null:
+            del.setExpanded(ctx, expanded)
+
+    static fn toggleExpanded(ctx: KoraContext, nodeId: i32):
+        val del = ctx.pool.getDelegate(nodeId) as? NavRailDelegate
+        if del != null:
+            del.setExpanded(ctx, !del.expanded)
+
+class ModalWideNavigationRailDelegate implements NodeDelegate:
+    static const SLOT_SLIDE: i32 = 451
+    static const SLOT_SCRIM: i32 = 452
+
+    var railNodeId: i32 = -1
+    var isOpenState: bool = false
+    var slideHandle: i32 = -1
+    var scrimHandle: i32 = -1
+    var onDismiss: Runnable = null
+    var nodeRef: i32 = -1
+    var lastRailW: f32 = 248.0f
+    var downOnScrim: bool = false
+    var paint: Paint = Paint(Paint.ANTI_ALIAS_FLAG)
+
+    init(railNodeId: i32, onDismiss: Runnable):
+        self.railNodeId = railNodeId
+        self.onDismiss = onDismiss
+        paint.setStyle(Paint.Style.FILL)
+
+    fn currentSlide(ctx: KoraContext) -> f32:
+        return NavDrawUtil.clampF(ctx.springs.getValue(slideHandle, isOpenState ? 1.0f : 0.0f), 0.0f, 1.05f)
+
+    fn setOpen(ctx: KoraContext, open: bool, notifyDismiss: bool):
+        val prev = isOpenState
+        isOpenState = open
+        if ctx != null && nodeRef >= 0:
+            val ms = NavDrawUtil.motionOrDefault(ctx)
+            val curSlide = ctx.springs.getValue(slideHandle, prev ? 1.0f : 0.0f)
+            val curScrim = ctx.springs.getValue(scrimHandle, prev ? 1.0f : 0.0f)
+            slideHandle = ctx.springs.animate(nodeRef, SLOT_SLIDE, curSlide, open ? 1.0f : 0.0f, ms.defaultSpatialStiffness, ms.defaultSpatialDamping)
+            scrimHandle = ctx.springs.animate(nodeRef, SLOT_SCRIM, curScrim, open ? 1.0f : 0.0f, ms.fastEffectsStiffness, ms.fastEffectsDamping)
+            if open:
+                ctx.pool.setFlag(nodeRef, NodePool.NF_VISIBLE, true)
+                ctx.pool.alpha[nodeRef] = 1.0f
+            if railNodeId >= 0 && ctx.pool.isValid(railNodeId):
+                ctx.pool.setFlag(railNodeId, NodePool.NF_VISIBLE, open || curSlide > 0.002f)
+            ctx.requestTick(nodeRef)
+            ctx.markDirty(nodeRef, (NodePool.DF_LAYOUT | NodePool.DF_DRAW | NodePool.DF_LAYER))
+        if notifyDismiss && !open && prev:
+            NavDrawUtil.safeRun(ctx, onDismiss)
+
+    @kora_measure
+    override fn onMeasure(ctx: KoraContext, nodeId: i32, wBounds: WidthBounds, hBounds: HeightBounds) -> Size2i:
+        nodeRef = nodeId
+        val d = ctx.density
+        val w = wBounds.hasMax() ? wBounds.max : ((360.0f * d) as i32)
+        val h = hBounds.hasMax() ? hBounds.max : ((640.0f * d) as i32)
+        if railNodeId >= 0 && ctx.pool.isValid(railNodeId):
+            val rd = ctx.pool.getDelegate(railNodeId)
+            if rd != null:
+                val sz = rd.onMeasure(ctx, railNodeId, WidthBounds.atMost(w), HeightBounds.exact(h))
+                ctx.pool.measuredW[railNodeId] = sz.w
+                ctx.pool.measuredH[railNodeId] = sz.h
+                lastRailW = sz.w as f32
+        return Size2i(w, h)
+
+    override fn onLayout(ctx: KoraContext, nodeId: i32, w: i32, h: i32) -> void:
+        nodeRef = nodeId
+        if railNodeId >= 0 && ctx.pool.isValid(railNodeId):
+            val rw = ctx.pool.measuredW[railNodeId] > 0 ? ctx.pool.measuredW[railNodeId] : ((248.0f * ctx.density) as i32)
+            lastRailW = rw as f32
+            val p = currentSlide(ctx)
+            ctx.pool.x[railNodeId] = (p - 1.0f) * lastRailW
+            ctx.pool.y[railNodeId] = 0.0f
+            NavDrawUtil.layoutChildNode(ctx, railNodeId, rw, h)
+
+    @kora_draw
+    override fn onDraw(ctx: KoraContext, nodeId: i32, canvas: Canvas, w: f32, h: f32) -> void:
+        val p = currentSlide(ctx)
+        val s = NavDrawUtil.clamp01(ctx.springs.getValue(scrimHandle, isOpenState ? 1.0f : 0.0f))
+        if canvas == null || (p <= 0.002f && s <= 0.002f):
+            return
+        paint.setColor(ColorArgb.withAlpha(ctx.colors.scrim, 0.32f * s))
+        canvas.drawRect(0.0f, 0.0f, w, h, paint)
+        if railNodeId >= 0 && ctx.pool.isValid(railNodeId):
+            ctx.pool.x[railNodeId] = (p - 1.0f) * lastRailW
+
+    override fn onTouch(ctx: KoraContext, nodeId: i32, action: i32, x: f32, y: f32, rawX: f32, rawY: f32) -> bool:
+        val p = currentSlide(ctx)
+        if !isOpenState && p <= 0.01f:
+            return false
+        val rightEdge = p * lastRailW
+        if action == MotionEvent.ACTION_DOWN:
+            if x > rightEdge:
+                downOnScrim = true
+                return true
+            downOnScrim = false
+            return false
+        elif action == MotionEvent.ACTION_MOVE:
+            return false
+        elif action == MotionEvent.ACTION_UP:
+            if downOnScrim && x > rightEdge:
+                downOnScrim = false
+                setOpen(ctx, false, true)
+                return true
+            downOnScrim = false
+            return false
+        elif action == MotionEvent.ACTION_CANCEL:
+            downOnScrim = false
+            return false
+        return false
+
+    override fn onClick(ctx: KoraContext, nodeId: i32) -> void:
+        return
+
+    @kora_frame_hot
+    override fn onTick(ctx: KoraContext, nodeId: i32, dtSec: f32) -> bool:
+        val p = currentSlide(ctx)
+        if railNodeId >= 0 && ctx.pool.isValid(railNodeId):
+            ctx.pool.x[railNodeId] = (p - 1.0f) * lastRailW
+        val settled = ctx.springs.isSettled(slideHandle) && ctx.springs.isSettled(scrimHandle)
+        if settled && !isOpenState:
+            ctx.pool.setFlag(nodeId, NodePool.NF_VISIBLE, false)
+            ctx.pool.alpha[nodeId] = 0.0f
+            if railNodeId >= 0 && ctx.pool.isValid(railNodeId):
+                ctx.pool.setFlag(railNodeId, NodePool.NF_VISIBLE, false)
+            return false
+        return !settled
+
+    override fn onDetach(ctx: KoraContext, nodeId: i32) -> void:
+        ctx.springs.cancelNode(nodeId)
+
+object ModalWideNavigationRail:
+    static fn create(
+        ctx: KoraContext,
+        items: ArrayList,
+        selectedIndex: i32 = 0,
+        expanded: bool = true,
+        headerFabIcon: i32 = -1,
+        headerFabLabel: String = "",
+        onSelect: NavIndexCallback = null,
+        onFabClick: Runnable = null,
+        onDismiss: Runnable = null
+    ) -> i32:
+        val pool = ctx.pool
+        val id = pool.alloc(NodePool.NK_OVERLAY)
+        ctx.pushParent(id)
+        val railId = WideNavigationRail.create(ctx, items, selectedIndex, expanded, headerFabIcon, headerFabLabel, onSelect, onFabClick)
+        pool.setFlag(railId, NodePool.NF_VISIBLE, false)
+        ctx.popParent()
+        val del = ModalWideNavigationRailDelegate(railId, onDismiss)
+        del.nodeRef = id
+        pool.setDelegate(id, del)
+        pool.setFlag(id, NodePool.NF_VISIBLE, false)
+        pool.setFlag(id, (NodePool.NF_INTERACTIVE | NodePool.NF_CLICKABLE | NodePool.NF_ENABLED), true)
+        pool.alpha[id] = 0.0f
+        pool.setA11y(id, "navigation", "Modal wide navigation rail")
+        ctx.attachToParent(id)
+        return id
+
+    static fn open(ctx: KoraContext, nodeId: i32):
+        val del = ctx.pool.getDelegate(nodeId) as? ModalWideNavigationRailDelegate
+        if del != null:
+            del.setOpen(ctx, true, false)
+
+    static fn close(ctx: KoraContext, nodeId: i32):
+        val del = ctx.pool.getDelegate(nodeId) as? ModalWideNavigationRailDelegate
+        if del != null:
+            del.setOpen(ctx, false, true)
+
+    static fn isOpen(ctx: KoraContext, nodeId: i32) -> bool:
+        val del = ctx.pool.getDelegate(nodeId) as? ModalWideNavigationRailDelegate
+        return del != null && del.isOpenState
+
+    static fn setSelected(ctx: KoraContext, nodeId: i32, idx: i32):
+        val del = ctx.pool.getDelegate(nodeId) as? ModalWideNavigationRailDelegate
+        if del != null && del.railNodeId >= 0:
+            NavigationRail.setSelected(ctx, del.railNodeId, idx)
+
+# ============================================================================
+# 3. TabRow (Primary short rounded indicator & Secondary full-width indicator)
+# ============================================================================
+
+class TabRowDelegate implements NodeDelegate:
+    static const SLOT_X: i32 = 501
+    static const SLOT_W: i32 = 502
+
+    var tabs: ArrayList = ArrayList()
+    var selectedIndex: i32 = 0
+    var primaryStyle: bool = true
+    var scrollable: bool = false
+    var onSelect: NavIndexCallback = null
+
+    var indXHandle: i32 = -1
+    var indWHandle: i32 = -1
+    var springsInit: bool = false
+    var lastW: f32 = 0.0f
+    var scrollX: f32 = 0.0f
+    var maxScrollX: f32 = 0.0f
+    var tabLefts: [f32] = [f32; 8]
+    var tabWidths: [f32] = [f32; 8]
+    var nodeRef: i32 = -1
+    var downX: f32 = 0.0f
+    var downY: f32 = 0.0f
+    var downRawX: f32 = 0.0f
+    var downRawY: f32 = 0.0f
+    var lastRawX: f32 = 0.0f
+    var touchSlop: f32 = 24.0f
+    var vcInit: bool = false
+    var axisLocked: i32 = 0
+    var moved: bool = false
+    var ripple: RippleState = RippleState(true)
+
+    var paint: Paint = Paint(Paint.ANTI_ALIAS_FLAG)
+    var textPaint: Paint = Paint(Paint.ANTI_ALIAS_FLAG)
+    var rect: RectF = RectF()
+    var clipPath: Path = Path()
+
+    init(tabs: ArrayList, selectedIndex: i32, primaryStyle: bool, onSelect: NavIndexCallback, scrollable: bool = false):
+        if tabs != null:
+            self.tabs = tabs
+        self.selectedIndex = selectedIndex
+        self.primaryStyle = primaryStyle
+        self.scrollable = scrollable
+        self.onSelect = onSelect
+        paint.setStyle(Paint.Style.FILL)
+
+    fn ensureTabArrays(n: i32):
+        if n <= tabLefts.length:
+            return
+        var cap = tabLefts.length * 2
+        while cap < n:
+            cap = cap * 2
+        tabLefts = [f32; cap]
+        tabWidths = [f32; cap]
+
+    fn computeScrollLayout(ctx: KoraContext, w: f32):
+        val n = tabs.size()
+        val d = ctx.density
+        if n <= 0:
+            maxScrollX = 0.0f
+            scrollX = 0.0f
+            return
+        ensureTabArrays(n)
+        ctx.typeScale.applyToPaint(textPaint, ctx.typeScale.titleSmall, d, ctx.fontScale)
+        if !scrollable:
+            val cw = w / (n as f32)
+            for i in 0..n:
+                tabLefts[i] = cw * (i as f32)
+                tabWidths[i] = cw
+            maxScrollX = 0.0f
+            scrollX = 0.0f
+            return
+        val edgePad = 16.0f * d
+        val minTabW = 90.0f * d
+        var cursor = edgePad
+        for i in 0..n:
+            val item = tabs.get(i) as NavDestination
+            val lbl = (item != null && item.label != null) ? item.label : ""
+            val tw = lbl.length() > 0 ? (textPaint.measureText(lbl) + (32.0f * d)) : (64.0f * d)
+            val fw = tw > minTabW ? tw : minTabW
+            tabLefts[i] = cursor
+            tabWidths[i] = fw
+            cursor = cursor + fw
+        val totalW = cursor + edgePad
+        maxScrollX = (totalW - w) > 0.0f ? (totalW - w) : 0.0f
+        scrollX = NavDrawUtil.clampF(scrollX, 0.0f, maxScrollX)
+
+    fn hasAnyIcon() -> bool:
+        val n = tabs.size()
+        for i in 0..n:
+            val item = tabs.get(i) as NavDestination
+            if item != null && item.icon >= 0:
+                return true
+        return false
+
+    fn targetCenterX(idx: i32, w: f32) -> f32:
+        val n = tabs.size()
+        if n <= 0:
+            return w * 0.5f
+        if scrollable && idx >= 0 && idx < n && idx < tabLefts.length:
+            return tabLefts[idx] + (tabWidths[idx] * 0.5f)
+        val cw = w / (n as f32)
+        return cw * ((idx as f32) + 0.5f)
+
+    fn targetWidth(idx: i32, w: f32, d: f32, ctx: KoraContext = null) -> f32:
+        val n = tabs.size()
+        if n <= 0:
+            return 24.0f * d
+        val cw = (scrollable && idx >= 0 && idx < n && idx < tabWidths.length) ? tabWidths[idx] : (w / (n as f32))
+        if !primaryStyle:
+            return cw
+        val item = tabs.get(idx) as NavDestination
+        if item != null && item.label.length() > 0:
+            if ctx != null:
+                ctx.typeScale.applyToPaint(textPaint, ctx.typeScale.titleSmall, d, ctx.fontScale)
+            else:
+                textPaint.setTextSize(14.0f * d)
+            val tw = textPaint.measureText(item.label)
+            return NavDrawUtil.clampF(tw, 24.0f * d, cw - (16.0f * d) > 24.0f * d ? (cw - (16.0f * d)) : (24.0f * d))
+        return 36.0f * d
+
+    fn setSelected(ctx: KoraContext, idx: i32, notify: bool):
+        val n = tabs.size()
+        if n <= 0:
+            return
+        val c = idx < 0 ? 0 : (idx >= n ? (n - 1) : idx)
+        val changed = c != selectedIndex
+        selectedIndex = c
+        if ctx != null && nodeRef >= 0 && lastW > 0.0f:
+            computeScrollLayout(ctx, lastW)
+            if scrollable && maxScrollX > 0.0f && c < tabLefts.length:
+                val tabL = tabLefts[c]
+                val tabR = tabL + tabWidths[c]
+                if tabL < scrollX + (16.0f * ctx.density):
+                    scrollX = NavDrawUtil.clampF(tabL - (16.0f * ctx.density), 0.0f, maxScrollX)
+                elif tabR > scrollX + lastW - (16.0f * ctx.density):
+                    scrollX = NavDrawUtil.clampF(tabR - lastW + (16.0f * ctx.density), 0.0f, maxScrollX)
+            val ms = NavDrawUtil.motionOrDefault(ctx)
+            val tx = targetCenterX(c, lastW)
+            val tw = targetWidth(c, lastW, ctx.density, ctx)
+            if !springsInit:
+                springsInit = true
+                indXHandle = ctx.springs.animate(nodeRef, SLOT_X, tx, tx, ms.fastSpatialStiffness, ms.fastSpatialDamping)
+                indWHandle = ctx.springs.animate(nodeRef, SLOT_W, tw, tw, ms.fastSpatialStiffness, ms.fastSpatialDamping)
+            else:
+                val cx = ctx.springs.getValue(indXHandle, tx)
+                val cw = ctx.springs.getValue(indWHandle, tw)
+                indXHandle = ctx.springs.animate(nodeRef, SLOT_X, cx, tx, ms.fastSpatialStiffness, ms.fastSpatialDamping)
+                indWHandle = ctx.springs.animate(nodeRef, SLOT_W, cw, tw, ms.fastSpatialStiffness, ms.fastSpatialDamping)
+            ctx.requestTick(nodeRef)
+            ctx.markDirty(nodeRef, NodePool.DF_DRAW)
+        if notify && changed:
+            NavDrawUtil.dispatchChildClick(ctx, nodeRef, onSelect, c)
+
+    @kora_measure
+    override fn onMeasure(ctx: KoraContext, nodeId: i32, wBounds: WidthBounds, hBounds: HeightBounds) -> Size2i:
+        val d = ctx.density
+        val hDp = (primaryStyle && hasAnyIcon()) ? TabTokenVals.PrimaryLargeContainerHeight : TabTokenVals.PrimaryContainerHeight
+        val wPx = wBounds.hasMax() ? wBounds.max : (((tabs.size() > 0 ? tabs.size() : 3) as f32 * 96.0f * d) as i32)
+        return Size2i(wBounds.constrain(wPx), hBounds.constrain((hDp * d) as i32))
+
+    override fn onLayout(ctx: KoraContext, nodeId: i32, w: i32, h: i32) -> void:
+        nodeRef = nodeId
+        lastW = w as f32
+        if !springsInit && lastW > 0.0f:
+            setSelected(ctx, selectedIndex, false)
+
+    override fn onDraw(ctx: KoraContext, nodeId: i32, canvas: Canvas, w: f32, h: f32) -> void:
+        if canvas == null || w <= 0.0f || h <= 0.0f:
+            return
+        nodeRef = nodeId
+        lastW = w
+        val d = ctx.density
+        val cs = ctx.colors
+        val bg = ctx.pool.bgColor[nodeId] != 0 ? ctx.pool.bgColor[nodeId] : cs.surface
+        paint.setColor(bg)
+        canvas.drawRect(0.0f, 0.0f, w, h, paint)
+
+        # Bottom divider
+        val divH = 1.0f * d > 1.0f ? 1.0f * d : 1.0f
+        paint.setColor(cs.outlineVariant)
+        canvas.drawRect(0.0f, h - divH, w, h, paint)
+
+        val n = tabs.size()
+        if n <= 0:
+            return
+        computeScrollLayout(ctx, w)
+        if !springsInit:
+            setSelected(ctx, selectedIndex, false)
+
+        val scScroll = canvas.save()
+        canvas.clipRect(0.0f, 0.0f, w, h)
+        if scrollable && scrollX > 0.0f:
+            canvas.translate(-scrollX, 0.0f)
+
+        if ripple.active:
+            clipPath.reset()
+            clipPath.addRect(0.0f, 0.0f, w + maxScrollX, h, Path.Direction.CW)
+            ripple.draw(canvas, w + maxScrollX, h, d, cs.primary, clipPath)
+
+        val iconSz = TabTokenVals.PrimaryIconSize * d
+        val withIcons = hasAnyIcon()
+        ctx.typeScale.applyToPaint(textPaint, ctx.typeScale.titleSmall, d, ctx.fontScale)
+
+        for i in 0..n:
+            val item = tabs.get(i) as NavDestination
+            if item != null:
+                val isSel = i == selectedIndex
+                val baseCol = isSel ? (primaryStyle ? cs.primary : cs.onSurface) : cs.onSurfaceVariant
+                val col = item.enabled ? baseCol : ColorArgb.withAlpha(baseCol, 0.38f)
+                val cw = tabWidths[i]
+                val cx = tabLefts[i] + (cw * 0.5f)
+                textPaint.setColor(col)
+                if withIcons && item.icon >= 0:
+                    val icy = item.label.length() > 0 ? (h * 0.34f) : (h * 0.5f)
+                    KoraIcons.draw(canvas, item.icon, isSel, cx, icy, iconSz, col)
+                    if item.label.length() > 0:
+                        val lbl = NavDrawUtil.ellipsizeToWidth(item.label, cw - (12.0f * d), textPaint)
+                        NavDrawUtil.drawCenteredText(canvas, lbl, cx, h * 0.72f, textPaint)
+                else:
+                    val lbl = NavDrawUtil.ellipsizeToWidth(item.label, cw - (12.0f * d), textPaint)
+                    NavDrawUtil.drawCenteredText(canvas, lbl, cx, h * 0.5f, textPaint)
+
+        # Spring-sliding indicator bar
+        val indCX = ctx.springs.getValue(indXHandle, targetCenterX(selectedIndex, w))
+        val indW = ctx.springs.getValue(indWHandle, targetWidth(selectedIndex, w, d, ctx))
+        val indH = (primaryStyle ? TabTokenVals.PrimaryActiveIndicatorHeight : TabTokenVals.SecondaryActiveIndicatorHeight) * d
+        paint.setColor(cs.primary)
+        if primaryStyle:
+            rect.set(indCX - (indW * 0.5f), h - indH, indCX + (indW * 0.5f), h + indH)
+            canvas.save()
+            canvas.clipRect(0.0f, h - indH, w + maxScrollX, h)
+            val r = TabTokenVals.PrimaryActiveIndicatorShape * d
+            canvas.drawRoundRect(rect, r, r, paint)
+            canvas.restore()
+        else:
+            canvas.drawRect(indCX - (indW * 0.5f), h - indH, indCX + (indW * 0.5f), h, paint)
+        canvas.restoreToCount(scScroll)
+
+    fn ensureViewConfig(ctx: KoraContext):
+        if vcInit || ctx == null:
+            return
+        touchSlop = 8.0f * ctx.density
+        if ctx.androidContext != null:
+            val vc = ViewConfiguration.get(ctx.androidContext)
+            if vc != null:
+                val slop = vc.getScaledTouchSlop() as f32
+                if slop > 0.0f:
+                    touchSlop = slop
+            vcInit = true
+
+    override fn onTouch(ctx: KoraContext, nodeId: i32, action: i32, x: f32, y: f32, rawX: f32, rawY: f32) -> bool:
+        val n = tabs.size()
+        if n <= 0:
+            return false
+        ensureViewConfig(ctx)
+        if action == MotionEvent.ACTION_DOWN:
+            downX = x
+            downY = y
+            downRawX = rawX
+            downRawY = rawY
+            lastRawX = rawX
+            axisLocked = 0
+            moved = false
+            val localX = x + scrollX
+            var downIdx = -1
+            if scrollable:
+                for i in 0..n:
+                    if i < tabLefts.length && localX >= tabLefts[i] && localX <= (tabLefts[i] + tabWidths[i]):
+                        downIdx = i
+            else:
+                val w = ctx.pool.w[nodeId]
+                downIdx = ((x / (w > 1.0f ? w : 1.0f)) * (n as f32)) as i32
+            if downIdx >= 0 && downIdx < n:
+                val downItem = tabs.get(downIdx) as NavDestination
+                if downItem != null && downItem.enabled:
+                    ripple.press(localX, y)
+                    ctx.requestTick(nodeId)
+            return true
+        elif action == MotionEvent.ACTION_MOVE:
+            val dxTotal = rawX - downRawX
+            val dyTotal = rawY - downRawY
+            val absDx = dxTotal < 0.0f ? -dxTotal : dxTotal
+            val absDy = dyTotal < 0.0f ? -dyTotal : dyTotal
+            if !scrollable || maxScrollX <= 1.0f:
+                if !moved && ((dxTotal * dxTotal) + (dyTotal * dyTotal)) > (touchSlop * touchSlop):
+                    moved = true
+                    ripple.release()
+                    ctx.requestTick(nodeId)
+                return false
+            if axisLocked == 2:
+                return false
+            if axisLocked == 0:
+                if absDy > absDx && absDy > touchSlop:
+                    axisLocked = 2
+                    moved = true
+                    ripple.release()
+                    ctx.requestTick(nodeId)
+                    return false
+                if absDx > absDy && absDx > touchSlop:
+                    axisLocked = 1
+                    moved = true
+                    lastRawX = downRawX + (dxTotal > 0.0f ? touchSlop : -touchSlop)
+                    ripple.release()
+                    ctx.requestTick(nodeId)
+                else:
+                    return false
+            val dx = rawX - lastRawX
+            lastRawX = rawX
+            scrollX = NavDrawUtil.clampF(scrollX - dx, 0.0f, maxScrollX)
+            ctx.markDirty(nodeId, NodePool.DF_DRAW)
+            return true
+        elif action == MotionEvent.ACTION_UP:
+            val wasVert = axisLocked == 2
+            axisLocked = 0
+            ripple.release()
+            ctx.requestTick(nodeId)
+            if wasVert:
+                moved = false
+                return false
+            if !moved:
+                val localX = x + scrollX
+                var hitIdx = -1
+                if scrollable:
+                    for i in 0..n:
+                        if i < tabLefts.length && localX >= tabLefts[i] && localX <= (tabLefts[i] + tabWidths[i]):
+                            hitIdx = i
+                else:
+                    val w = ctx.pool.w[nodeId]
+                    hitIdx = ((x / (w > 1.0f ? w : 1.0f)) * (n as f32)) as i32
+                if hitIdx >= 0 && hitIdx < n:
+                    val hitItem = tabs.get(hitIdx) as NavDestination
+                    if hitItem != null && hitItem.enabled:
+                        setSelected(ctx, hitIdx, true)
+            moved = false
+            return true
+        elif action == MotionEvent.ACTION_CANCEL:
+            axisLocked = 0
+            moved = false
+            ripple.cancel()
+            ctx.requestTick(nodeId)
+            return true
+        return false
+
+    override fn onClick(ctx: KoraContext, nodeId: i32) -> void:
+        return
+
+    @kora_frame_hot
+    override fn onTick(ctx: KoraContext, nodeId: i32, dtSec: f32) -> bool:
+        val rA = ripple.step(dtSec)
+        val sp = ctx.springs
+        return rA || !sp.isSettled(indXHandle) || !sp.isSettled(indWHandle)
+
+    override fn onDetach(ctx: KoraContext, nodeId: i32) -> void:
+        ripple.cancel()
+        ctx.springs.cancelNode(nodeId)
+
+object TabRow:
+    static fn createPrimary(ctx: KoraContext, tabs: ArrayList, selectedIndex: i32 = 0, onSelect: NavIndexCallback = null) -> i32:
+        val pool = ctx.pool
+        val id = pool.alloc(NodePool.NK_SURFACE)
+        val del = TabRowDelegate(tabs, selectedIndex, true, onSelect)
+        del.nodeRef = id
+        pool.setDelegate(id, del)
+        pool.setFlag(id, (NodePool.NF_INTERACTIVE | NodePool.NF_CLICKABLE), true)
+        pool.setA11y(id, "tab", "Primary tabs")
+        ctx.attachToParent(id)
+        return id
+
+    static fn createSecondary(ctx: KoraContext, tabs: ArrayList, selectedIndex: i32 = 0, onSelect: NavIndexCallback = null) -> i32:
+        val pool = ctx.pool
+        val id = pool.alloc(NodePool.NK_SURFACE)
+        val del = TabRowDelegate(tabs, selectedIndex, false, onSelect, false)
+        del.nodeRef = id
+        pool.setDelegate(id, del)
+        pool.setFlag(id, (NodePool.NF_INTERACTIVE | NodePool.NF_CLICKABLE), true)
+        pool.setA11y(id, "tab", "Secondary tabs")
+        ctx.attachToParent(id)
+        return id
+
+    static fn createPrimaryScrollable(ctx: KoraContext, tabs: ArrayList, selectedIndex: i32 = 0, onSelect: NavIndexCallback = null) -> i32:
+        val pool = ctx.pool
+        val id = pool.alloc(NodePool.NK_SURFACE)
+        val del = TabRowDelegate(tabs, selectedIndex, true, onSelect, true)
+        del.nodeRef = id
+        pool.setDelegate(id, del)
+        pool.setFlag(id, (NodePool.NF_INTERACTIVE | NodePool.NF_CLICKABLE | NodePool.NF_SCROLLABLE), true)
+        pool.setA11y(id, "tab", "Scrollable primary tabs")
+        ctx.attachToParent(id)
+        return id
+
+    static fn setSelected(ctx: KoraContext, nodeId: i32, idx: i32):
+        val del = ctx.pool.getDelegate(nodeId) as? TabRowDelegate
+        if del != null:
+            del.setSelected(ctx, idx, false)
+
+object PrimaryScrollableTabRow:
+    static fn create(ctx: KoraContext, tabs: ArrayList, selectedIndex: i32 = 0, onSelect: NavIndexCallback = null) -> i32:
+        return TabRow.createPrimaryScrollable(ctx, tabs, selectedIndex, onSelect)
+
+    static fn setSelected(ctx: KoraContext, nodeId: i32, idx: i32):
+        TabRow.setSelected(ctx, nodeId, idx)
+
+# ============================================================================
+# 4. FloatingToolbar (Standard/Vibrant, H/V, attached FAB, hideOnScroll)
+#    & DockedToolbar (bottom docked action toolbar with optional FAB)
+# ============================================================================
+
+class ToolbarAction:
+    var icon: i32 = 0
+    var label: String = ""
+    var selected: bool = false
+    var enabled: bool = true
+
+    init(icon: i32, label: String = "", selected: bool = false, enabled: bool = true):
+        self.icon = icon
+        self.label = label != null ? label : ""
+        self.selected = selected
+        self.enabled = enabled
+
+    static fn of(icon: i32, label: String = "") -> ToolbarAction = ToolbarAction(icon, label, false, true)
+
+class FloatingToolbarDelegate implements NodeDelegate:
+    static const SLOT_HIDE: i32 = 601
+
+    var actions: ArrayList = ArrayList()
+    var vibrant: bool = false
+    var vertical: bool = false
+    var fabIcon: i32 = -1
+    var onAction: NavIndexCallback = null
+    var onFabClick: Runnable = null
+
+    var hidden: bool = false
+    var hideHandle: i32 = -1
+    var scrollAccum: f32 = 0.0f
+    var nodeRef: i32 = -1
+    var downX: f32 = 0.0f
+    var downY: f32 = 0.0f
+    var moved: bool = false
+    var pressedZone: i32 = -1
+    var ripple: RippleState = RippleState(true)
+    var fabRipple: RippleState = RippleState(true)
+
+    var paint: Paint = Paint(Paint.ANTI_ALIAS_FLAG)
+    var rect: RectF = RectF()
+    var clipPath: Path = Path()
+    var fabClipPath: Path = Path()
+
+    init(actions: ArrayList, vibrant: bool, vertical: bool, fabIcon: i32, onAction: NavIndexCallback, onFabClick: Runnable):
+        if actions != null:
+            self.actions = actions
+        self.vibrant = vibrant
+        self.vertical = vertical
+        self.fabIcon = fabIcon
+        self.onAction = onAction
+        self.onFabClick = onFabClick
+        paint.setStyle(Paint.Style.FILL)
+
+    fn btnSizePx(d: f32) -> f32 = 48.0f * d
+    fn btnGapPx(d: f32) -> f32 = ToolbarTokenVals.FloatingContainerBetweenSpace * d
+    fn padPx(d: f32) -> f32 = ToolbarTokenVals.FloatingContainerLeadingSpace * d
+    fn fabGapPx(d: f32) -> f32 = ToolbarTokenVals.FloatingFabBetweenSpace * d
+    fn fabSizePx(d: f32) -> f32 = ToolbarTokenVals.FloatingFabContainerWidth * d
+
+    fn pillLengthPx(d: f32) -> f32:
+        val n = actions.size()
+        val count = n > 0 ? n : 1
+        return (padPx(d) * 2.0f) + ((count as f32) * btnSizePx(d)) + (((count - 1) as f32) * btnGapPx(d))
+
+    fn setHidden(ctx: KoraContext, shouldHide: bool):
+        if hidden == shouldHide:
+            return
+        hidden = shouldHide
+        if ctx != null && nodeRef >= 0:
+            val ms = NavDrawUtil.motionOrDefault(ctx)
+            val target = shouldHide ? 1.0f : 0.0f
+            val cur = ctx.springs.getValue(hideHandle, shouldHide ? 0.0f : 1.0f)
+            hideHandle = ctx.springs.animate(nodeRef, SLOT_HIDE, cur, target, ms.defaultSpatialStiffness, ms.defaultSpatialDamping)
+            ctx.requestTick(nodeRef)
+            ctx.markDirty(nodeRef, (NodePool.DF_DRAW | NodePool.DF_LAYER))
+
+    fn hideOnScroll(ctx: KoraContext, deltaY: f32):
+        scrollAccum = scrollAccum + deltaY
+        val thresh = 24.0f * (ctx != null ? ctx.density : 1.0f)
+        if scrollAccum > thresh:
+            scrollAccum = 0.0f
+            setHidden(ctx, true)
+        elif scrollAccum < -thresh:
+            scrollAccum = 0.0f
+            setHidden(ctx, false)
+
+    fn toggleActionSelected(ctx: KoraContext, idx: i32):
+        if idx >= 0 && idx < actions.size():
+            val act = actions.get(idx) as ToolbarAction
+            if act != null:
+                act.selected = !act.selected
+                if ctx != null && nodeRef >= 0:
+                    ctx.markDirty(nodeRef, NodePool.DF_DRAW)
+
+    fn hitZone(x: f32, y: f32, d: f32) -> i32:
+        val pillLen = pillLengthPx(d)
+        val cross = ToolbarTokenVals.FloatingHorizontalContainerHeight * d
+        val hasFab = fabIcon >= 0
+        if vertical:
+            if hasFab && y >= pillLen + fabGapPx(d) && y <= pillLen + fabGapPx(d) + fabSizePx(d) && x >= 0.0f && x <= cross:
+                return -2
+            if x < 0.0f || x > cross || y < padPx(d) || y > pillLen - padPx(d):
+                return -1
+            val rel = y - padPx(d)
+            val step = btnSizePx(d) + btnGapPx(d)
+            val idx = (rel / step) as i32
+            if (rel - ((idx as f32) * step)) > btnSizePx(d):
+                return -1
+            return (idx >= 0 && idx < actions.size()) ? idx : -1
+        else:
+            if hasFab && x >= pillLen + fabGapPx(d) && x <= pillLen + fabGapPx(d) + fabSizePx(d) && y >= 0.0f && y <= cross:
+                return -2
+            if y < 0.0f || y > cross || x < padPx(d) || x > pillLen - padPx(d):
+                return -1
+            val rel = x - padPx(d)
+            val step = btnSizePx(d) + btnGapPx(d)
+            val idx = (rel / step) as i32
+            if (rel - ((idx as f32) * step)) > btnSizePx(d):
+                return -1
+            return (idx >= 0 && idx < actions.size()) ? idx : -1
+
+    @kora_measure
+    override fn onMeasure(ctx: KoraContext, nodeId: i32, wBounds: WidthBounds, hBounds: HeightBounds) -> Size2i:
+        val d = ctx.density
+        val pillLen = pillLengthPx(d)
+        val cross = ToolbarTokenVals.FloatingHorizontalContainerHeight * d
+        val totalLen = fabIcon >= 0 ? (pillLen + fabGapPx(d) + fabSizePx(d)) : pillLen
+        if vertical:
+            return Size2i(wBounds.constrain(cross as i32), hBounds.constrain(totalLen as i32))
+        return Size2i(wBounds.constrain(totalLen as i32), hBounds.constrain(cross as i32))
+
+    override fn onLayout(ctx: KoraContext, nodeId: i32, w: i32, h: i32) -> void:
+        nodeRef = nodeId
+
+    override fn onDraw(ctx: KoraContext, nodeId: i32, canvas: Canvas, w: f32, h: f32) -> void:
+        if canvas == null || w <= 0.0f || h <= 0.0f:
+            return
+        nodeRef = nodeId
+        val d = ctx.density
+        val cs = ctx.colors
+        val hideT = ctx.springs.getValue(hideHandle, hidden ? 1.0f : 0.0f)
+        val sc = canvas.save()
+        val slideDist = (vertical ? w : h) + (28.0f * d)
+        if vertical:
+            canvas.translate(hideT * slideDist, 0.0f)
+        else:
+            canvas.translate(0.0f, hideT * slideDist)
+
+        val pillLen = pillLengthPx(d)
+        val cross = ToolbarTokenVals.FloatingHorizontalContainerHeight * d
+        val pw = vertical ? cross : pillLen
+        val ph = vertical ? pillLen : cross
+        val pr = (vertical ? pw : ph) * 0.5f
+
+        rect.set(0.0f, 0.0f, pw, ph)
+        val pillElev = fabIcon >= 0 ? ElevationTokenVals.Level1 : ElevationTokenVals.Level0
+        NavDrawUtil.drawShadowRoundRect(canvas, rect, pr, pillElev, d, cs.scrim, paint)
+        val containerCol = vibrant ? cs.primaryContainer : cs.surfaceContainer
+        val iconCol = vibrant ? cs.onPrimaryContainer : cs.onSurfaceVariant
+        val selContainerCol = vibrant ? cs.surfaceContainer : cs.secondaryContainer
+        val selIconCol = vibrant ? cs.onSurface : cs.onSecondaryContainer
+
+        paint.setColor(containerCol)
+        canvas.drawRoundRect(rect, pr, pr, paint)
+
+        if ripple.active:
+            clipPath.reset()
+            clipPath.addRoundRect(rect, pr, pr, Path.Direction.CW)
+            ripple.draw(canvas, pw, ph, d, iconCol, clipPath)
+
+        val bSz = btnSizePx(d)
+        val bGap = btnGapPx(d)
+        val pad = padPx(d)
+        val iconSz = 24.0f * d
+        val n = actions.size()
+        for i in 0..n:
+            val act = actions.get(i) as ToolbarAction
+            if act != null:
+                val pos = pad + ((i as f32) * (bSz + bGap)) + (bSz * 0.5f)
+                val cx = vertical ? (pw * 0.5f) : pos
+                val cy = vertical ? pos : (ph * 0.5f)
+                if act.selected:
+                    paint.setColor(selContainerCol)
+                    canvas.drawCircle(cx, cy, 20.0f * d, paint)
+                val col = ColorArgb.withAlpha(act.selected ? selIconCol : iconCol, act.enabled ? 1.0f : 0.38f)
+                KoraIcons.draw(canvas, act.icon, act.selected, cx, cy, iconSz, col)
+
+        # Optional attached FAB
+        if fabIcon >= 0:
+            val fSz = fabSizePx(d)
+            val fR = ToolbarTokenVals.FloatingFabContainerShape * d
+            val fLeft = vertical ? ((cross - fSz) * 0.5f) : (pillLen + fabGapPx(d))
+            val fTop = vertical ? (pillLen + fabGapPx(d)) : ((cross - fSz) * 0.5f)
+            rect.set(fLeft, fTop, fLeft + fSz, fTop + fSz)
+            NavDrawUtil.drawShadowRoundRect(canvas, rect, fR, ToolbarTokenVals.FloatingFabContainerElevation, d, cs.scrim, paint)
+            val fabBg = vibrant ? cs.primary : cs.secondaryContainer
+            val fabFg = vibrant ? cs.onPrimary : cs.onSecondaryContainer
+            paint.setColor(fabBg)
+            canvas.drawRoundRect(rect, fR, fR, paint)
+            if fabRipple.active:
+                val fs = canvas.save()
+                canvas.translate(fLeft, fTop)
+                fabClipPath.reset()
+                fabClipPath.addRoundRect(0.0f, 0.0f, fSz, fSz, fR, fR, Path.Direction.CW)
+                fabRipple.draw(canvas, fSz, fSz, d, fabFg, fabClipPath)
+                canvas.restoreToCount(fs)
+            KoraIcons.draw(canvas, fabIcon, true, fLeft + (fSz * 0.5f), fTop + (fSz * 0.5f), ToolbarTokenVals.FloatingFabIconSize * d, fabFg)
+
+        canvas.restoreToCount(sc)
+
+    override fn onTouch(ctx: KoraContext, nodeId: i32, action: i32, x: f32, y: f32, rawX: f32, rawY: f32) -> bool:
+        if hidden:
+            return false
+        val d = ctx.density
+        if action == MotionEvent.ACTION_DOWN:
+            downX = x
+            downY = y
+            moved = false
+            pressedZone = hitZone(x, y, d)
+            if pressedZone == -2:
+                val pillLen = pillLengthPx(d)
+                val cross = ToolbarTokenVals.FloatingHorizontalContainerHeight * d
+                val fSz = fabSizePx(d)
+                val fLeft = vertical ? ((cross - fSz) * 0.5f) : (pillLen + fabGapPx(d))
+                val fTop = vertical ? (pillLen + fabGapPx(d)) : ((cross - fSz) * 0.5f)
+                fabRipple.press(x - fLeft, y - fTop)
+                ctx.requestTick(nodeId)
+                return true
+            elif pressedZone >= 0 && pressedZone < actions.size():
+                val actDown = actions.get(pressedZone) as ToolbarAction
+                if actDown != null && actDown.enabled:
+                    ripple.press(x, y)
+                    ctx.requestTick(nodeId)
+                    return true
+                pressedZone = -1
+                return true
+            return false
+        elif action == MotionEvent.ACTION_MOVE:
+            val dx = x - downX
+            val dy = y - downY
+            if !moved && ((dx * dx) + (dy * dy)) > ((12.0f * d) * (12.0f * d)):
+                moved = true
+                ripple.release()
+                fabRipple.release()
+                ctx.requestTick(nodeId)
+            return false
+        elif action == MotionEvent.ACTION_UP:
+            ripple.release()
+            fabRipple.release()
+            ctx.requestTick(nodeId)
+            if !moved:
+                val z = hitZone(x, y, d)
+                if z == pressedZone:
+                    if z == -2:
+                        NavDrawUtil.safeRun(ctx, onFabClick)
+                    elif z >= 0 && z < actions.size():
+                        val act = actions.get(z) as ToolbarAction
+                        if act != null && act.enabled:
+                            NavDrawUtil.dispatchChildClick(ctx, nodeId, onAction, z)
+            moved = false
+            pressedZone = -1
+            return true
+        elif action == MotionEvent.ACTION_CANCEL:
+            ripple.cancel()
+            fabRipple.cancel()
+            moved = false
+            pressedZone = -1
+            ctx.requestTick(nodeId)
+            return true
+        return false
+
+    override fn onClick(ctx: KoraContext, nodeId: i32) -> void:
+        return
+
+    @kora_frame_hot
+    override fn onTick(ctx: KoraContext, nodeId: i32, dtSec: f32) -> bool:
+        val rA = ripple.step(dtSec)
+        val fA = fabRipple.step(dtSec)
+        return rA || fA || !ctx.springs.isSettled(hideHandle)
+
+    override fn onDetach(ctx: KoraContext, nodeId: i32) -> void:
+        ripple.cancel()
+        fabRipple.cancel()
+        ctx.springs.cancelNode(nodeId)
+
+object FloatingToolbar:
+    static fn create(ctx: KoraContext, actions: ArrayList, vibrant: bool = false, vertical: bool = false, fabIcon: i32 = -1, onAction: NavIndexCallback = null, onFabClick: Runnable = null) -> i32:
+        val pool = ctx.pool
+        val id = pool.alloc(NodePool.NK_SURFACE)
+        val del = FloatingToolbarDelegate(actions, vibrant, vertical, fabIcon, onAction, onFabClick)
+        del.nodeRef = id
+        pool.setDelegate(id, del)
+        pool.setFlag(id, (NodePool.NF_INTERACTIVE | NodePool.NF_CLICKABLE), true)
+        pool.setA11y(id, "toolbar", vibrant ? "Vibrant floating toolbar" : "Floating toolbar")
+        ctx.attachToParent(id)
+        return id
+
+    static fn hideOnScroll(ctx: KoraContext, nodeId: i32, deltaY: f32):
+        val del = ctx.pool.getDelegate(nodeId) as? FloatingToolbarDelegate
+        if del != null:
+            del.hideOnScroll(ctx, deltaY)
+
+    static fn setHidden(ctx: KoraContext, nodeId: i32, hidden: bool):
+        val del = ctx.pool.getDelegate(nodeId) as? FloatingToolbarDelegate
+        if del != null:
+            del.setHidden(ctx, hidden)
+
+    static fn toggleActionSelected(ctx: KoraContext, nodeId: i32, idx: i32):
+        val del = ctx.pool.getDelegate(nodeId) as? FloatingToolbarDelegate
+        if del != null:
+            del.toggleActionSelected(ctx, idx)
+
+class DockedToolbarDelegate implements NodeDelegate:
+    static const FAB_NONE: i32 = 0
+    static const FAB_CENTER: i32 = 1
+    static const FAB_END: i32 = 2
+
+    var actions: ArrayList = ArrayList()
+    var fabIcon: i32 = -1
+    var fabPosition: i32 = FAB_NONE
+    var onAction: NavIndexCallback = null
+    var onFabClick: Runnable = null
+    var nodeRef: i32 = -1
+    var downX: f32 = 0.0f
+    var downY: f32 = 0.0f
+    var moved: bool = false
+    var ripple: RippleState = RippleState(true)
+
+    var paint: Paint = Paint(Paint.ANTI_ALIAS_FLAG)
+    var rect: RectF = RectF()
+    var barPath: Path = Path()
+
+    init(actions: ArrayList, fabIcon: i32, fabPosition: i32, onAction: NavIndexCallback, onFabClick: Runnable):
+        if actions != null:
+            self.actions = actions
+        self.fabIcon = fabIcon
+        self.fabPosition = fabIcon >= 0 ? fabPosition : FAB_NONE
+        self.onAction = onAction
+        self.onFabClick = onFabClick
+        paint.setStyle(Paint.Style.FILL)
+
+    fn fabSizePx(d: f32) -> f32 = 48.0f * d
+
+    fn fabCenterX(w: f32, d: f32) -> f32:
+        val pad = ToolbarTokenVals.DockedContainerLeadingSpace * d
+        val fSz = fabSizePx(d)
+        if fabPosition == FAB_CENTER:
+            return w * 0.5f
+        return w - pad - (fSz * 0.5f)
+
+    fn actionCenterX(idx: i32, w: f32, d: f32) -> f32:
+        val n = actions.size()
+        if n <= 0:
+            return w * 0.5f
+        val pad = ToolbarTokenVals.DockedContainerLeadingSpace * d
+        val fSz = fabSizePx(d)
+        val fabGap = 8.0f * d
+        if fabPosition == FAB_END:
+            val avail = (w - (pad * 2.0f) - fSz - fabGap) > 1.0f ? (w - (pad * 2.0f) - fSz - fabGap) : 1.0f
+            val step = avail / (n as f32)
+            return pad + (step * ((idx as f32) + 0.5f))
+        if fabPosition == FAB_CENTER:
+            val half = n / 2
+            val leftW = ((w * 0.5f) - (fSz * 0.5f) - fabGap - pad) > 1.0f ? ((w * 0.5f) - (fSz * 0.5f) - fabGap - pad) : 1.0f
+            if idx < half:
+                val lc = half > 0 ? half : 1
+                return pad + ((leftW / (lc as f32)) * ((idx as f32) + 0.5f))
+            val rc = (n - half) > 0 ? (n - half) : 1
+            val rightStart = (w * 0.5f) + (fSz * 0.5f) + fabGap
+            val rightW = ((w - pad) - rightStart) > 1.0f ? ((w - pad) - rightStart) : 1.0f
+            return rightStart + ((rightW / (rc as f32)) * (((idx - half) as f32) + 0.5f))
+        val avail = (w - (pad * 2.0f)) > 1.0f ? (w - (pad * 2.0f)) : 1.0f
+        val step = avail / (n as f32)
+        return pad + (step * ((idx as f32) + 0.5f))
+
+    fn hitZone(x: f32, y: f32, w: f32, d: f32, h: f32 = 0.0f) -> i32:
+        val midY = h > 1.0f ? (h * 0.5f) : (ToolbarTokenVals.DockedContainerHeight * 0.5f * d)
+        if fabPosition != FAB_NONE && fabIcon >= 0:
+            val fx = fabCenterX(w, d)
+            val dx = x - fx
+            val dy = y - midY
+            val rad = 28.0f * d
+            if ((dx * dx) + (dy * dy)) <= (rad * rad):
+                return -2
+        val n = actions.size()
+        var best = -1
+        var bestDist = 28.0f * d
+        for i in 0..n:
+            val cx = actionCenterX(i, w, d)
+            val dist = x - cx
+            val ad = dist < 0.0f ? -dist : dist
+            if ad < bestDist:
+                bestDist = ad
+                best = i
+        return best
+
+    @kora_measure
+    override fn onMeasure(ctx: KoraContext, nodeId: i32, wBounds: WidthBounds, hBounds: HeightBounds) -> Size2i:
+        val d = ctx.density
+        val hDp = ToolbarTokenVals.DockedContainerHeight
+        val wPx = wBounds.hasMax() ? wBounds.max : ((360.0f * d) as i32)
+        return Size2i(wBounds.constrain(wPx), hBounds.constrain(((hDp * d) + 0.5f) as i32))
+
+    override fn onLayout(ctx: KoraContext, nodeId: i32, w: i32, h: i32) -> void:
+        nodeRef = nodeId
+
+    override fn onDraw(ctx: KoraContext, nodeId: i32, canvas: Canvas, w: f32, h: f32) -> void:
+        if canvas == null || w <= 0.0f || h <= 0.0f:
+            return
+        nodeRef = nodeId
+        val d = ctx.density
+        val cs = ctx.colors
+        val bg = ctx.pool.bgColor[nodeId] != 0 ? ctx.pool.bgColor[nodeId] : cs.surfaceContainer
+
+        barPath.reset()
+        barPath.addRect(0.0f, 0.0f, w, h, Path.Direction.CW)
+
+        paint.setColor(bg)
+        canvas.drawRect(0.0f, 0.0f, w, h, paint)
+        paint.setColor(ColorArgb.withAlpha(cs.outlineVariant, 0.35f))
+        canvas.drawRect(0.0f, 0.0f, w, 1.0f * d > 1.0f ? 1.0f : d, paint)
+
+        if ripple.active:
+            ripple.draw(canvas, w, h, d, cs.onSurfaceVariant, barPath)
+
+        val midY = h * 0.5f
+        val iconSz = 24.0f * d
+        val n = actions.size()
+        for i in 0..n:
+            val act = actions.get(i) as ToolbarAction
+            if act != null:
+                val cx = actionCenterX(i, w, d)
+                if act.selected:
+                    paint.setColor(cs.secondaryContainer)
+                    canvas.drawCircle(cx, midY, 20.0f * d, paint)
+                val col = act.selected ? cs.onSecondaryContainer : cs.onSurfaceVariant
+                KoraIcons.draw(canvas, act.icon, act.selected, cx, midY, iconSz, ColorArgb.withAlpha(col, act.enabled ? 1.0f : 0.38f))
+
+        if fabPosition != FAB_NONE && fabIcon >= 0:
+            val fSz = fabSizePx(d)
+            val fR = 16.0f * d
+            val fx = fabCenterX(w, d)
+            rect.set(fx - (fSz * 0.5f), midY - (fSz * 0.5f), fx + (fSz * 0.5f), midY + (fSz * 0.5f))
+            paint.setColor(cs.primaryContainer)
+            canvas.drawRoundRect(rect, fR, fR, paint)
+            KoraIcons.draw(canvas, fabIcon, true, fx, midY, 24.0f * d, cs.onPrimaryContainer)
+
+    override fn onTouch(ctx: KoraContext, nodeId: i32, action: i32, x: f32, y: f32, rawX: f32, rawY: f32) -> bool:
+        if action == MotionEvent.ACTION_DOWN:
+            downX = x
+            downY = y
+            moved = false
+            val zDown = hitZone(x, y, ctx.pool.w[nodeId], ctx.density, ctx.pool.h[nodeId])
+            var canPress = zDown == -2
+            if zDown >= 0 && zDown < actions.size():
+                val actDown = actions.get(zDown) as ToolbarAction
+                canPress = actDown != null && actDown.enabled
+            if canPress:
+                ripple.press(x, y)
+                ctx.requestTick(nodeId)
+            return true
+        elif action == MotionEvent.ACTION_MOVE:
+            val dx = x - downX
+            val dy = y - downY
+            val slop = 12.0f * ctx.density
+            if !moved && ((dx * dx) + (dy * dy)) > (slop * slop):
+                moved = true
+                ripple.release()
+                ctx.requestTick(nodeId)
+            return false
+        elif action == MotionEvent.ACTION_UP:
+            ripple.release()
+            ctx.requestTick(nodeId)
+            if !moved:
+                val z = hitZone(x, y, ctx.pool.w[nodeId], ctx.density, ctx.pool.h[nodeId])
+                if z == -2:
+                    NavDrawUtil.safeRun(ctx, onFabClick)
+                elif z >= 0 && z < actions.size():
+                    val act = actions.get(z) as ToolbarAction
+                    if act != null && act.enabled:
+                        NavDrawUtil.dispatchChildClick(ctx, nodeId, onAction, z)
+            moved = false
+            return true
+        elif action == MotionEvent.ACTION_CANCEL:
+            moved = false
+            ripple.cancel()
+            ctx.requestTick(nodeId)
+            return true
+        return false
+
+    override fn onClick(ctx: KoraContext, nodeId: i32) -> void:
+        return
+
+    @kora_frame_hot
+    override fn onTick(ctx: KoraContext, nodeId: i32, dtSec: f32) -> bool:
+        return ripple.step(dtSec)
+
+    override fn onDetach(ctx: KoraContext, nodeId: i32) -> void:
+        ripple.cancel()
+
+object DockedToolbar:
+    const FAB_NONE: i32 = 0
+    const FAB_CENTER: i32 = 1
+    const FAB_END: i32 = 2
+
+    static fn create(ctx: KoraContext, actions: ArrayList, fabIcon: i32 = -1, fabPosition: i32 = DockedToolbar.FAB_NONE, onAction: NavIndexCallback = null, onFabClick: Runnable = null) -> i32:
+        val pool = ctx.pool
+        val id = pool.alloc(NodePool.NK_SURFACE)
+        val del = DockedToolbarDelegate(actions, fabIcon, fabPosition, onAction, onFabClick)
+        del.nodeRef = id
+        pool.setDelegate(id, del)
+        pool.setFlag(id, (NodePool.NF_INTERACTIVE | NodePool.NF_CLICKABLE), true)
+        pool.setA11y(id, "toolbar", "Docked toolbar")
+        ctx.attachToParent(id)
+        return id
+
+# ============================================================================
+# 5. AppBar (Small / Medium / Large flexible collapsing TopAppBar)
+# ============================================================================
+
+class AppBarDelegate implements NodeDelegate:
+    static const VARIANT_SMALL: i32 = 0
+    static const VARIANT_MEDIUM: i32 = 1
+    static const VARIANT_LARGE: i32 = 2
+    static const VARIANT_CENTER_ALIGNED: i32 = 3
+
+    var variant: i32 = VARIANT_SMALL
+    var title: String = ""
+    var subtitle: String = ""
+    var navIcon: i32 = -1
+    var actionIcons: ArrayList = ArrayList()
+    var onNavClick: Runnable = null
+    var onActionClick: NavIndexCallback = null
+    var collapseFraction: f32 = 0.0f  # 0 = expanded, 1 = collapsed/scrolled
+
+    var nodeRef: i32 = -1
+    var downX: f32 = 0.0f
+    var downY: f32 = 0.0f
+    var moved: bool = false
+    var pressedZone: i32 = -1
+    var ripple: RippleState = RippleState(true)
+
+    var paint: Paint = Paint(Paint.ANTI_ALIAS_FLAG)
+    var titlePaint: Paint = Paint(Paint.ANTI_ALIAS_FLAG)
+    var subPaint: Paint = Paint(Paint.ANTI_ALIAS_FLAG)
+    var clipPath: Path = Path()
+
+    init(variant: i32, title: String, subtitle: String, navIcon: i32, actionIcons: ArrayList, onNavClick: Runnable, onActionClick: NavIndexCallback):
+        self.variant = variant
+        self.title = title != null ? title : ""
+        self.subtitle = subtitle != null ? subtitle : ""
+        self.navIcon = navIcon
+        if actionIcons != null:
+            self.actionIcons = actionIcons
+        self.onNavClick = onNavClick
+        self.onActionClick = onActionClick
+        paint.setStyle(Paint.Style.FILL)
+
+    fn collapsedHeightDp() -> f32 = AppBarTokenVals.SmallContainerHeight
+
+    fn expandedHeightDp() -> f32:
+        if variant == VARIANT_LARGE:
+            return AppBarTokenVals.LargeContainerHeight
+        if variant == VARIANT_MEDIUM:
+            return AppBarTokenVals.MediumContainerHeight
+        return AppBarTokenVals.SmallContainerHeight
+
+    fn setScrollFraction(ctx: KoraContext, frac: f32):
+        val clamped = NavDrawUtil.clamp01(frac)
+        if clamped == collapseFraction:
+            return
+        collapseFraction = clamped
+        if ctx != null && nodeRef >= 0:
+            ctx.markDirty(nodeRef, (NodePool.DF_MEASURE | NodePool.DF_LAYOUT | NodePool.DF_DRAW))
+
+    fn setScrollOffset(ctx: KoraContext, scrollYPx: f32):
+        val range = (expandedHeightDp() - collapsedHeightDp()) * (ctx != null ? ctx.density : 1.0f)
+        if range <= 1.0f:
+            setScrollFraction(ctx, scrollYPx > 4.0f ? 1.0f : 0.0f)
+            return
+        setScrollFraction(ctx, scrollYPx / range)
+
+    fn hitZone(x: f32, y: f32, w: f32, d: f32) -> i32:
+        val topH = collapsedHeightDp() * d
+        if y > topH:
+            return -1
+        if navIcon >= 0 && x <= 56.0f * d:
+            return -2
+        val n = actionIcons.size()
+        for i in 0..n:
+            val rightEdge = w - (4.0f * d) - ((i as f32) * (48.0f * d))
+            val leftEdge = rightEdge - (48.0f * d)
+            if x >= leftEdge && x <= rightEdge:
+                return (n - 1 - i)
+        return -1
+
+    @kora_measure
+    override fn onMeasure(ctx: KoraContext, nodeId: i32, wBounds: WidthBounds, hBounds: HeightBounds) -> Size2i:
+        nodeRef = nodeId
+        val d = ctx.density
+        val hDp = NavDrawUtil.lerpF(expandedHeightDp(), collapsedHeightDp(), collapseFraction)
+        val wPx = wBounds.hasMax() ? wBounds.max : ((360.0f * d) as i32)
+        return Size2i(wBounds.constrain(wPx), hBounds.constrain((hDp * d) as i32))
+
+    override fn onLayout(ctx: KoraContext, nodeId: i32, w: i32, h: i32) -> void:
+        nodeRef = nodeId
+
+    @kora_draw
+    override fn onDraw(ctx: KoraContext, nodeId: i32, canvas: Canvas, w: f32, h: f32) -> void:
+        if canvas == null || w <= 0.0f || h <= 0.0f:
+            return
+        nodeRef = nodeId
+        val d = ctx.density
+        val cs = ctx.colors
+        val t = collapseFraction
+        val bgBase = ctx.pool.bgColor[nodeId] != 0 ? ctx.pool.bgColor[nodeId] : cs.surface
+        val bg = ColorArgb.lerpColor(bgBase, cs.surfaceContainer, t)
+        paint.setColor(bg)
+        canvas.drawRect(0.0f, 0.0f, w, h, paint)
+        if t > 0.05f:
+            paint.setColor(ColorArgb.withAlpha(cs.outlineVariant, 0.4f * t))
+            canvas.drawRect(0.0f, h - (1.0f * d > 1.0f ? 1.0f : d), w, h, paint)
+
+        val topBarH = collapsedHeightDp() * d
+        val topMidY = topBarH * 0.5f
+        val iconSz = AppBarTokenVals.IconSize * d
+        val n = actionIcons.size()
+
+        # Icon-centered 44dp circular ripple (never full-bar rectangle)
+        if ripple.active && (pressedZone == -2 || (pressedZone >= 0 && pressedZone < n)):
+            val rCx = pressedZone == -2 ? (28.0f * d) : (w - (28.0f * d) - (((n - 1 - pressedZone) as f32) * (48.0f * d)))
+            clipPath.reset()
+            clipPath.addCircle(rCx, topMidY, 22.0f * d, Path.Direction.CW)
+            ripple.draw(canvas, w, topBarH, d, cs.onSurfaceVariant, clipPath)
+
+        # Leading navigation icon
+        if navIcon >= 0:
+            KoraIcons.draw(canvas, navIcon, false, 28.0f * d, topMidY, iconSz, cs.onSurface)
+
+        # Trailing action icons (right-to-left)
+        for i in 0..n:
+            val act = actionIcons.get(i) as ToolbarAction
+            if act != null:
+                val ax = w - (28.0f * d) - (((n - 1 - i) as f32) * (48.0f * d))
+                val baseCol = act.selected ? cs.primary : cs.onSurfaceVariant
+                val actCol = act.enabled ? baseCol : ColorArgb.withAlpha(baseCol, 0.38f)
+                KoraIcons.draw(canvas, act.icon, act.selected, ax, topMidY, iconSz, actCol)
+
+        val rightReserve = ((n as f32) * 48.0f + 16.0f) * d
+        val collapsedTitleX = (navIcon >= 0 ? 56.0f : 16.0f) * d
+
+        if variant == VARIANT_SMALL || variant == VARIANT_CENTER_ALIGNED:
+            val isCentered = variant == VARIANT_CENTER_ALIGNED
+            val sidePad = collapsedTitleX > rightReserve ? collapsedTitleX : rightReserve
+            val maxTW = isCentered ? (w - (sidePad * 2.0f)) : (w - collapsedTitleX - rightReserve)
+            if subtitle.length() > 0:
+                ctx.typeScale.applyToPaint(titlePaint, ctx.typeScale.titleMedium, d, ctx.fontScale)
+                titlePaint.setColor(cs.onSurface)
+                val ell = NavDrawUtil.ellipsizeToWidth(title, maxTW, titlePaint)
+                ctx.typeScale.applyToPaint(subPaint, ctx.typeScale.labelMedium, d, ctx.fontScale)
+                subPaint.setColor(cs.onSurfaceVariant)
+                val ellSub = NavDrawUtil.ellipsizeToWidth(subtitle, maxTW, subPaint)
+                if isCentered:
+                    NavDrawUtil.drawCenteredText(canvas, ell, w * 0.5f, topMidY - (10.0f * d), titlePaint)
+                    NavDrawUtil.drawCenteredText(canvas, ellSub, w * 0.5f, topMidY + (12.0f * d), subPaint)
+                else:
+                    NavDrawUtil.drawStartText(canvas, ell, collapsedTitleX, topMidY - (10.0f * d), titlePaint)
+                    NavDrawUtil.drawStartText(canvas, ellSub, collapsedTitleX, topMidY + (12.0f * d), subPaint)
+            else:
+                ctx.typeScale.applyToPaint(titlePaint, ctx.typeScale.titleLarge, d, ctx.fontScale)
+                titlePaint.setColor(cs.onSurface)
+                val ell = NavDrawUtil.ellipsizeToWidth(title, maxTW, titlePaint)
+                if isCentered:
+                    NavDrawUtil.drawCenteredText(canvas, ell, w * 0.5f, topMidY, titlePaint)
+                else:
+                    NavDrawUtil.drawStartText(canvas, ell, collapsedTitleX, topMidY, titlePaint)
+        else:
+            val expStyle: TextStyleDef = variant == VARIANT_LARGE ? ctx.typeScale.headlineMedium : ctx.typeScale.headlineSmall
+            val colStyle: TextStyleDef = ctx.typeScale.titleLarge
+            val titleSize = NavDrawUtil.lerpF(expStyle.sizeSp, colStyle.sizeSp, t)
+            ctx.typeScale.applyToPaint(titlePaint, t < 0.5f ? expStyle : colStyle, d, ctx.fontScale)
+            titlePaint.setTextSize(titleSize * d * ctx.fontScale)
+            titlePaint.setColor(cs.onSurface)
+            val tx = NavDrawUtil.lerpF(16.0f * d, collapsedTitleX, t)
+            val expY = h - (subtitle.length() > 0 ? (38.0f * d) : (26.0f * d))
+            val ty = NavDrawUtil.lerpF(expY, topMidY, t)
+            val maxTW = NavDrawUtil.lerpF(w - (32.0f * d), w - collapsedTitleX - rightReserve, t)
+            val ell = NavDrawUtil.ellipsizeToWidth(title, maxTW, titlePaint)
+            NavDrawUtil.drawStartText(canvas, ell, tx, ty, titlePaint)
+            if subtitle.length() > 0 && t < 0.7f:
+                ctx.typeScale.applyToPaint(subPaint, ctx.typeScale.bodyMedium, d, ctx.fontScale)
+                subPaint.setColor(ColorArgb.withAlpha(cs.onSurfaceVariant, 1.0f - (t / 0.7f)))
+                val ellSub = NavDrawUtil.ellipsizeToWidth(subtitle, w - (32.0f * d), subPaint)
+                NavDrawUtil.drawStartText(canvas, ellSub, 16.0f * d, h - (14.0f * d), subPaint)
+
+    override fn onTouch(ctx: KoraContext, nodeId: i32, action: i32, x: f32, y: f32, rawX: f32, rawY: f32) -> bool:
+        val d = ctx.density
+        val w = ctx.pool.w[nodeId]
+        if action == MotionEvent.ACTION_DOWN:
+            downX = x
+            downY = y
+            moved = false
+            pressedZone = hitZone(x, y, w, d)
+            var canPress = pressedZone == -2
+            if pressedZone >= 0 && pressedZone < actionIcons.size():
+                val actDown = actionIcons.get(pressedZone) as ToolbarAction
+                canPress = actDown != null && actDown.enabled
+            if !canPress:
+                pressedZone = -1
+            else:
+                val topMidY = (collapsedHeightDp() * d) * 0.5f
+                val n = actionIcons.size()
+                val rCx = pressedZone == -2 ? (28.0f * d) : (w - (28.0f * d) - (((n - 1 - pressedZone) as f32) * (48.0f * d)))
+                ripple.press(rCx, topMidY)
+                ctx.requestTick(nodeId)
+            return true
+        elif action == MotionEvent.ACTION_MOVE:
+            val dx = x - downX
+            val dy = y - downY
+            if ((dx * dx) + (dy * dy)) > ((12.0f * d) * (12.0f * d)):
+                moved = true
+                ripple.release()
+            return false
+        elif action == MotionEvent.ACTION_UP:
+            ripple.release()
+            ctx.requestTick(nodeId)
+            if !moved:
+                val z = hitZone(x, y, w, d)
+                if z == pressedZone:
+                    if z == -2:
+                        NavDrawUtil.safeRun(ctx, onNavClick)
+                    elif z >= 0 && z < actionIcons.size():
+                        val act = actionIcons.get(z) as ToolbarAction
+                        if act != null && act.enabled:
+                            NavDrawUtil.dispatchChildClick(ctx, nodeId, onActionClick, z)
+            moved = false
+            return true
+        elif action == MotionEvent.ACTION_CANCEL:
+            ripple.cancel()
+            moved = false
+            pressedZone = -1
+            ctx.requestTick(nodeId)
+            return true
+        return false
+
+    override fn onClick(ctx: KoraContext, nodeId: i32) -> void:
+        return
+
+    @kora_frame_hot
+    override fn onTick(ctx: KoraContext, nodeId: i32, dtSec: f32) -> bool:
+        val alive = ripple.step(dtSec)
+        if !alive:
+            pressedZone = -1
+        return alive
+
+    override fn onDetach(ctx: KoraContext, nodeId: i32) -> void:
+        ripple.cancel()
+        pressedZone = -1
+
+object AppBar:
+    const SMALL: i32 = 0
+    const MEDIUM: i32 = 1
+    const LARGE: i32 = 2
+    const CENTER_ALIGNED: i32 = 3
+
+    static fn create(ctx: KoraContext, title: String, variant: i32 = AppBar.SMALL, subtitle: String = "", navIcon: i32 = -1, actionIcons: ArrayList = null, onNavClick: Runnable = null, onActionClick: NavIndexCallback = null) -> i32:
+        val pool = ctx.pool
+        val id = pool.alloc(NodePool.NK_SURFACE)
+        val del = AppBarDelegate(variant, title, subtitle, navIcon, actionIcons, onNavClick, onActionClick)
+        del.nodeRef = id
+        pool.setDelegate(id, del)
+        pool.setFlag(id, (NodePool.NF_INTERACTIVE | NodePool.NF_CLICKABLE), true)
+        pool.setA11y(id, "heading", title)
+        ctx.attachToParent(id)
+        return id
+
+    static fn setScrollOffset(ctx: KoraContext, nodeId: i32, scrollYPx: f32):
+        val del = ctx.pool.getDelegate(nodeId) as? AppBarDelegate
+        if del != null:
+            del.setScrollOffset(ctx, scrollYPx)
+
+    static fn setScrollFraction(ctx: KoraContext, nodeId: i32, frac: f32):
+        val del = ctx.pool.getDelegate(nodeId) as? AppBarDelegate
+        if del != null:
+            del.setScrollFraction(ctx, frac)
+
+    static fn setTitle(ctx: KoraContext, nodeId: i32, title: String):
+        val del = ctx.pool.getDelegate(nodeId) as? AppBarDelegate
+        if del != null:
+            del.title = title != null ? title : ""
+            ctx.markDirty(nodeId, NodePool.DF_DRAW)
+
+object CenterAlignedTopAppBar:
+    static fn create(ctx: KoraContext, title: String, subtitle: String = "", navIcon: i32 = -1, actionIcons: ArrayList = null, onNavClick: Runnable = null, onActionClick: NavIndexCallback = null) -> i32:
+        return AppBar.create(ctx, title, AppBar.CENTER_ALIGNED, subtitle, navIcon, actionIcons, onNavClick, onActionClick)
+
+# ============================================================================
+# 6. SearchBar (pill bar + expandable overlay + live query EditText island)
+# ============================================================================
+
+class SearchBarTextWatcher implements TextWatcher:
+    var owner: SearchBarDelegate = null
+    var ctx: KoraContext = null
+
+    init(owner: SearchBarDelegate, ctx: KoraContext):
+        self.owner = owner
+        self.ctx = ctx
+
+    override fn beforeTextChanged(s: CharSequence, start: i32, count: i32, after: i32) -> void:
+        return
+
+    override fn onTextChanged(s: CharSequence, start: i32, before: i32, count: i32) -> void:
+        val next = s != null ? s.toString() : ""
+        if owner != null:
+            owner.onNativeTextChanged(ctx, next)
+
+    override fn afterTextChanged(s: Editable) -> void:
+        return
+
+class SearchBarEditorListener implements TextView.OnEditorActionListener:
+    var owner: SearchBarDelegate = null
+    var ctx: KoraContext = null
+
+    init(owner: SearchBarDelegate, ctx: KoraContext):
+        self.owner = owner
+        self.ctx = ctx
+
+    override fn onEditorAction(v: TextView, actionId: i32, event: KeyEvent) -> bool:
+        if actionId == EditorInfo.IME_ACTION_SEARCH || actionId == EditorInfo.IME_ACTION_DONE:
+            if owner != null:
+                owner.submitQuery(ctx)
+            return true
+        return false
+
+class SearchBarDelegate implements NodeDelegate:
+    static const SLOT_EXPAND: i32 = 701
+
+    var hint: String = "Search"
+    var query: String = ""
+    var expanded: bool = false
+    var trailingIcon: i32 = Symbol.ACCOUNT_CIRCLE
+    var suggestions: ArrayList = ArrayList()
+    var onQuery: SearchQueryCallback = null
+    var onTrailingClick: Runnable = null
+
+    var expandHandle: i32 = -1
+    var nodeRef: i32 = -1
+    var inputNodeId: i32 = -1
+    var editText: EditText = null
+    var suppressWatcher: bool = false
+    var lastColorSig: i32 = 0
+    var touchSlop: f32 = 24.0f
+    var vcInit: bool = false
+    var downX: f32 = 0.0f
+    var downY: f32 = 0.0f
+    var moved: bool = false
+    var ripple: RippleState = RippleState(true)
+
+    var paint: Paint = Paint(Paint.ANTI_ALIAS_FLAG)
+    var textPaint: Paint = Paint(Paint.ANTI_ALIAS_FLAG)
+    var rect: RectF = RectF()
+    var clipPath: Path = Path()
+
+    init(hint: String, trailingIcon: i32, suggestions: ArrayList, onQuery: SearchQueryCallback, onTrailingClick: Runnable):
+        self.hint = hint != null ? hint : "Search"
+        self.trailingIcon = trailingIcon
+        if suggestions != null:
+            self.suggestions = suggestions
+        self.onQuery = onQuery
+        self.onTrailingClick = onTrailingClick
+        paint.setStyle(Paint.Style.FILL)
+
+    fn barHeightDp() -> f32 = AppBarTokenVals.SmallSearchContainerHeight
+
+    fn ensureViewConfig(ctx: KoraContext):
+        if vcInit || ctx == null:
+            return
+        touchSlop = 8.0f * ctx.density
+        if ctx.androidContext != null:
+            val vc = ViewConfiguration.get(ctx.androidContext)
+            if vc != null:
+                val slop = vc.getScaledTouchSlop() as f32
+                if slop > 0.0f:
+                    touchSlop = slop
+            vcInit = true
+
+    static fn safeSetSelection(et: EditText, index: i32):
+        if et == null:
+            return
+        val editable = et.getText()
+        val len = editable != null ? editable.length() : 0
+        val clamped = index < 0 ? 0 : (index > len ? len : index)
+        try:
+            et.setSelection(clamped)
+        catch e:
+            pass
+
+    static fn tintCursor(et: EditText, color: i32):
+        if Build.VERSION.SDK_INT >= 29 && et != null:
+            try:
+                val filter = BlendModeColorFilter(color, BlendMode.SRC_IN)
+                val cur = et.getTextCursorDrawable()
+                if cur != null:
+                    cur.setColorFilter(filter)
+                val hMid = et.getTextSelectHandle()
+                if hMid != null:
+                    hMid.setColorFilter(filter)
+                val hLeft = et.getTextSelectHandleLeft()
+                if hLeft != null:
+                    hLeft.setColorFilter(filter)
+                val hRight = et.getTextSelectHandleRight()
+                if hRight != null:
+                    hRight.setColorFilter(filter)
+            catch e:
+                pass
+
+    fn applyEditStyle(ctx: KoraContext):
+        if editText == null || ctx == null:
+            return
+        val bodyLarge = ctx.typeScale.bodyLarge
+        editText.setHintTextColor(ctx.colors.onSurfaceVariant)
+        editText.setTextColor(ctx.colors.onSurface)
+        editText.setHighlightColor(ColorArgb.withAlpha(ctx.colors.primary, 0.28f))
+        editText.setTextSize(TypedValue.COMPLEX_UNIT_PX, bodyLarge.sizeSp * ctx.density * ctx.fontScale)
+        editText.setLetterSpacing(bodyLarge.letterSpacingEm)
+        editText.setTypeface(ctx.typeScale.typefaceFor(bodyLarge.weight, bodyLarge.roundAxis, bodyLarge.sizeSp))
+        SearchBarDelegate.tintCursor(editText, ctx.colors.primary)
+        lastColorSig = ((ctx.colors.onSurface ^ ctx.colors.primary) ^ ctx.colors.onSurfaceVariant) ^ ((ctx.fontScale * 100.0f) as i32)
+
+    fn focusAndShowIme(ctx: KoraContext):
+        if editText == null || ctx == null:
+            return
+        val selfRef = self
+        val etRef = editText
+        val ctxLocal = ctx
+        etRef.post(|| => selfRef.finishFocusAndShowIme(etRef, ctxLocal))
+
+    fn finishFocusAndShowIme(etRef: EditText, ctxLocal: KoraContext):
+        if etRef == null || etRef != editText || !expanded || ctxLocal == null || ctxLocal.isDisposed:
+            return
+        etRef.requestFocus()
+        SearchBarDelegate.safeSetSelection(etRef, query.length())
+        if ctxLocal.androidContext != null:
+            val imm = ctxLocal.androidContext.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
+            if imm != null:
+                imm.showSoftInput(etRef, InputMethodManager.SHOW_IMPLICIT)
+
+    fn hideIme(ctx: KoraContext):
+        if editText == null:
+            return
+        editText.clearFocus()
+        val tok = editText.getWindowToken()
+        if tok != null && ctx != null && ctx.androidContext != null:
+            val imm = ctx.androidContext.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
+            if imm != null:
+                imm.hideSoftInputFromWindow(tok, 0)
+
+    fn ensureInputIsland(ctx: KoraContext):
+        if editText != null || ctx == null || ctx.androidContext == null:
+            return
+        val hv = ctx.hostView as? KoraHostView
+        if hv == null:
+            return
+        val et = EditText(ctx.androidContext)
+        et.setSingleLine(true)
+        et.setIncludeFontPadding(false)
+        et.setGravity(Gravity.CENTER_VERTICAL | Gravity.START)
+        et.setInputType(InputType.TYPE_CLASS_TEXT)
+        et.setBackground(null)
+        et.setHint(hint)
+        et.setImeOptions(EditorInfo.IME_ACTION_SEARCH)
+        et.setPadding(0, 0, 0, 0)
+        et.addTextChangedListener(SearchBarTextWatcher(self, ctx))
+        et.setOnEditorActionListener(SearchBarEditorListener(self, ctx))
+        if query.length() > 0:
+            suppressWatcher = true
+            et.setText(query)
+            SearchBarDelegate.safeSetSelection(et, query.length())
+            suppressWatcher = false
+        val nid = ctx.pool.alloc(NodePool.NK_HOST_VIEW)
+        ctx.pool.appendChild(nodeRef, nid)
+        inputNodeId = nid
+        editText = et
+        applyEditStyle(ctx)
+        hv.addIslandView(nid, et)
+        hv.requestLayout()
+
+    fn removeInputIsland(ctx: KoraContext):
+        if editText == null:
+            return
+        hideIme(ctx)
+        val hv = ctx != null ? (ctx.hostView as? KoraHostView) : null
+        if hv != null && inputNodeId >= 0:
+            hv.removeIslandView(inputNodeId)
+        if ctx != null && inputNodeId >= 0 && ctx.pool.isValid(inputNodeId):
+            ctx.pool.free(inputNodeId)
+        editText = null
+        inputNodeId = -1
+
+    fn onNativeTextChanged(ctx: KoraContext, next: String):
+        if suppressWatcher:
+            return
+        val safeNext = next != null ? next : ""
+        if query.equals(safeNext):
+            return
+        val hadText = query.length() > 0
+        query = safeNext
+        val hasText = query.length() > 0
+        if onQuery != null:
+            try:
+                onQuery.onQueryChanged(query)
+            catch e:
+                if ctx != null:
+                    ctx.errorCount = ctx.errorCount + 1
+        if ctx != null && nodeRef >= 0 && hadText != hasText:
+            ctx.markDirty(nodeRef, NodePool.DF_DRAW)
+
+    fn setQuery(ctx: KoraContext, next: String, notify: bool):
+        val safeNext = next != null ? next : ""
+        val hadText = query.length() > 0
+        query = safeNext
+        val hasText = query.length() > 0
+        if editText != null:
+            val cur = editText.getText() != null ? editText.getText().toString() : ""
+            if !cur.equals(query):
+                suppressWatcher = true
+                editText.setText(query)
+                SearchBarDelegate.safeSetSelection(editText, query.length())
+                suppressWatcher = false
+        if notify && onQuery != null:
+            try:
+                onQuery.onQueryChanged(query)
+            catch e:
+                if ctx != null:
+                    ctx.errorCount = ctx.errorCount + 1
+        if ctx != null && nodeRef >= 0 && (editText == null || hadText != hasText):
+            ctx.markDirty(nodeRef, NodePool.DF_DRAW)
+
+    fn submitQuery(ctx: KoraContext):
+        if onQuery != null:
+            try:
+                onQuery.onSubmitted(query)
+            catch e:
+                if ctx != null:
+                    ctx.errorCount = ctx.errorCount + 1
+
+    fn setExpanded(ctx: KoraContext, nextExpanded: bool):
+        if expanded == nextExpanded:
+            if expanded && ctx != null:
+                focusAndShowIme(ctx)
+            return
+        expanded = nextExpanded
+        if ctx != null && nodeRef >= 0:
+            val ms = NavDrawUtil.motionOrDefault(ctx)
+            val cur = ctx.springs.getValue(expandHandle, nextExpanded ? 0.0f : 1.0f)
+            expandHandle = ctx.springs.animate(nodeRef, SLOT_EXPAND, cur, nextExpanded ? 1.0f : 0.0f, ms.defaultSpatialStiffness, ms.defaultSpatialDamping)
+            if expanded:
+                ensureInputIsland(ctx)
+                focusAndShowIme(ctx)
+            else:
+                removeInputIsland(ctx)
+            ctx.requestTick(nodeIdOrRef())
+            ctx.markDirty(nodeRef, (NodePool.DF_MEASURE | NodePool.DF_LAYOUT | NodePool.DF_DRAW))
+
+    fn nodeIdOrRef() -> i32 = nodeRef
+
+    fn visibleSuggestionCount() -> i32:
+        if !expanded:
+            return 0
+        val n = suggestions.size()
+        return n > 5 ? 5 : n
+
+    @kora_measure
+    override fn onMeasure(ctx: KoraContext, nodeId: i32, wBounds: WidthBounds, hBounds: HeightBounds) -> Size2i:
+        nodeRef = nodeId
+        val d = ctx.density
+        val baseH = barHeightDp() * d
+        val eT = NavDrawUtil.clamp01(ctx.springs.getValue(expandHandle, expanded ? 1.0f : 0.0f))
+        val sugCount = suggestions.size() > 5 ? 5 : suggestions.size()
+        val sugH = sugCount > 0 ? ((sugCount as f32) * (48.0f * d) + (12.0f * d)) : 0.0f
+        val totalH = baseH + (sugH * eT)
+        val wPx = wBounds.hasMax() ? wBounds.max : ((360.0f * d) as i32)
+        return Size2i(wBounds.constrain(wPx), hBounds.constrain(totalH as i32))
+
+    override fn onLayout(ctx: KoraContext, nodeId: i32, w: i32, h: i32) -> void:
+        nodeRef = nodeId
+        val d = ctx.density
+        if inputNodeId >= 0 && ctx.pool.isValid(inputNodeId):
+            val barH = barHeightDp() * d
+            val ix = (56.0f * d) as i32
+            val iw = ((w as f32) - (112.0f * d)) as i32
+            val ih = (40.0f * d) as i32
+            val iy = ((barH - (ih as f32)) * 0.5f) as i32
+            ctx.pool.x[inputNodeId] = ix as f32
+            ctx.pool.y[inputNodeId] = iy as f32
+            ctx.pool.measuredW[inputNodeId] = iw > 0 ? iw : 0
+            ctx.pool.measuredH[inputNodeId] = ih
+            ctx.pool.w[inputNodeId] = (iw > 0 ? iw : 0) as f32
+            ctx.pool.h[inputNodeId] = ih as f32
+
+    override fn onDraw(ctx: KoraContext, nodeId: i32, canvas: Canvas, w: f32, h: f32) -> void:
+        if canvas == null || w <= 0.0f || h <= 0.0f:
+            return
+        nodeRef = nodeId
+        val d = ctx.density
+        val cs = ctx.colors
+        if editText != null:
+            val sig = ((cs.onSurface ^ cs.primary) ^ cs.onSurfaceVariant) ^ ((ctx.fontScale * 100.0f) as i32)
+            if sig != lastColorSig:
+                applyEditStyle(ctx)
+        val eT = NavDrawUtil.clamp01(ctx.springs.getValue(expandHandle, expanded ? 1.0f : 0.0f))
+        val barH = barHeightDp() * d
+        val r = NavDrawUtil.lerpF(barH * 0.5f, 24.0f * d, eT)
+        rect.set(0.0f, 0.0f, w, h)
+        if eT > 0.02f:
+            NavDrawUtil.drawShadowRoundRect(canvas, rect, r, ElevationTokenVals.Level2 * eT, d, cs.scrim, paint)
+        paint.setColor(cs.surfaceContainerHigh)
+        canvas.drawRoundRect(rect, r, r, paint)
+
+        clipPath.reset()
+        clipPath.addRoundRect(rect, r, r, Path.Direction.CW)
+        if ripple.active:
+            ripple.draw(canvas, w, h, d, cs.onSurfaceVariant, clipPath)
+
+        # Leading icon: search <-> arrow_back
+        val leadSym = expanded ? Symbol.ARROW_BACK : Symbol.SEARCH
+        KoraIcons.draw(canvas, leadSym, false, 28.0f * d, barH * 0.5f, 24.0f * d, cs.onSurface)
+
+        # Placeholder/query text when native EditText isn't mounted
+        if editText == null:
+            ctx.typeScale.applyToPaint(textPaint, ctx.typeScale.bodyLarge, d, ctx.fontScale)
+            val showText = query.length() > 0 ? query : hint
+            textPaint.setColor(query.length() > 0 ? cs.onSurface : cs.onSurfaceVariant)
+            val ell = NavDrawUtil.ellipsizeToWidth(showText, w - (112.0f * d), textPaint)
+            NavDrawUtil.drawStartText(canvas, ell, 56.0f * d, barH * 0.5f, textPaint)
+
+        # Trailing icon (clear button when expanded + non-empty, else trailing avatar/action)
+        val trailSym = (expanded && query.length() > 0) ? Symbol.CLOSE : trailingIcon
+        if trailSym >= 0:
+            KoraIcons.draw(canvas, trailSym, false, w - (28.0f * d), barH * 0.5f, 24.0f * d, cs.onSurfaceVariant)
+
+        # Expanded suggestions dropdown list
+        if eT > 0.1f && suggestions.size() > 0:
+            val sc = canvas.save()
+            canvas.clipPath(clipPath)
+            paint.setColor(ColorArgb.withAlpha(cs.outlineVariant, 0.5f * eT))
+            canvas.drawRect(12.0f * d, barH, w - (12.0f * d), barH + (1.0f * d), paint)
+            val showN = suggestions.size() > 5 ? 5 : suggestions.size()
+            ctx.typeScale.applyToPaint(textPaint, ctx.typeScale.bodyLarge, d, ctx.fontScale)
+            for i in 0..showN:
+                val sug = suggestions.get(i) as String
+                if sug != null:
+                    val ry = barH + (6.0f * d) + ((i as f32) * (48.0f * d)) + (24.0f * d)
+                    KoraIcons.draw(canvas, Symbol.SEARCH, false, 28.0f * d, ry, 20.0f * d, ColorArgb.withAlpha(cs.onSurfaceVariant, eT))
+                    textPaint.setColor(ColorArgb.withAlpha(cs.onSurface, eT))
+                    val ell = NavDrawUtil.ellipsizeToWidth(sug, w - (76.0f * d), textPaint)
+                    NavDrawUtil.drawStartText(canvas, ell, 56.0f * d, ry, textPaint)
+            canvas.restoreToCount(sc)
+
+    override fn onTouch(ctx: KoraContext, nodeId: i32, action: i32, x: f32, y: f32, rawX: f32, rawY: f32) -> bool:
+        val d = ctx.density
+        val w = ctx.pool.w[nodeId]
+        val barH = barHeightDp() * d
+        ensureViewConfig(ctx)
+        if action == MotionEvent.ACTION_DOWN:
+            downX = x
+            downY = y
+            moved = false
+            ripple.press(x, y)
+            ctx.requestTick(nodeId)
+            return true
+        elif action == MotionEvent.ACTION_MOVE:
+            if !moved:
+                val dx = x - downX
+                val dy = y - downY
+                if ((dx * dx) + (dy * dy)) > (touchSlop * touchSlop):
+                    moved = true
+                    ripple.release()
+                    ctx.requestTick(nodeId)
+            return false
+        elif action == MotionEvent.ACTION_UP:
+            ripple.release()
+            ctx.requestTick(nodeId)
+            val wasMoved = moved
+            moved = false
+            if !wasMoved:
+                if y <= barH:
+                    if expanded && x <= 52.0f * d:
+                        setExpanded(ctx, false)
+                    elif x >= w - (52.0f * d):
+                        if expanded && query.length() > 0:
+                            setQuery(ctx, "", true)
+                            focusAndShowIme(ctx)
+                        elif trailingIcon >= 0 && onTrailingClick != null:
+                            NavDrawUtil.safeRun(ctx, onTrailingClick)
+                        else:
+                            setExpanded(ctx, true)
+                    else:
+                        setExpanded(ctx, true)
+                elif expanded:
+                    val idx = ((y - barH - (6.0f * d)) / (48.0f * d)) as i32
+                    if idx >= 0 && idx < visibleSuggestionCount():
+                        val chosen = suggestions.get(idx) as String
+                        if chosen != null:
+                            setQuery(ctx, chosen, true)
+                            submitQuery(ctx)
+                            setExpanded(ctx, false)
+            return true
+        elif action == MotionEvent.ACTION_CANCEL:
+            moved = false
+            ripple.cancel()
+            ctx.requestTick(nodeId)
+            return true
+        return false
+
+    override fn onClick(ctx: KoraContext, nodeId: i32) -> void:
+        return
+
+    @kora_frame_hot
+    override fn onTick(ctx: KoraContext, nodeId: i32, dtSec: f32) -> bool:
+        val rA = ripple.step(dtSec)
+        val sA = !ctx.springs.isSettled(expandHandle)
+        if sA:
+            ctx.markDirty(nodeId, (NodePool.DF_MEASURE | NodePool.DF_LAYOUT | NodePool.DF_DRAW))
+        return rA || sA
+
+    override fn onDetach(ctx: KoraContext, nodeId: i32) -> void:
+        ripple.cancel()
+        removeInputIsland(ctx)
+        ctx.springs.cancelNode(nodeId)
+
+object SearchBar:
+    static fn create(ctx: KoraContext, hint: String = "Search", trailingIcon: i32 = Symbol.ACCOUNT_CIRCLE, suggestions: ArrayList = null, onQuery: SearchQueryCallback = null, onTrailingClick: Runnable = null) -> i32:
+        val pool = ctx.pool
+        val id = pool.alloc(NodePool.NK_SURFACE)
+        val del = SearchBarDelegate(hint, trailingIcon, suggestions, onQuery, onTrailingClick)
+        del.nodeRef = id
+        pool.setDelegate(id, del)
+        pool.setFlag(id, (NodePool.NF_INTERACTIVE | NodePool.NF_CLICKABLE), true)
+        pool.setA11y(id, "edittext", hint)
+        ctx.attachToParent(id)
+        return id
+
+    static fn setQuery(ctx: KoraContext, nodeId: i32, query: String):
+        val del = ctx.pool.getDelegate(nodeId) as? SearchBarDelegate
+        if del != null:
+            del.setQuery(ctx, query, false)
+
+    static fn getQuery(ctx: KoraContext, nodeId: i32) -> String:
+        val del = ctx.pool.getDelegate(nodeId) as? SearchBarDelegate
+        return del != null ? del.query : ""
+
+    static fn setExpanded(ctx: KoraContext, nodeId: i32, expanded: bool):
+        val del = ctx.pool.getDelegate(nodeId) as? SearchBarDelegate
+        if del != null:
+            del.setExpanded(ctx, expanded)
+
+    static fn isExpanded(ctx: KoraContext, nodeId: i32) -> bool:
+        val del = ctx.pool.getDelegate(nodeId) as? SearchBarDelegate
+        return del != null ? del.expanded : false
+
+    static fn setSuggestions(ctx: KoraContext, nodeId: i32, suggestions: ArrayList):
+        val del = ctx.pool.getDelegate(nodeId) as? SearchBarDelegate
+        if del != null && suggestions != null:
+            del.suggestions = suggestions
+            ctx.markDirty(nodeId, (NodePool.DF_MEASURE | NodePool.DF_DRAW))

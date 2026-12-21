@@ -1,0 +1,1218 @@
+package kora.gfx
+
+import:
+    android.graphics.Path
+    java.lang.Math
+
+# Dynamic arc-length-matched morph between any two ShapePolygon instances (including runtime-built polygons).
+# Reuses ShapeMorph's resampling and cyclic alignment helpers with zero extra heap-list overhead.
+class DynamicShapeMorph:
+    var startCubics: [f32]
+    var endCubics: [f32]
+    var cubicCount: i32
+
+    init(fromPoly: ShapePolygon, toPoly: ShapePolygon):
+        val src = (fromPoly != null && fromPoly.cubics != null && fromPoly.cubics.length >= 8) ? fromPoly.cubics : MaterialShapesLib.fallbackCircleCubics()
+        val dst = (toPoly != null && toPoly.cubics != null && toPoly.cubics.length >= 8) ? toPoly.cubics : MaterialShapesLib.fallbackCircleCubics()
+        val srcN = src.length / 8
+        val dstN = dst.length / 8
+        val targetN = srcN >= dstN ? srcN : dstN
+        val safeN = targetN < 4 ? 4 : targetN
+        self.cubicCount = safeN
+        val resA = ShapeMorph.resampleLoop(src, safeN)
+        val resB = ShapeMorph.resampleLoop(dst, safeN)
+        val bestShift = ShapeMorph.findBestCyclicShift(resA, resB, safeN)
+        self.startCubics = resA
+        self.endCubics = ShapeMorph.rotateLoop(resB, safeN, bestShift)
+
+    fn writeMorphedPath(progress: f32, outPath: Path, cx: f32, cy: f32, size: f32, rotDeg: f32) -> void:
+        if outPath == null:
+            return
+        outPath.reset()
+        val n = self.cubicCount
+        if n <= 0:
+            outPath.addCircle(cx, cy, size * 0.5f, Path.Direction.CW)
+            return
+        # Progress is intentionally unclamped so expressive spring overshoot works naturally.
+        val t = progress
+        if rotDeg == 0.0f:
+            var i = 0
+            while i < n:
+                val b = i * 8
+                if i == 0:
+                    val ax = self.startCubics[b] + ((self.endCubics[b] - self.startCubics[b]) * t)
+                    val ay = self.startCubics[b + 1] + ((self.endCubics[b + 1] - self.startCubics[b + 1]) * t)
+                    outPath.moveTo(cx + ((ax - 0.5f) * size), cy + ((ay - 0.5f) * size))
+                val c1x = self.startCubics[b + 2] + ((self.endCubics[b + 2] - self.startCubics[b + 2]) * t)
+                val c1y = self.startCubics[b + 3] + ((self.endCubics[b + 3] - self.startCubics[b + 3]) * t)
+                val c2x = self.startCubics[b + 4] + ((self.endCubics[b + 4] - self.startCubics[b + 4]) * t)
+                val c2y = self.startCubics[b + 5] + ((self.endCubics[b + 5] - self.startCubics[b + 5]) * t)
+                val bx = self.startCubics[b + 6] + ((self.endCubics[b + 6] - self.startCubics[b + 6]) * t)
+                val by = self.startCubics[b + 7] + ((self.endCubics[b + 7] - self.startCubics[b + 7]) * t)
+                outPath.cubicTo(
+                    cx + ((c1x - 0.5f) * size),
+                    cy + ((c1y - 0.5f) * size),
+                    cx + ((c2x - 0.5f) * size),
+                    cy + ((c2y - 0.5f) * size),
+                    cx + ((bx - 0.5f) * size),
+                    cy + ((by - 0.5f) * size)
+                )
+                i += 1
+        else:
+            val rad = Math.toRadians(rotDeg as f64)
+            val cosA = Math.cos(rad) as f32
+            val sinA = Math.sin(rad) as f32
+            var i = 0
+            while i < n:
+                val b = i * 8
+                if i == 0:
+                    val lax = ((self.startCubics[b] + ((self.endCubics[b] - self.startCubics[b]) * t)) - 0.5f) * size
+                    val lay = ((self.startCubics[b + 1] + ((self.endCubics[b + 1] - self.startCubics[b + 1]) * t)) - 0.5f) * size
+                    outPath.moveTo(cx + ((lax * cosA) - (lay * sinA)), cy + ((lax * sinA) + (lay * cosA)))
+                val lc1x = ((self.startCubics[b + 2] + ((self.endCubics[b + 2] - self.startCubics[b + 2]) * t)) - 0.5f) * size
+                val lc1y = ((self.startCubics[b + 3] + ((self.endCubics[b + 3] - self.startCubics[b + 3]) * t)) - 0.5f) * size
+                val lc2x = ((self.startCubics[b + 4] + ((self.endCubics[b + 4] - self.startCubics[b + 4]) * t)) - 0.5f) * size
+                val lc2y = ((self.startCubics[b + 5] + ((self.endCubics[b + 5] - self.startCubics[b + 5]) * t)) - 0.5f) * size
+                val lbx = ((self.startCubics[b + 6] + ((self.endCubics[b + 6] - self.startCubics[b + 6]) * t)) - 0.5f) * size
+                val lby = ((self.startCubics[b + 7] + ((self.endCubics[b + 7] - self.startCubics[b + 7]) * t)) - 0.5f) * size
+                outPath.cubicTo(
+                    cx + ((lc1x * cosA) - (lc1y * sinA)),
+                    cy + ((lc1x * sinA) + (lc1y * cosA)),
+                    cx + ((lc2x * cosA) - (lc2y * sinA)),
+                    cy + ((lc2x * sinA) + (lc2y * cosA)),
+                    cx + ((lbx * cosA) - (lby * sinA)),
+                    cy + ((lbx * sinA) + (lby * cosA))
+                )
+                i += 1
+        SvgPathParser.closeContour(outPath)
+
+# Runtime rounded polygon builders matching androidx.graphics.shapes (RoundedPolygon.kt, Shapes.kt, FeatureDetector.kt).
+# Emits normalized flat [f32] cubic loops centered at (0.5, 0.5) inside [0..1]x[0..1] with zero heap-list bloat.
+object RoundedPolygonBuilder:
+    static const DYNAMIC_ID: i32 = -1
+    static const DISTANCE_EPSILON: f32 = 1.0e-4f
+    static const RELAXED_DISTANCE_EPSILON: f32 = 5.0e-3f
+    static const PI_F: f32 = 3.14159265f
+    static const TWO_PI_F: f32 = 6.28318531f
+
+    static fn absF(v: f32) -> f32 = v < 0.0f ? -v : v
+
+    static fn clampF(v: f32, lo: f32, hi: f32) -> f32 = v < lo ? lo : (v > hi ? hi : v)
+
+    static fn distF(dx: f32, dy: f32) -> f32 = Math.sqrt(((dx * dx) + (dy * dy)) as f64) as f32
+
+    static fn safeSqrt(v: f32) -> f32 = Math.sqrt((v < 0.0f ? 0.0f : v) as f64) as f32
+
+    static fn writeStraightCubic(out: [f32], base: i32, x0: f32, y0: f32, x1: f32, y1: f32) -> void:
+        out[base] = x0
+        out[base + 1] = y0
+        out[base + 2] = x0 + ((x1 - x0) * 0.33333334f)
+        out[base + 3] = y0 + ((y1 - y0) * 0.33333334f)
+        out[base + 4] = x0 + ((x1 - x0) * 0.6666667f)
+        out[base + 5] = y0 + ((y1 - y0) * 0.6666667f)
+        out[base + 6] = x1
+        out[base + 7] = y1
+
+    static fn writeCircularArcCubic(out: [f32], base: i32, cx: f32, cy: f32, x0: f32, y0: f32, x1: f32, y1: f32) -> void:
+        val v0x = x0 - cx
+        val v0y = y0 - cy
+        val v1x = x1 - cx
+        val v1y = y1 - cy
+        val d0 = distF(v0x, v0y)
+        val d1 = distF(v1x, v1y)
+        if d0 < DISTANCE_EPSILON || d1 < DISTANCE_EPSILON:
+            writeStraightCubic(out, base, x0, y0, x1, y1)
+            return
+        val p0dx = v0x / d0
+        val p0dy = v0y / d0
+        val p1dx = v1x / d1
+        val p1dy = v1y / d1
+        val r0x = -p0dy
+        val r0y = p0dx
+        val r1x = -p1dy
+        val r1y = p1dx
+        val cw = ((r0x * v1x) + (r0y * v1y)) >= 0.0f
+        val cosa = clampF((p0dx * p1dx) + (p0dy * p1dy), -1.0f, 1.0f)
+        if cosa > 0.999f:
+            writeStraightCubic(out, base, x0, y0, x1, y1)
+            return
+        val oneMinus = 1.0f - cosa
+        val num = safeSqrt(2.0f * oneMinus) - safeSqrt(1.0f - (cosa * cosa))
+        val sign = cw ? 1.0f : -1.0f
+        val k = d0 * (4.0f / 3.0f) * (num / oneMinus) * sign
+        out[base] = x0
+        out[base + 1] = y0
+        out[base + 2] = x0 + (r0x * k)
+        out[base + 3] = y0 + (r0y * k)
+        out[base + 4] = x1 - (r1x * k)
+        out[base + 5] = y1 - (r1y * k)
+        out[base + 6] = x1
+        out[base + 7] = y1
+
+    static fn writeFlankingCurve(out: [f32], base: i32, actualRoundCut: f32, actualSmooth: f32, cornerX: f32, cornerY: f32, sideStartX: f32, sideStartY: f32, ciX: f32, ciY: f32, otherCiX: f32, otherCiY: f32, centerX: f32, centerY: f32, actualR: f32, reverse: bool) -> void:
+        val svx = sideStartX - cornerX
+        val svy = sideStartY - cornerY
+        val sd = distF(svx, svy)
+        val sdx = sd > DISTANCE_EPSILON ? (svx / sd) : 0.0f
+        val sdy = sd > DISTANCE_EPSILON ? (svy / sd) : 0.0f
+        val startScale = actualRoundCut * (1.0f + actualSmooth)
+        val curveStartX = cornerX + (sdx * startScale)
+        val curveStartY = cornerY + (sdy * startScale)
+
+        val midCiX = (ciX + otherCiX) * 0.5f
+        val midCiY = (ciY + otherCiY) * 0.5f
+        val px = ciX + ((midCiX - ciX) * actualSmooth)
+        val py = ciY + ((midCiY - ciY) * actualSmooth)
+
+        val cpx = px - centerX
+        val cpy = py - centerY
+        val cpd = distF(cpx, cpy)
+        val ceDirX = cpd > DISTANCE_EPSILON ? (cpx / cpd) : 1.0f
+        val ceDirY = cpd > DISTANCE_EPSILON ? (cpy / cpd) : 0.0f
+        val curveEndX = centerX + (ceDirX * actualR)
+        val curveEndY = centerY + (ceDirY * actualR)
+
+        # Intersect side line (sideStart, sideDir) with circle tangent at curveEnd.
+        val tanX = -(curveEndY - centerY)
+        val tanY = curveEndX - centerX
+        val rotD1X = -tanY
+        val rotD1Y = tanX
+        val den = (sdx * rotD1X) + (sdy * rotD1Y)
+        val num = ((curveEndX - sideStartX) * rotD1X) + ((curveEndY - sideStartY) * rotD1Y)
+        var anchorEndX = ciX
+        var anchorEndY = ciY
+        if absF(den) >= DISTANCE_EPSILON && absF(den) >= (DISTANCE_EPSILON * absF(num)):
+            val k = num / den
+            anchorEndX = sideStartX + (sdx * k)
+            anchorEndY = sideStartY + (sdy * k)
+        val anchorStartX = (curveStartX + (anchorEndX * 2.0f)) / 3.0f
+        val anchorStartY = (curveStartY + (anchorEndY * 2.0f)) / 3.0f
+        if reverse:
+            out[base] = curveEndX
+            out[base + 1] = curveEndY
+            out[base + 2] = anchorEndX
+            out[base + 3] = anchorEndY
+            out[base + 4] = anchorStartX
+            out[base + 5] = anchorStartY
+            out[base + 6] = curveStartX
+            out[base + 7] = curveStartY
+        else:
+            out[base] = curveStartX
+            out[base + 1] = curveStartY
+            out[base + 2] = anchorStartX
+            out[base + 3] = anchorStartY
+            out[base + 4] = anchorEndX
+            out[base + 5] = anchorEndY
+            out[base + 6] = curveEndX
+            out[base + 7] = curveEndY
+
+    static fn calcActualSmoothing(allowedCut: f32, expectedRoundCut: f32, expectedCut: f32, smoothing: f32) -> f32:
+        if allowedCut > expectedCut:
+            return smoothing
+        val denom = expectedCut - expectedRoundCut
+        if allowedCut > expectedRoundCut && denom > DISTANCE_EPSILON:
+            return smoothing * (allowedCut - expectedRoundCut) / denom
+        return 0.0f
+
+    static fn isZeroLengthCubic(buf: [f32], base: i32, eps: f32) -> bool:
+        val ax = buf[base]
+        val ay = buf[base + 1]
+        if absF(buf[base + 6] - ax) > eps || absF(buf[base + 7] - ay) > eps:
+            return false
+        if absF(buf[base + 2] - ax) > eps || absF(buf[base + 3] - ay) > eps:
+            return false
+        if absF(buf[base + 4] - ax) > eps || absF(buf[base + 5] - ay) > eps:
+            return false
+        return true
+
+    static fn copyCubic(src: [f32], srcBase: i32, dst: [f32], dstBase: i32) -> void:
+        var k = 0
+        while k < 8:
+            dst[dstBase + k] = src[srcBase + k]
+            k += 1
+
+    static fn appendCompactCubic(raw: [f32], rawBase: i32, out: [f32], outCount: i32) -> i32:
+        if !isZeroLengthCubic(raw, rawBase, DISTANCE_EPSILON):
+            copyCubic(raw, rawBase, out, outCount * 8)
+            return outCount + 1
+        if outCount > 0:
+            val prevBase = (outCount - 1) * 8
+            out[prevBase + 6] = raw[rawBase + 6]
+            out[prevBase + 7] = raw[rawBase + 7]
+        return outCount
+
+    static fn fromVertices(vertices: [f32], radii: [f32], smoothings: [f32], id: i32 = RoundedPolygonBuilder.DYNAMIC_ID) -> ShapePolygon:
+        if vertices == null || vertices.length < 6:
+            return ShapePolygon(id, MaterialShapesLib.fallbackCircleCubics())
+        val n = vertices.length / 2
+        val d1x = [f32; n]
+        val d1y = [f32; n]
+        val d2x = [f32; n]
+        val d2y = [f32; n]
+        val cornerR = [f32; n]
+        val cornerS = [f32; n]
+        val expRoundCut = [f32; n]
+        val expCut = [f32; n]
+
+        var i = 0
+        while i < n:
+            val prev = (i + n - 1) % n
+            val next = (i + 1) % n
+            val p1x = vertices[i * 2]
+            val p1y = vertices[(i * 2) + 1]
+            val v01x = vertices[prev * 2] - p1x
+            val v01y = vertices[(prev * 2) + 1] - p1y
+            val v21x = vertices[next * 2] - p1x
+            val v21y = vertices[(next * 2) + 1] - p1y
+            val d01 = distF(v01x, v01y)
+            val d21 = distF(v21x, v21y)
+            val rIn = (radii != null && i < radii.length && radii[i] > 0.0f) ? radii[i] : 0.0f
+            val sIn = (smoothings != null && i < smoothings.length) ? clampF(smoothings[i], 0.0f, 1.0f) : 0.0f
+            if d01 > 0.0f && d21 > 0.0f:
+                val ux = v01x / d01
+                val uy = v01y / d01
+                val wx = v21x / d21
+                val wy = v21y / d21
+                d1x[i] = ux
+                d1y[i] = uy
+                d2x[i] = wx
+                d2y[i] = wy
+                cornerR[i] = rIn
+                cornerS[i] = sIn
+                val cosA = clampF((ux * wx) + (uy * wy), -1.0f, 1.0f)
+                val sinA = safeSqrt(1.0f - (cosA * cosA))
+                val rc = sinA > 0.001f ? (rIn * (cosA + 1.0f) / sinA) : 0.0f
+                expRoundCut[i] = rc
+                expCut[i] = (1.0f + sIn) * rc
+            i += 1
+
+        val roundRatio = [f32; n]
+        val cutRatio = [f32; n]
+        i = 0
+        while i < n:
+            val next = (i + 1) % n
+            val sumRC = expRoundCut[i] + expRoundCut[next]
+            val sumC = expCut[i] + expCut[next]
+            val sideSize = distF(vertices[i * 2] - vertices[next * 2], vertices[(i * 2) + 1] - vertices[(next * 2) + 1])
+            if sumRC > sideSize && sumRC > DISTANCE_EPSILON:
+                roundRatio[i] = sideSize / sumRC
+                cutRatio[i] = 0.0f
+            elif sumC > sideSize && (sumC - sumRC) > DISTANCE_EPSILON:
+                roundRatio[i] = 1.0f
+                cutRatio[i] = (sideSize - sumRC) / (sumC - sumRC)
+            else:
+                roundRatio[i] = 1.0f
+                cutRatio[i] = 1.0f
+            i += 1
+
+        # Scratch buffer holds up to 3 corner cubics per vertex.
+        val cornerBuf = [f32; n * 24]
+        val cornerStartX = [f32; n]
+        val cornerStartY = [f32; n]
+        val cornerEndX = [f32; n]
+        val cornerEndY = [f32; n]
+        val cornerCubicCount = [i32; n]
+
+        i = 0
+        while i < n:
+            val prev = (i + n - 1) % n
+            val next = (i + 1) % n
+            val p1x = vertices[i * 2]
+            val p1y = vertices[(i * 2) + 1]
+            val extraCut = expCut[i] - expRoundCut[i]
+            val allowedCut0 = (expRoundCut[i] * roundRatio[prev]) + (extraCut * cutRatio[prev])
+            val allowedCut1 = (expRoundCut[i] * roundRatio[i]) + (extraCut * cutRatio[i])
+            val allowedCut = allowedCut0 < allowedCut1 ? allowedCut0 : allowedCut1
+            val cBase = i * 24
+            if expRoundCut[i] < DISTANCE_EPSILON || allowedCut < DISTANCE_EPSILON || cornerR[i] < DISTANCE_EPSILON:
+                cornerStartX[i] = p1x
+                cornerStartY[i] = p1y
+                cornerEndX[i] = p1x
+                cornerEndY[i] = p1y
+                cornerCubicCount[i] = 0
+            else:
+                val actualRoundCut = allowedCut < expRoundCut[i] ? allowedCut : expRoundCut[i]
+                val s0 = calcActualSmoothing(allowedCut0, expRoundCut[i], expCut[i], cornerS[i])
+                val s1 = calcActualSmoothing(allowedCut1, expRoundCut[i], expCut[i], cornerS[i])
+                val actualR = cornerR[i] * actualRoundCut / expRoundCut[i]
+                val centerDist = safeSqrt((actualR * actualR) + (actualRoundCut * actualRoundCut))
+                val bx = (d1x[i] + d2x[i]) * 0.5f
+                val by = (d1y[i] + d2y[i]) * 0.5f
+                val bd = distF(bx, by)
+                val bisX = bd > DISTANCE_EPSILON ? (bx / bd) : 0.0f
+                val bisY = bd > DISTANCE_EPSILON ? (by / bd) : 0.0f
+                val cx = p1x + (bisX * centerDist)
+                val cy = p1y + (bisY * centerDist)
+                val ci0x = p1x + (d1x[i] * actualRoundCut)
+                val ci0y = p1y + (d1y[i] * actualRoundCut)
+                val ci2x = p1x + (d2x[i] * actualRoundCut)
+                val ci2y = p1y + (d2y[i] * actualRoundCut)
+
+                writeFlankingCurve(cornerBuf, cBase, actualRoundCut, s0, p1x, p1y, vertices[prev * 2], vertices[(prev * 2) + 1], ci0x, ci0y, ci2x, ci2y, cx, cy, actualR, false)
+                writeFlankingCurve(cornerBuf, cBase + 16, actualRoundCut, s1, p1x, p1y, vertices[next * 2], vertices[(next * 2) + 1], ci2x, ci2y, ci0x, ci0y, cx, cy, actualR, true)
+                writeCircularArcCubic(cornerBuf, cBase + 8, cx, cy, cornerBuf[cBase + 6], cornerBuf[cBase + 7], cornerBuf[cBase + 16], cornerBuf[cBase + 17])
+
+                cornerStartX[i] = cornerBuf[cBase]
+                cornerStartY[i] = cornerBuf[cBase + 1]
+                cornerEndX[i] = cornerBuf[cBase + 22]
+                cornerEndY[i] = cornerBuf[cBase + 23]
+                cornerCubicCount[i] = 3
+            i += 1
+
+        val outBuf = [f32; n * 32]
+        val edgeTmp = [f32; 8]
+        var outCount = 0
+        i = 0
+        while i < n:
+            val next = (i + 1) % n
+            val cCount = cornerCubicCount[i]
+            val cBase = i * 24
+            var j = 0
+            while j < cCount:
+                outCount = appendCompactCubic(cornerBuf, cBase + (j * 8), outBuf, outCount)
+                j += 1
+            writeStraightCubic(edgeTmp, 0, cornerEndX[i], cornerEndY[i], cornerStartX[next], cornerStartY[next])
+            outCount = appendCompactCubic(edgeTmp, 0, outBuf, outCount)
+            i += 1
+
+        if outCount <= 0:
+            return ShapePolygon(id, MaterialShapesLib.fallbackCircleCubics())
+        # Force exact loop closure on the final anchor to eliminate hairline rendering gaps.
+        val lastBase = (outCount - 1) * 8
+        outBuf[lastBase + 6] = outBuf[0]
+        outBuf[lastBase + 7] = outBuf[1]
+        val exact = [f32; outCount * 8]
+        var k = 0
+        while k < exact.length:
+            exact[k] = outBuf[k]
+            k += 1
+        return ShapePolygon(id, exact)
+
+    static fn regular(numVertices: i32, radius: f32 = 0.5f, rounding: f32 = 0.15f, smoothing: f32 = 0.0f) -> ShapePolygon:
+        val n = numVertices < 3 ? 3 : numVertices
+        val r = radius > 0.0f ? radius : 0.5f
+        val verts = [f32; n * 2]
+        val radii = [f32; n]
+        val smooths = [f32; n]
+        val step = TWO_PI_F / (n as f32)
+        var i = 0
+        while i < n:
+            val angle = step * (i as f32)
+            verts[i * 2] = 0.5f + ((Math.cos(angle as f64) as f32) * r)
+            verts[(i * 2) + 1] = 0.5f + ((Math.sin(angle as f64) as f32) * r)
+            radii[i] = rounding
+            smooths[i] = smoothing
+            i += 1
+        return fromVertices(verts, radii, smooths, DYNAMIC_ID)
+
+    static fn circle(numVertices: i32 = 8) -> ShapePolygon:
+        val n = numVertices < 3 ? 3 : numVertices
+        val theta = PI_F / (n as f32)
+        val polyRadius = 0.5f / (Math.cos(theta as f64) as f32)
+        return regular(n, polyRadius, 0.5f, 0.0f)
+
+    static fn star(numVerticesPerRadius: i32, outerRadius: f32 = 0.5f, innerRadius: f32 = 0.25f, rounding: f32 = 0.1f, innerRounding: f32 = 0.1f) -> ShapePolygon:
+        val nPer = numVerticesPerRadius < 2 ? 2 : numVerticesPerRadius
+        val outerR = outerRadius > 0.0f ? outerRadius : 0.5f
+        val maxInner = outerR * 0.999f
+        val innerR = innerRadius <= 0.0f ? (outerR * 0.5f) : (innerRadius >= outerR ? maxInner : innerRadius)
+        val total = nPer * 2
+        val verts = [f32; total * 2]
+        val radii = [f32; total]
+        val smooths = [f32; total]
+        val halfStep = PI_F / (nPer as f32)
+        var i = 0
+        while i < nPer:
+            val aOut = halfStep * ((2 * i) as f32)
+            val aIn = halfStep * (((2 * i) + 1) as f32)
+            val idxOut = i * 2
+            val idxIn = idxOut + 1
+            verts[idxOut * 2] = 0.5f + ((Math.cos(aOut as f64) as f32) * outerR)
+            verts[(idxOut * 2) + 1] = 0.5f + ((Math.sin(aOut as f64) as f32) * outerR)
+            radii[idxOut] = rounding
+            smooths[idxOut] = 0.0f
+            verts[idxIn * 2] = 0.5f + ((Math.cos(aIn as f64) as f32) * innerR)
+            verts[(idxIn * 2) + 1] = 0.5f + ((Math.sin(aIn as f64) as f32) * innerR)
+            radii[idxIn] = innerRounding
+            smooths[idxIn] = 0.0f
+            i += 1
+        return fromVertices(verts, radii, smooths, DYNAMIC_ID)
+
+    static fn rectangle(wFrac: f32 = 1.0f, hFrac: f32 = 1.0f, tl: f32 = 0.15f, tr: f32 = 0.15f, br: f32 = 0.15f, bl: f32 = 0.15f) -> ShapePolygon:
+        val w = wFrac > 0.0f ? wFrac : 1.0f
+        val h = hFrac > 0.0f ? hFrac : 1.0f
+        val left = 0.5f - (w * 0.5f)
+        val top = 0.5f - (h * 0.5f)
+        val right = 0.5f + (w * 0.5f)
+        val bottom = 0.5f + (h * 0.5f)
+        # CW winding matching Shapes.kt: BR, BL, TL, TR.
+        val verts = [right, bottom, left, bottom, left, top, right, top]
+        val radii = [br, bl, tl, tr]
+        val smooths = [0.0f, 0.0f, 0.0f, 0.0f]
+        return fromVertices(verts, radii, smooths, DYNAMIC_ID)
+
+    static fn pill(wFrac: f32 = 1.0f, hFrac: f32 = 0.5f) -> ShapePolygon:
+        val w = wFrac > 0.0f ? wFrac : 1.0f
+        val h = hFrac > 0.0f ? hFrac : 0.5f
+        val r = (w < h ? w : h) * 0.5f
+        return rectangle(w, h, r, r, r, r)
+
+    static fn pillStar(wFrac: f32 = 1.0f, hFrac: f32 = 0.7f, numVerticesPerRadius: i32 = 8, innerRadiusRatio: f32 = 0.8f, vertexRounding: f32 = 0.2f) -> ShapePolygon:
+        val w = wFrac > 0.0f ? wFrac : 1.0f
+        val h = hFrac > 0.0f ? hFrac : 0.7f
+        val nPer = numVerticesPerRadius < 2 ? 2 : numVerticesPerRadius
+        val ratio = clampF(innerRadiusRatio, 0.05f, 1.0f)
+        val endcapRadius = (w < h ? w : h) * 0.5f
+        val vSegLen = h > w ? (h - w) : 0.0f
+        val hSegLen = w > h ? (w - h) : 0.0f
+        val vSegHalf = vSegLen * 0.5f
+        val hSegHalf = hSegLen * 0.5f
+        val vertexSpacing = 0.5f
+        val circlePerim = TWO_PI_F * endcapRadius * (ratio + ((1.0f - ratio) * vertexSpacing))
+        val perimeter = (2.0f * hSegLen) + (2.0f * vSegLen) + circlePerim
+
+        val sections = [f32; 11]
+        sections[0] = 0.0f
+        sections[1] = vSegHalf
+        sections[2] = sections[1] + (circlePerim * 0.25f)
+        sections[3] = sections[2] + hSegLen
+        sections[4] = sections[3] + (circlePerim * 0.25f)
+        sections[5] = sections[4] + vSegLen
+        sections[6] = sections[5] + (circlePerim * 0.25f)
+        sections[7] = sections[6] + hSegLen
+        sections[8] = sections[7] + (circlePerim * 0.25f)
+        sections[9] = sections[8] + vSegHalf
+        sections[10] = perimeter
+
+        val total = nPer * 2
+        val tPerVertex = perimeter / (total as f32)
+        val verts = [f32; total * 2]
+        val radii = [f32; total]
+        val smooths = [f32; total]
+        var inner = false
+        var secIdx = 0
+        var secStart = 0.0f
+        var secEnd = sections[1]
+        var t = 0.0f
+        var i = 0
+        while i < total:
+            var boundedT = t % perimeter
+            if boundedT < 0.0f:
+                boundedT += perimeter
+            if boundedT < secStart:
+                secIdx = 0
+                secStart = sections[0]
+                secEnd = sections[1]
+            var secSteps = 0
+            while boundedT >= sections[(secIdx + 1) % 11] && secSteps < 12:
+                secIdx = (secIdx + 1) % 11
+                secStart = sections[secIdx]
+                secEnd = sections[(secIdx + 1) % 11]
+                secSteps += 1
+            val secSpan = secEnd - secStart
+            val tp = secSpan > 1.0e-6f ? ((boundedT - secStart) / secSpan) : 0.0f
+            val currR = inner ? (endcapRadius * ratio) : endcapRadius
+            var vx = 0.0f
+            var vy = 0.0f
+            when secIdx:
+                0 ->
+                    vx = currR
+                    vy = tp * vSegHalf
+                1 ->
+                    val ang = tp * PI_F * 0.5f
+                    vx = hSegHalf + ((Math.cos(ang as f64) as f32) * currR)
+                    vy = vSegHalf + ((Math.sin(ang as f64) as f32) * currR)
+                2 ->
+                    vx = hSegHalf - (tp * hSegLen)
+                    vy = currR
+                3 ->
+                    val ang = (PI_F * 0.5f) + (tp * PI_F * 0.5f)
+                    vx = -hSegHalf + ((Math.cos(ang as f64) as f32) * currR)
+                    vy = vSegHalf + ((Math.sin(ang as f64) as f32) * currR)
+                4 ->
+                    vx = -currR
+                    vy = vSegHalf - (tp * vSegLen)
+                5 ->
+                    val ang = PI_F + (tp * PI_F * 0.5f)
+                    vx = -hSegHalf + ((Math.cos(ang as f64) as f32) * currR)
+                    vy = -vSegHalf + ((Math.sin(ang as f64) as f32) * currR)
+                6 ->
+                    vx = -hSegHalf + (tp * hSegLen)
+                    vy = -currR
+                7 ->
+                    val ang = (PI_F * 1.5f) + (tp * PI_F * 0.5f)
+                    vx = hSegHalf + ((Math.cos(ang as f64) as f32) * currR)
+                    vy = -vSegHalf + ((Math.sin(ang as f64) as f32) * currR)
+                else ->
+                    vx = currR
+                    vy = -vSegHalf + (tp * vSegHalf)
+            verts[i * 2] = 0.5f + vx
+            verts[(i * 2) + 1] = 0.5f + vy
+            radii[i] = vertexRounding
+            smooths[i] = 0.0f
+            t += tPerVertex
+            inner = !inner
+            i += 1
+        return fromVertices(verts, radii, smooths, DYNAMIC_ID)
+
+    static fn morphBetween(fromPoly: ShapePolygon, toPoly: ShapePolygon) -> DynamicShapeMorph:
+        return DynamicShapeMorph(fromPoly, toPoly)
+
+    static fn collinearIsh(ax: f32, ay: f32, bx: f32, by: f32, cx: f32, cy: f32, tol: f32) -> bool:
+        val abx = -(by - ay)
+        val aby = bx - ax
+        val acx = cx - ax
+        val acy = cy - ay
+        val dot = absF((abx * acx) + (aby * acy))
+        val relTol = tol * distF(abx, aby) * distF(acx, acy)
+        return dot < tol || dot < relTol
+
+    static fn straightIshCubic(c: [f32], base: i32) -> bool:
+        if isZeroLengthCubic(c, base, DISTANCE_EPSILON):
+            return false
+        val ax = c[base]
+        val ay = c[base + 1]
+        val bx = c[base + 6]
+        val by = c[base + 7]
+        if !collinearIsh(ax, ay, bx, by, c[base + 2], c[base + 3], RELAXED_DISTANCE_EPSILON):
+            return false
+        return collinearIsh(ax, ay, bx, by, c[base + 4], c[base + 5], RELAXED_DISTANCE_EPSILON)
+
+    static fn smoothesIntoIshCubic(a: [f32], aBase: i32, b: [f32], bBase: i32) -> bool:
+        return collinearIsh(a[aBase + 4], a[aBase + 5], b[bBase + 2], b[bBase + 3], a[aBase + 6], a[aBase + 7], RELAXED_DISTANCE_EPSILON)
+
+    static fn alignsIshCubic(a: [f32], aBase: i32, b: [f32], bBase: i32) -> bool:
+        val aZero = isZeroLengthCubic(a, aBase, DISTANCE_EPSILON)
+        val bZero = isZeroLengthCubic(b, bBase, DISTANCE_EPSILON)
+        if aZero || bZero:
+            return true
+        return straightIshCubic(a, aBase) && straightIshCubic(b, bBase) && smoothesIntoIshCubic(a, aBase, b, bBase)
+
+    static fn isConvexCorner(cur: [f32], curBase: i32, nxt: [f32], nxtBase: i32) -> bool:
+        val dx0 = cur[curBase + 6] - cur[curBase]
+        val dy0 = cur[curBase + 7] - cur[curBase + 1]
+        val dx1 = nxt[nxtBase + 6] - cur[curBase + 6]
+        val dy1 = nxt[nxtBase + 7] - cur[curBase + 7]
+        return ((dx0 * dy1) - (dy0 * dx1)) > 0.0f
+
+    # Returns [totalFeatures, convexCorners, concaveCorners, edges] matching FeatureDetector.kt.
+    static fn analyzeFeatures(poly: ShapePolygon) -> [i32]:
+        val stats = [0, 0, 0, 0]
+        if poly == null || poly.cubics == null:
+            return stats
+        val cubics = poly.cubics
+        val n = cubics.length / 8
+        if n <= 0:
+            return stats
+        val cur = [f32; 8]
+        copyCubic(cubics, 0, cur, 0)
+        var i = 0
+        while i < n:
+            val nextBase = ((i + 1) % n) * 8
+            if i < (n - 1) && alignsIshCubic(cur, 0, cubics, nextBase):
+                if isZeroLengthCubic(cur, 0, DISTANCE_EPSILON):
+                    cur[2] = cubics[nextBase + 2]
+                    cur[3] = cubics[nextBase + 3]
+                    cur[4] = cubics[nextBase + 4]
+                    cur[5] = cubics[nextBase + 5]
+                cur[6] = cubics[nextBase + 6]
+                cur[7] = cubics[nextBase + 7]
+                i += 1
+                continue
+            stats[0] += 1
+            if straightIshCubic(cur, 0):
+                stats[3] += 1
+            elif isConvexCorner(cur, 0, cubics, nextBase):
+                stats[1] += 1
+            else:
+                stats[2] += 1
+            if !smoothesIntoIshCubic(cur, 0, cubics, nextBase):
+                stats[0] += 1
+                val ax = cur[6]
+                val ay = cur[7]
+                val dx1 = cubics[nextBase + 6] - ax
+                val dy1 = cubics[nextBase + 7] - ay
+                if dx1 == 0.0f && dy1 == 0.0f:
+                    stats[2] += 1
+                else:
+                    stats[1] += 1
+            copyCubic(cubics, nextBase, cur, 0)
+            i += 1
+        return stats
+
+    # Convex + concave corner feature count matching FeatureDetector.kt.
+    static fn detectFeatures(poly: ShapePolygon) -> i32:
+        val stats = analyzeFeatures(poly)
+        return stats[1] + stats[2]
+
+    static fn countConvexCorners(poly: ShapePolygon) -> i32 = analyzeFeatures(poly)[1]
+
+    static fn countConcaveCorners(poly: ShapePolygon) -> i32 = analyzeFeatures(poly)[2]
+
+    static fn countEdges(poly: ShapePolygon) -> i32 = analyzeFeatures(poly)[3]
+
+    static fn countAllFeatures(poly: ShapePolygon) -> i32 = analyzeFeatures(poly)[0]
+
+class SvgScanState:
+    var data: String
+    var len: i32 = 0
+    var pos: i32 = 0
+    var hasNum: bool = false
+    var numVal: f32 = 0.0f
+    var flagVal: i32 = 0
+
+    init(data: String):
+        self.data = data != null ? data : ""
+        self.len = data != null ? data.length() : 0
+        self.pos = 0
+
+# Zero-alloc SVG path parser supporting M/m, L/l, H/h, V/v, C/c, S/s, Q/q, T/t, A/a, Z/z,
+# scientific notation, implicit repeated commands, and tight minus/decimal tokenization.
+object SvgPathParser:
+    static const PI_D: f64 = 3.141592653589793
+
+    # Kept outside parsing loops to satisfy GL-26 BorrowCFG close-in-loop safety.
+    static fn closeContour(path: Path) -> void:
+        if path != null:
+            path.close()
+
+    static fn isSeparator(ch: i32) -> bool:
+        return ch == (' ' as i32) || ch == ('\t' as i32) || ch == ('\n' as i32) || ch == ('\r' as i32) || ch == ('\f' as i32) || ch == (',' as i32)
+
+    static fn isCommandChar(ch: i32) -> bool:
+        if ch >= ('A' as i32) && ch <= ('Z' as i32):
+            return ch != ('E' as i32)
+        if ch >= ('a' as i32) && ch <= ('z' as i32):
+            return ch != ('e' as i32)
+        return false
+
+    static fn isDigit(ch: i32) -> bool = ch >= ('0' as i32) && ch <= ('9' as i32)
+
+    static fn skipSeparators(st: SvgScanState) -> void:
+        while st.pos < st.len && isSeparator(st.data.charAt(st.pos) as i32):
+            st.pos += 1
+
+    static fn readExponent(st: SvgScanState) -> i32:
+        if st.pos >= st.len:
+            return 0
+        val eCh = st.data.charAt(st.pos) as i32
+        if eCh != ('e' as i32) && eCh != ('E' as i32):
+            return 0
+        val savedPos = st.pos
+        st.pos += 1
+        var expSign = 1
+        if st.pos < st.len:
+            val sCh = st.data.charAt(st.pos) as i32
+            if sCh == ('-' as i32):
+                expSign = -1
+                st.pos += 1
+            elif sCh == ('+' as i32):
+                st.pos += 1
+        var hasExp = false
+        var expVal = 0
+        while st.pos < st.len:
+            val ch = st.data.charAt(st.pos) as i32
+            if !isDigit(ch):
+                break
+            hasExp = true
+            if expVal < 1000:
+                expVal = (expVal * 10) + (ch - ('0' as i32))
+            st.pos += 1
+        if hasExp:
+            return expSign * expVal
+        st.pos = savedPos
+        return 0
+
+    static fn readNumber(st: SvgScanState) -> bool:
+        skipSeparators(st)
+        st.hasNum = false
+        if st.pos >= st.len:
+            return false
+        val startPos = st.pos
+        var neg = false
+        val first = st.data.charAt(st.pos) as i32
+        if first == ('-' as i32):
+            neg = true
+            st.pos += 1
+        elif first == ('+' as i32):
+            st.pos += 1
+        var mantissa: f64 = 0.0
+        var hasDigits = false
+        while st.pos < st.len:
+            val ch = st.data.charAt(st.pos) as i32
+            if !isDigit(ch):
+                break
+            hasDigits = true
+            mantissa = (mantissa * 10.0) + ((ch - ('0' as i32)) as f64)
+            st.pos += 1
+        var fracDigits = 0
+        if st.pos < st.len && (st.data.charAt(st.pos) as i32) == ('.' as i32):
+            st.pos += 1
+            while st.pos < st.len:
+                val ch = st.data.charAt(st.pos) as i32
+                if !isDigit(ch):
+                    break
+                hasDigits = true
+                mantissa = (mantissa * 10.0) + ((ch - ('0' as i32)) as f64)
+                fracDigits += 1
+                st.pos += 1
+        if !hasDigits:
+            st.pos = startPos
+            return false
+        val exp = readExponent(st)
+        val totalExp = exp - fracDigits
+        var scaled: f64 = mantissa
+        if totalExp != 0:
+            scaled = mantissa * Math.pow(10.0, totalExp as f64)
+        if neg:
+            scaled = -scaled
+        st.numVal = scaled as f32
+        st.hasNum = true
+        return true
+
+    static fn readFlag(st: SvgScanState) -> bool:
+        skipSeparators(st)
+        if st.pos >= st.len:
+            return false
+        val ch = st.data.charAt(st.pos) as i32
+        if ch == ('0' as i32):
+            st.flagVal = 0
+            st.pos += 1
+            return true
+        if ch == ('1' as i32):
+            st.flagVal = 1
+            st.pos += 1
+            return true
+        return false
+
+    static fn emitCubic(outPath: Path, cubicBuf: [f32], cubicCount: i32, x0: f32, y0: f32, c1x: f32, c1y: f32, c2x: f32, c2y: f32, x1: f32, y1: f32, cx: f32, cy: f32, scale: f32, ox: f32, oy: f32) -> i32:
+        if outPath != null:
+            val tc1x = cx + ox + (c1x * scale)
+            val tc1y = cy + oy + (c1y * scale)
+            val tc2x = cx + ox + (c2x * scale)
+            val tc2y = cy + oy + (c2y * scale)
+            val tx1 = cx + ox + (x1 * scale)
+            val ty1 = cy + oy + (y1 * scale)
+            outPath.cubicTo(tc1x, tc1y, tc2x, tc2y, tx1, ty1)
+        if cubicBuf != null && ((cubicCount + 1) * 8) <= cubicBuf.length:
+            val b = cubicCount * 8
+            cubicBuf[b] = x0
+            cubicBuf[b + 1] = y0
+            cubicBuf[b + 2] = c1x
+            cubicBuf[b + 3] = c1y
+            cubicBuf[b + 4] = c2x
+            cubicBuf[b + 5] = c2y
+            cubicBuf[b + 6] = x1
+            cubicBuf[b + 7] = y1
+            return cubicCount + 1
+        return cubicCount
+
+    static fn emitArcToCubics(outPath: Path, cubicBuf: [f32], cubicCount: i32, x0: f32, y0: f32, x1: f32, y1: f32, rxIn: f32, ryIn: f32, thetaDeg: f32, largeArc: bool, sweepFlag: bool, cxOff: f32, cyOff: f32, scale: f32, ox: f32, oy: f32) -> i32:
+        var count = cubicCount
+        val rxAbs = rxIn < 0.0f ? -rxIn : rxIn
+        val ryAbs = ryIn < 0.0f ? -ryIn : ryIn
+        if rxAbs < 1.0e-5f || ryAbs < 1.0e-5f:
+            if outPath != null:
+                outPath.lineTo(cxOff + ox + (x1 * scale), cyOff + oy + (y1 * scale))
+            if cubicBuf != null && ((count + 1) * 8) <= cubicBuf.length:
+                RoundedPolygonBuilder.writeStraightCubic(cubicBuf, count * 8, x0, y0, x1, y1)
+                count += 1
+            return count
+        val thetaD = ((thetaDeg as f64) / 180.0) * PI_D
+        val cosT = Math.cos(thetaD)
+        val sinT = Math.sin(thetaD)
+        var a = rxAbs as f64
+        var b = ryAbs as f64
+        val dxHalf = ((x0 - x1) as f64) * 0.5
+        val dyHalf = ((y0 - y1) as f64) * 0.5
+        val x1p = (cosT * dxHalf) + (sinT * dyHalf)
+        val y1p = (-sinT * dxHalf) + (cosT * dyHalf)
+        val lambda = ((x1p * x1p) / (a * a)) + ((y1p * y1p) / (b * b))
+        if lambda > 1.0:
+            val root = Math.sqrt(lambda)
+            a *= root
+            b *= root
+        val x0u = (((x0 as f64) * cosT) + ((y0 as f64) * sinT)) / a
+        val y0u = ((-(x0 as f64) * sinT) + ((y0 as f64) * cosT)) / b
+        val x1u = (((x1 as f64) * cosT) + ((y1 as f64) * sinT)) / a
+        val y1u = ((-(x1 as f64) * sinT) + ((y1 as f64) * cosT)) / b
+        val dx = x0u - x1u
+        val dy = y0u - y1u
+        val dsq = (dx * dx) + (dy * dy)
+        if dsq <= 1.0e-12:
+            return count
+        val discRaw = (1.0 / dsq) - 0.25
+        val s = Math.sqrt(discRaw < 0.0 ? 0.0 : discRaw)
+        val xm = (x0u + x1u) * 0.5
+        val ym = (y0u + y1u) * 0.5
+        val sdx = s * dx
+        val sdy = s * dy
+        val cuX = (largeArc == sweepFlag) ? (xm - sdy) : (xm + sdy)
+        val cuY = (largeArc == sweepFlag) ? (ym + sdx) : (ym - sdx)
+        val eta0 = Math.atan2(y0u - cuY, x0u - cuX)
+        val eta1 = Math.atan2(y1u - cuY, x1u - cuX)
+        var sweep = eta1 - eta0
+        if sweepFlag != (sweep >= 0.0):
+            if sweep > 0.0:
+                sweep -= 2.0 * PI_D
+            else:
+                sweep += 2.0 * PI_D
+        val cxa = cuX * a
+        val cya = cuY * b
+        val ecx = (cxa * cosT) - (cya * sinT)
+        val ecy = (cxa * sinT) + (cya * cosT)
+        val segsRaw = Math.ceil(Math.abs((sweep * 4.0) / PI_D)) as i32
+        val numSegs = segsRaw < 1 ? 1 : segsRaw
+        val dEta = sweep / (numSegs as f64)
+        var ce1x = x0 as f64
+        var ce1y = y0 as f64
+        var e1 = eta0
+        var sinE1 = Math.sin(e1)
+        var cosE1 = Math.cos(e1)
+        var ep1x = (-a * cosT * sinE1) - (b * sinT * cosE1)
+        var ep1y = (-a * sinT * sinE1) + (b * cosT * cosE1)
+        var idx = 0
+        while idx < numSegs:
+            val e2 = e1 + dEta
+            val sinE2 = Math.sin(e2)
+            val cosE2 = Math.cos(e2)
+            val e2x = ecx + (a * cosT * cosE2) - (b * sinT * sinE2)
+            val e2y = ecy + (a * sinT * cosE2) + (b * cosT * sinE2)
+            val ep2x = (-a * cosT * sinE2) - (b * sinT * cosE2)
+            val ep2y = (-a * sinT * sinE2) + (b * cosT * cosE2)
+            val tanHalf = Math.tan(dEta * 0.5)
+            val alpha = (Math.sin(dEta) * (Math.sqrt(4.0 + (3.0 * tanHalf * tanHalf)) - 1.0)) / 3.0
+            val q1x = ce1x + (alpha * ep1x)
+            val q1y = ce1y + (alpha * ep1y)
+            val q2x = e2x - (alpha * ep2x)
+            val q2y = e2y - (alpha * ep2y)
+            count = emitCubic(outPath, cubicBuf, count, ce1x as f32, ce1y as f32, q1x as f32, q1y as f32, q2x as f32, q2y as f32, e2x as f32, e2y as f32, cxOff, cyOff, scale, ox, oy)
+            e1 = e2
+            ce1x = e2x
+            ce1y = e2y
+            ep1x = ep2x
+            ep1y = ep2y
+            idx += 1
+        return count
+
+    static fn parseInternal(svgData: String, outPath: Path, cubicBuf: [f32], cx: f32, cy: f32, scale: f32, offsetX: f32, offsetY: f32, firstContourOnly: bool) -> i32:
+        if svgData == null:
+            return 0
+        val st = SvgScanState(svgData)
+        var cmd = 0
+        var lastCmd = 0
+        var curX = 0.0f
+        var curY = 0.0f
+        var startX = 0.0f
+        var startY = 0.0f
+        var lastCtrlX = 0.0f
+        var lastCtrlY = 0.0f
+        var commandsParsed = 0
+        var cubicCount = 0
+        var contoursStarted = 0
+
+        while st.pos < st.len:
+            skipSeparators(st)
+            if st.pos >= st.len:
+                break
+            val peek = st.data.charAt(st.pos) as i32
+            if isCommandChar(peek):
+                cmd = peek
+                st.pos += 1
+            elif cmd == 0:
+                break
+            val isRel = cmd >= ('a' as i32) && cmd <= ('z' as i32)
+            val upper = isRel ? (cmd - 32) : cmd
+
+            if upper == ('Z' as i32):
+                if outPath != null:
+                    closeContour(outPath)
+                if cubicBuf != null && (RoundedPolygonBuilder.absF(curX - startX) > 1.0e-5f || RoundedPolygonBuilder.absF(curY - startY) > 1.0e-5f):
+                    if ((cubicCount + 1) * 8) <= cubicBuf.length:
+                        RoundedPolygonBuilder.writeStraightCubic(cubicBuf, cubicCount * 8, curX, curY, startX, startY)
+                        cubicCount += 1
+                curX = startX
+                curY = startY
+                lastCtrlX = curX
+                lastCtrlY = curY
+                lastCmd = upper
+                commandsParsed += 1
+                cmd = 0
+                if firstContourOnly && contoursStarted > 0:
+                    break
+                continue
+
+            if upper == ('M' as i32):
+                if !readNumber(st):
+                    break
+                val xRaw = st.numVal
+                if !readNumber(st):
+                    break
+                val yRaw = st.numVal
+                if firstContourOnly && contoursStarted > 0:
+                    break
+                contoursStarted += 1
+                val nx = isRel ? (curX + xRaw) : xRaw
+                val ny = isRel ? (curY + yRaw) : yRaw
+                if outPath != null:
+                    outPath.moveTo(cx + offsetX + (nx * scale), cy + offsetY + (ny * scale))
+                curX = nx
+                curY = ny
+                startX = nx
+                startY = ny
+                lastCtrlX = nx
+                lastCtrlY = ny
+                lastCmd = upper
+                commandsParsed += 1
+                # Subsequent implicit coordinate pairs after M/m are treated as L/l per SVG spec.
+                cmd = isRel ? ('l' as i32) : ('L' as i32)
+            elif upper == ('L' as i32):
+                if !readNumber(st):
+                    break
+                val xRaw = st.numVal
+                if !readNumber(st):
+                    break
+                val yRaw = st.numVal
+                val nx = isRel ? (curX + xRaw) : xRaw
+                val ny = isRel ? (curY + yRaw) : yRaw
+                if outPath != null:
+                    outPath.lineTo(cx + offsetX + (nx * scale), cy + offsetY + (ny * scale))
+                if cubicBuf != null && ((cubicCount + 1) * 8) <= cubicBuf.length:
+                    RoundedPolygonBuilder.writeStraightCubic(cubicBuf, cubicCount * 8, curX, curY, nx, ny)
+                    cubicCount += 1
+                curX = nx
+                curY = ny
+                lastCtrlX = nx
+                lastCtrlY = ny
+                lastCmd = upper
+                commandsParsed += 1
+            elif upper == ('H' as i32):
+                if !readNumber(st):
+                    break
+                val nx = isRel ? (curX + st.numVal) : st.numVal
+                if outPath != null:
+                    outPath.lineTo(cx + offsetX + (nx * scale), cy + offsetY + (curY * scale))
+                if cubicBuf != null && ((cubicCount + 1) * 8) <= cubicBuf.length:
+                    RoundedPolygonBuilder.writeStraightCubic(cubicBuf, cubicCount * 8, curX, curY, nx, curY)
+                    cubicCount += 1
+                curX = nx
+                lastCtrlX = curX
+                lastCtrlY = curY
+                lastCmd = upper
+                commandsParsed += 1
+            elif upper == ('V' as i32):
+                if !readNumber(st):
+                    break
+                val ny = isRel ? (curY + st.numVal) : st.numVal
+                if outPath != null:
+                    outPath.lineTo(cx + offsetX + (curX * scale), cy + offsetY + (ny * scale))
+                if cubicBuf != null && ((cubicCount + 1) * 8) <= cubicBuf.length:
+                    RoundedPolygonBuilder.writeStraightCubic(cubicBuf, cubicCount * 8, curX, curY, curX, ny)
+                    cubicCount += 1
+                curY = ny
+                lastCtrlX = curX
+                lastCtrlY = curY
+                lastCmd = upper
+                commandsParsed += 1
+            elif upper == ('C' as i32):
+                if !readNumber(st):
+                    break
+                val x1r = st.numVal
+                if !readNumber(st):
+                    break
+                val y1r = st.numVal
+                if !readNumber(st):
+                    break
+                val x2r = st.numVal
+                if !readNumber(st):
+                    break
+                val y2r = st.numVal
+                if !readNumber(st):
+                    break
+                val xr = st.numVal
+                if !readNumber(st):
+                    break
+                val yr = st.numVal
+                val c1x = isRel ? (curX + x1r) : x1r
+                val c1y = isRel ? (curY + y1r) : y1r
+                val c2x = isRel ? (curX + x2r) : x2r
+                val c2y = isRel ? (curY + y2r) : y2r
+                val nx = isRel ? (curX + xr) : xr
+                val ny = isRel ? (curY + yr) : yr
+                cubicCount = emitCubic(outPath, cubicBuf, cubicCount, curX, curY, c1x, c1y, c2x, c2y, nx, ny, cx, cy, scale, offsetX, offsetY)
+                curX = nx
+                curY = ny
+                lastCtrlX = c2x
+                lastCtrlY = c2y
+                lastCmd = upper
+                commandsParsed += 1
+            elif upper == ('S' as i32):
+                if !readNumber(st):
+                    break
+                val x2r = st.numVal
+                if !readNumber(st):
+                    break
+                val y2r = st.numVal
+                if !readNumber(st):
+                    break
+                val xr = st.numVal
+                if !readNumber(st):
+                    break
+                val yr = st.numVal
+                val reflect = lastCmd == ('C' as i32) || lastCmd == ('S' as i32)
+                val c1x = reflect ? ((2.0f * curX) - lastCtrlX) : curX
+                val c1y = reflect ? ((2.0f * curY) - lastCtrlY) : curY
+                val c2x = isRel ? (curX + x2r) : x2r
+                val c2y = isRel ? (curY + y2r) : y2r
+                val nx = isRel ? (curX + xr) : xr
+                val ny = isRel ? (curY + yr) : yr
+                cubicCount = emitCubic(outPath, cubicBuf, cubicCount, curX, curY, c1x, c1y, c2x, c2y, nx, ny, cx, cy, scale, offsetX, offsetY)
+                curX = nx
+                curY = ny
+                lastCtrlX = c2x
+                lastCtrlY = c2y
+                lastCmd = upper
+                commandsParsed += 1
+            elif upper == ('Q' as i32):
+                if !readNumber(st):
+                    break
+                val x1r = st.numVal
+                if !readNumber(st):
+                    break
+                val y1r = st.numVal
+                if !readNumber(st):
+                    break
+                val xr = st.numVal
+                if !readNumber(st):
+                    break
+                val yr = st.numVal
+                val qx = isRel ? (curX + x1r) : x1r
+                val qy = isRel ? (curY + y1r) : y1r
+                val nx = isRel ? (curX + xr) : xr
+                val ny = isRel ? (curY + yr) : yr
+                if outPath != null:
+                    outPath.quadTo(cx + offsetX + (qx * scale), cy + offsetY + (qy * scale), cx + offsetX + (nx * scale), cy + offsetY + (ny * scale))
+                if cubicBuf != null && ((cubicCount + 1) * 8) <= cubicBuf.length:
+                    val c1x = curX + ((qx - curX) * 0.6666667f)
+                    val c1y = curY + ((qy - curY) * 0.6666667f)
+                    val c2x = nx + ((qx - nx) * 0.6666667f)
+                    val c2y = ny + ((qy - ny) * 0.6666667f)
+                    val b = cubicCount * 8
+                    cubicBuf[b] = curX
+                    cubicBuf[b + 1] = curY
+                    cubicBuf[b + 2] = c1x
+                    cubicBuf[b + 3] = c1y
+                    cubicBuf[b + 4] = c2x
+                    cubicBuf[b + 5] = c2y
+                    cubicBuf[b + 6] = nx
+                    cubicBuf[b + 7] = ny
+                    cubicCount += 1
+                curX = nx
+                curY = ny
+                lastCtrlX = qx
+                lastCtrlY = qy
+                lastCmd = upper
+                commandsParsed += 1
+            elif upper == ('T' as i32):
+                if !readNumber(st):
+                    break
+                val xr = st.numVal
+                if !readNumber(st):
+                    break
+                val yr = st.numVal
+                val reflect = lastCmd == ('Q' as i32) || lastCmd == ('T' as i32)
+                val qx = reflect ? ((2.0f * curX) - lastCtrlX) : curX
+                val qy = reflect ? ((2.0f * curY) - lastCtrlY) : curY
+                val nx = isRel ? (curX + xr) : xr
+                val ny = isRel ? (curY + yr) : yr
+                if outPath != null:
+                    outPath.quadTo(cx + offsetX + (qx * scale), cy + offsetY + (qy * scale), cx + offsetX + (nx * scale), cy + offsetY + (ny * scale))
+                if cubicBuf != null && ((cubicCount + 1) * 8) <= cubicBuf.length:
+                    val c1x = curX + ((qx - curX) * 0.6666667f)
+                    val c1y = curY + ((qy - curY) * 0.6666667f)
+                    val c2x = nx + ((qx - nx) * 0.6666667f)
+                    val c2y = ny + ((qy - ny) * 0.6666667f)
+                    val b = cubicCount * 8
+                    cubicBuf[b] = curX
+                    cubicBuf[b + 1] = curY
+                    cubicBuf[b + 2] = c1x
+                    cubicBuf[b + 3] = c1y
+                    cubicBuf[b + 4] = c2x
+                    cubicBuf[b + 5] = c2y
+                    cubicBuf[b + 6] = nx
+                    cubicBuf[b + 7] = ny
+                    cubicCount += 1
+                curX = nx
+                curY = ny
+                lastCtrlX = qx
+                lastCtrlY = qy
+                lastCmd = upper
+                commandsParsed += 1
+            elif upper == ('A' as i32):
+                if !readNumber(st):
+                    break
+                val rx = st.numVal
+                if !readNumber(st):
+                    break
+                val ry = st.numVal
+                if !readNumber(st):
+                    break
+                val rot = st.numVal
+                if !readFlag(st):
+                    break
+                val largeArc = st.flagVal != 0
+                if !readFlag(st):
+                    break
+                val sweep = st.flagVal != 0
+                if !readNumber(st):
+                    break
+                val xr = st.numVal
+                if !readNumber(st):
+                    break
+                val yr = st.numVal
+                val nx = isRel ? (curX + xr) : xr
+                val ny = isRel ? (curY + yr) : yr
+                cubicCount = emitArcToCubics(outPath, cubicBuf, cubicCount, curX, curY, nx, ny, rx, ry, rot, largeArc, sweep, cx, cy, scale, offsetX, offsetY)
+                curX = nx
+                curY = ny
+                lastCtrlX = nx
+                lastCtrlY = ny
+                lastCmd = upper
+                commandsParsed += 1
+            else:
+                # Unknown command: stop safely to avoid infinite looping.
+                break
+
+        if cubicBuf != null:
+            return cubicCount
+        return commandsParsed
+
+    static fn parseInto(svgData: String, outPath: Path) -> bool:
+        if outPath == null:
+            return false
+        outPath.reset()
+        return parseInternal(svgData, outPath, null, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f, false) > 0
+
+    static fn parseScaledInto(svgData: String, outPath: Path, cx: f32, cy: f32, scale: f32, offsetX: f32 = 0.0f, offsetY: f32 = 0.0f) -> bool:
+        if outPath == null:
+            return false
+        outPath.reset()
+        return parseInternal(svgData, outPath, null, cx, cy, scale, offsetX, offsetY, false) > 0
+
+    static fn parse(svgData: String) -> Path:
+        val p = Path()
+        parseInto(svgData, p)
+        return p
+
+    static fn parseToCubics(svgData: String, maxCubics: i32 = 256) -> [f32]:
+        val cap = maxCubics < 4 ? 4 : maxCubics
+        val tmp = [f32; cap * 8]
+        val count = parseInternal(svgData, null, tmp, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f, true)
+        if count <= 0:
+            return [f32; 0]
+        val exact = [f32; count * 8]
+        var i = 0
+        while i < exact.length:
+            exact[i] = tmp[i]
+            i += 1
+        return exact

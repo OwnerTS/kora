@@ -1,0 +1,716 @@
+package kora.catalog
+
+import:
+    android.graphics: Canvas, Paint, Path
+    java:
+        lang: Integer, Math, Runnable
+        util.ArrayList
+    kora:
+        core: HeightBounds, KoraContext, NodeDelegate, NodePool, Size2i, WidthBounds
+        gfx: MaterialShapesLib, Symbol
+        layout.KoraLayout
+        md3e:
+            Badge, Button, Card, Divider, ExtendedFab, FloatChangeListener
+            FloatingToolbar, IconButton, IconToggleButton, LinearWavyProgress
+            Md3eStyle, NavIndexCallback, RadioButton, ScrollField
+            ScrollFieldState, SearchBar, SearchQueryCallback, SegmentedListItem
+            Slider, SnackbarHost, SwipeToDismissBox, SwipeToDismissState
+            Switch, TabRow, Text, TextField, TextFieldState, ToolbarAction
+        tokens.ColorArgb
+
+# Album art rendered inside a Material 3 expressive shape with gentle playing rotation.
+class AlbumArtDelegate implements NodeDelegate:
+    var playing: bool = true
+    var angleDeg: f32 = 0.0f
+    var fillPaint: Paint = Paint(Paint.ANTI_ALIAS_FLAG)
+    var innerPaint: Paint = Paint(Paint.ANTI_ALIAS_FLAG)
+    var notePaint: Paint = Paint(Paint.ANTI_ALIAS_FLAG)
+    var outerPath: Path = Path()
+    var innerPath: Path = Path()
+    var cachedOuter: f32 = -1.0f
+
+    init():
+        fillPaint.setStyle(Paint.Style.FILL)
+        innerPaint.setStyle(Paint.Style.FILL)
+        notePaint.setStyle(Paint.Style.FILL)
+
+    fn setPlaying(ctx: KoraContext, nodeId: i32, nextPlaying: bool) -> void:
+        playing = nextPlaying
+        if playing:
+            ctx.requestTick(nodeId)
+        ctx.markDirty(nodeId, NodePool.DF_DRAW)
+
+    @kora_measure
+    override fn onMeasure(ctx: KoraContext, nodeId: i32, wBounds: WidthBounds, hBounds: HeightBounds) -> Size2i:
+        val sz = Math.ceil((144.0f * ctx.density) as f64) as i32
+        return Size2i(wBounds.constrain(sz), hBounds.constrain(sz))
+
+    override fn onLayout(ctx: KoraContext, nodeId: i32, w: i32, h: i32) -> void:
+        return
+
+    @kora_draw
+    override fn onDraw(ctx: KoraContext, nodeId: i32, canvas: Canvas, w: f32, h: f32) -> void:
+        if canvas == null || w <= 0.0f || h <= 0.0f:
+            return
+        val d = ctx.density
+        val cs = ctx.colors
+        val cx = w * 0.5f
+        val cy = h * 0.5f
+        val outer = Math.min(w, h) * 0.92f
+        if Math.abs(outer - cachedOuter) > 0.5f:
+            cachedOuter = outer
+            MaterialShapesLib.writePath(MaterialShapesLib.SHAPE_COOKIE_9_SIDED, outerPath, 0.0f, 0.0f, outer, 0.0f)
+            MaterialShapesLib.writePath(MaterialShapesLib.SHAPE_FLOWER, innerPath, 0.0f, 0.0f, outer * 0.58f, 0.0f)
+        canvas.save()
+        canvas.translate(cx, cy)
+        canvas.rotate(angleDeg)
+        fillPaint.setColor(cs.primaryContainer)
+        canvas.drawPath(outerPath, fillPaint)
+        canvas.rotate(-angleDeg * 2.4f)
+        innerPaint.setColor(ColorArgb.lerpColor(cs.primary, cs.tertiary, 0.35f))
+        canvas.drawPath(innerPath, innerPaint)
+        canvas.restore()
+
+        notePaint.setColor(cs.onPrimary)
+        canvas.drawCircle(cx, cy, 18.0f * d, notePaint)
+        notePaint.setColor(cs.primary)
+        canvas.drawCircle(cx, cy, 5.5f * d, notePaint)
+
+    override fn onTouch(ctx: KoraContext, nodeId: i32, action: i32, x: f32, y: f32, rawX: f32, rawY: f32) -> bool = false
+
+    override fn onClick(ctx: KoraContext, nodeId: i32) -> void:
+        return
+
+    @kora_frame_hot
+    override fn onTick(ctx: KoraContext, nodeId: i32, dtSec: f32) -> bool:
+        if !playing:
+            return false
+        angleDeg = (angleDeg + (dtSec * 14.0f)) % 360.0f
+        ctx.markDirty(nodeId, NodePool.DF_DRAW)
+        return true
+
+    override fn onDetach(ctx: KoraContext, nodeId: i32) -> void:
+        return
+
+class ExamplesTabSwitchListener implements NavIndexCallback:
+    var state: ExamplesPageState
+
+    init(state: ExamplesPageState):
+        self.state = state
+
+    override fn onSelected(index: i32) -> void:
+        state.selectTab(index)
+
+@kora_state
+class ExamplesPageState:
+    var ctx: KoraContext
+    var snackHostId: i32
+    var tabNodes: [i32] = null
+    var activeTab: i32 = 0
+    var msgQuery: String = ""
+    var msgListColId: i32 = -1
+    var allMessages: [SampleMessage] = null
+    var unreadBadgeId: i32 = -1
+    var featuredSwipeState: SwipeToDismissState = null
+    var featuredStatusId: i32 = -1
+
+    # Now Playing state
+    var isPlaying: bool = true
+    var liked: bool = true
+    var trackProgress: f32 = 0.58f
+    var artNodeId: i32 = -1
+    var playBtnId: i32 = -1
+    var likeBtnId: i32 = -1
+    var nowPlayingToolbarId: i32 = -1
+    var progBarId: i32 = -1
+    var elapsedLabelId: i32 = -1
+    var timerLabelId: i32 = -1
+    var sleepState: ScrollFieldState = null
+
+    # Settings state
+    var notificationsEnabled: bool = true
+    var smartRepliesEnabled: bool = true
+    var hapticsEnabled: bool = false
+    var notifSwitchId: i32 = -1
+    var smartSwitchId: i32 = -1
+    var hapticsSwitchId: i32 = -1
+    var qualityIndex: i32 = 1
+    var qualityRadios: [i32] = null
+    var volumeLabelId: i32 = -1
+    var onOpenResetDialog: Runnable = null
+    var displayNameState: TextFieldState = null
+    var emailState: TextFieldState = null
+
+    init(ctx: KoraContext, snackHostId: i32):
+        self.ctx = ctx
+        self.snackHostId = snackHostId
+        self.tabNodes = [-1, -1, -1]
+        self.allMessages = CatalogData.messages()
+        self.qualityRadios = [-1, -1, -1]
+
+    fn selectTab(idx: i32) -> void:
+        val safe = idx < 0 ? 0 : (idx > 2 ? 2 : idx)
+        activeTab = safe
+        for i in 0..3:
+            if tabNodes[i] >= 0:
+                ctx.pool.setFlag(tabNodes[i], NodePool.NF_VISIBLE, i == safe)
+        ctx.markDirty(tabNodes[safe], (NodePool.DF_MEASURE | NodePool.DF_LAYOUT | NodePool.DF_DRAW))
+        ctx.requestFrame()
+
+    fn filterMessages() -> void:
+        if msgListColId < 0 || !ctx.pool.isValid(msgListColId):
+            return
+        val pool = ctx.pool
+        var child = pool.firstChild[msgListColId]
+        while child >= 0:
+            val next = pool.nextSibling[child]
+            pool.removeChild(child)
+            pool.free(child)
+            child = next
+        val q = msgQuery.trim().toLowerCase()
+        ctx.pushParent(msgListColId)
+        defer ctx.popParent()
+        var count = 0
+        val matched = [SampleMessage; allMessages.length]
+        for i in 0..allMessages.length:
+            val m = allMessages[i]
+            if q.length() == 0 || m.sender.toLowerCase().contains(q) || m.subject.toLowerCase().contains(q) || m.preview.toLowerCase().contains(q):
+                matched[count] = m
+                count += 1
+        if count == 0:
+            Text.create(ctx, "No matching messages.", typeRole = Md3eStyle.TYPE_BODY_MEDIUM, colorRole = Md3eStyle.ROLE_ON_SURFACE_VARIANT)
+            return
+        for i in 0..count:
+            val msg = matched[i]
+            val tLabel = msg.unread ? f"{msg.timeLabel} · New" : msg.timeLabel
+            SegmentedListItem.create(
+                ctx,
+                i,
+                count,
+                headline = msg.sender,
+                supporting = f"{msg.subject} — {msg.preview}",
+                leadingAvatarText = msg.initials,
+                trailingText = tLabel,
+                selected = msg.unread,
+                onClick = null,
+                outerCornerDp = 16.0f,
+                innerCornerDp = 4.0f
+            )
+
+    fn togglePlay() -> void:
+        isPlaying = !isPlaying
+        if artNodeId >= 0:
+            val del = ctx.pool.getDelegate(artNodeId) as? AlbumArtDelegate
+            if del != null:
+                del.setPlaying(ctx, artNodeId, isPlaying)
+        if playBtnId >= 0:
+            IconToggleButton.setChecked(ctx, playBtnId, isPlaying)
+
+    fn toggleLike() -> void:
+        liked = likeBtnId >= 0 ? IconToggleButton.isChecked(ctx, likeBtnId) : !liked
+
+    fn syncSwitchState(idx: i32) -> void:
+        if idx == 0 && notifSwitchId >= 0:
+            notificationsEnabled = Switch.isChecked(ctx, notifSwitchId)
+        elif idx == 1 && smartSwitchId >= 0:
+            smartRepliesEnabled = Switch.isChecked(ctx, smartSwitchId)
+        elif idx == 2 && hapticsSwitchId >= 0:
+            hapticsEnabled = Switch.isChecked(ctx, hapticsSwitchId)
+
+    fn stepTrack(delta: f32) -> void:
+        trackProgress = Md3eStyle.clampF(trackProgress + delta, 0.0f, 1.0f)
+        if progBarId >= 0:
+            LinearWavyProgress.setProgress(ctx, progBarId, trackProgress)
+        if elapsedLabelId >= 0:
+            val totalSec = 228
+            val curSec = Math.round((trackProgress * (totalSec as f32)) as f64) as i32
+            val min = curSec / 60
+            val sec = curSec % 60
+            val secTxt = sec < 10 ? f"0{sec}" : f"{sec}"
+            Text.setText(ctx, elapsedLabelId, f"{min}:{secTxt}")
+
+    fn resetSettings() -> void:
+        selectQuality(1)
+        notificationsEnabled = true
+        smartRepliesEnabled = true
+        hapticsEnabled = false
+        if notifSwitchId >= 0:
+            Switch.setChecked(ctx, notifSwitchId, true)
+        if smartSwitchId >= 0:
+            Switch.setChecked(ctx, smartSwitchId, true)
+        if hapticsSwitchId >= 0:
+            Switch.setChecked(ctx, hapticsSwitchId, false)
+        if displayNameState != null:
+            displayNameState.setValue("Maya Lin")
+        if emailState != null:
+            emailState.setValue("maya@kora.app")
+        SnackbarHost.show(ctx, snackHostId, "Preferences reset", "", null, 2.2f)
+
+    fn selectQuality(idx: i32) -> void:
+        qualityIndex = idx
+        for i in 0..3:
+            if qualityRadios[i] >= 0:
+                RadioButton.setSelected(ctx, qualityRadios[i], i == idx)
+
+class ExamplesMsgSearchListener implements SearchQueryCallback:
+    var state: ExamplesPageState
+
+    init(state: ExamplesPageState):
+        self.state = state
+
+    override fn onQueryChanged(query: String) -> void:
+        state.msgQuery = query != null ? query : ""
+        state.filterMessages()
+
+    override fn onSubmitted(query: String) -> void:
+        state.msgQuery = query != null ? query : ""
+        state.filterMessages()
+
+class ExamplesComposeRunnable implements Runnable:
+    var state: ExamplesPageState
+
+    init(state: ExamplesPageState):
+        self.state = state
+
+    override fn run() -> void:
+        if state.featuredStatusId >= 0:
+            Text.setText(state.ctx, state.featuredStatusId, "Draft ready · Swipe pinned thread to archive or delete")
+
+class ExamplesUndoSwipeRunnable implements Runnable:
+    var state: ExamplesPageState
+
+    init(state: ExamplesPageState):
+        self.state = state
+
+    override fn run() -> void:
+        if state.featuredSwipeState != null:
+            state.featuredSwipeState.reset()
+        if state.featuredStatusId >= 0:
+            Text.setText(state.ctx, state.featuredStatusId, "Swipe left or right to archive or delete")
+        if state.snackHostId >= 0:
+            SnackbarHost.show(state.ctx, state.snackHostId, "Thread restored", "", null, 2.0f)
+
+class ExamplesSwipeActionRunnable implements Runnable:
+    var state: ExamplesPageState
+    var verb: String
+
+    init(state: ExamplesPageState, verb: String):
+        self.state = state
+        self.verb = verb
+
+    override fn run() -> void:
+        if state.featuredStatusId >= 0:
+            Text.setText(state.ctx, state.featuredStatusId, f"Thread {verb}")
+
+class ExamplesPlayToggleRunnable implements Runnable:
+    var state: ExamplesPageState
+
+    init(state: ExamplesPageState):
+        self.state = state
+
+    override fn run() -> void:
+        state.togglePlay()
+
+class ExamplesLikeToggleRunnable implements Runnable:
+    var state: ExamplesPageState
+
+    init(state: ExamplesPageState):
+        self.state = state
+
+    override fn run() -> void:
+        state.toggleLike()
+
+class ExamplesSwitchRunnable implements Runnable:
+    var state: ExamplesPageState
+    var idx: i32
+
+    init(state: ExamplesPageState, idx: i32):
+        self.state = state
+        self.idx = idx
+
+    override fn run() -> void:
+        state.syncSwitchState(idx)
+
+class ExamplesStepTrackRunnable implements Runnable:
+    var state: ExamplesPageState
+    var delta: f32
+
+    init(state: ExamplesPageState, delta: f32):
+        self.state = state
+        self.delta = delta
+
+    override fn run() -> void:
+        state.stepTrack(delta)
+
+class ExamplesSleepSelectedRunnable implements Runnable:
+    var state: ExamplesPageState
+
+    init(state: ExamplesPageState):
+        self.state = state
+
+    override fn run() -> void:
+        if state.sleepState == null || state.timerLabelId < 0:
+            return
+        val valStr = state.sleepState.items[state.sleepState.selectedIndex]
+        val txt = valStr == "Off" ? "Off" : f"{valStr} min"
+        Text.setText(state.ctx, state.timerLabelId, txt)
+
+class ExamplesToolbarListener implements NavIndexCallback:
+    var ctx: KoraContext
+    var state: ExamplesPageState
+
+    init(ctx: KoraContext, state: ExamplesPageState):
+        self.ctx = ctx
+        self.state = state
+
+    override fn onSelected(index: i32) -> void:
+        if state.nowPlayingToolbarId >= 0:
+            FloatingToolbar.toggleActionSelected(ctx, state.nowPlayingToolbarId, index)
+
+class ExamplesQualityRunnable implements Runnable:
+    var state: ExamplesPageState
+    var idx: i32
+
+    init(state: ExamplesPageState, idx: i32):
+        self.state = state
+        self.idx = idx
+
+    override fn run() -> void:
+        state.selectQuality(idx)
+
+class ExamplesVolumeListener implements FloatChangeListener:
+    var ctx: KoraContext
+    var labelId: i32
+
+    init(ctx: KoraContext, labelId: i32):
+        self.ctx = ctx
+        self.labelId = labelId
+
+    override fn onValueChange(value: f32) -> void:
+        val pct = Math.round((value * 100.0f) as f64) as i32
+        if labelId >= 0:
+            Text.setText(ctx, labelId, f"{pct}%")
+
+class ExamplesPageHolder:
+    var state: ExamplesPageState = null
+
+class ExamplesResetDialogOpenRunnable implements Runnable:
+    var onOpenReset: Runnable
+
+    init(onOpenReset: Runnable):
+        self.onOpenReset = onOpenReset
+
+    override fn run() -> void:
+        if onOpenReset != null:
+            onOpenReset.run()
+
+object ExamplesPage:
+    static fn parseKoraCount(raw: String, key: String) -> i32:
+        if raw == null || key == null:
+            return 0
+        val prefix = f"{key}="
+        val parts = raw.split(" ")
+        for i in 0..parts.length:
+            val tok = parts[i]
+            if tok.startsWith(prefix):
+                try:
+                    return Integer.parseInt(tok.substring(prefix.length()))
+                catch e:
+                    return 0
+        return 0
+
+    static fn readKoraPluginMetrics(ctx: KoraContext) -> String:
+        if ctx == null || ctx.androidContext == null:
+            return ""
+        try:
+            val actx = ctx.androidContext
+            val res = actx.getResources()
+            val pkg = actx.getPackageName()
+            if res == null || pkg == null:
+                return ""
+            val mods = [
+                "mainactivity",
+                "home_page",
+                "examples_page",
+                "motion_page",
+                "adaptive_page",
+                "component_detail_page",
+                "catalogcomponents",
+                "catalogbanner"
+            ]
+            var c = 0
+            var p = 0
+            var eb = 0
+            var st = 0
+            var d = 0
+            var m = 0
+            var h = 0
+            var found = 0
+            for i in 0..mods.length:
+                val rid = res.getIdentifier(f"kora_report_{mods[i]}", "string", pkg)
+                if rid != 0:
+                    val raw = res.getString(rid)
+                    if raw != null && raw.length() > 0:
+                        c += parseKoraCount(raw, "c")
+                        p += parseKoraCount(raw, "p")
+                        eb += parseKoraCount(raw, "eb")
+                        st += parseKoraCount(raw, "st")
+                        d += parseKoraCount(raw, "d")
+                        m += parseKoraCount(raw, "m")
+                        h += parseKoraCount(raw, "h")
+                        found += 1
+            if found == 0:
+                return ""
+            return f"{c} components · {p} previews · {eb} guards;{st} states · {d} draw · {m} measure · {h} hot hooks"
+        catch e:
+            return ""
+
+    @kora_component
+    static fn buildMessagesTab(ctx: KoraContext, state: ExamplesPageState) -> i32:
+        val scroll = KoraLayout.vScroll(ctx)
+        ctx.pool.setSize(scroll, -2.0f, -2.0f)
+        ctx.pushParent(scroll)
+        defer ctx.popParent()
+
+        val col = KoraLayout.column(ctx, gapDp = 14.0f, padDp = 0.0f)
+        ctx.pool.setSize(col, -2.0f, -1.0f)
+        ctx.pool.setPadding(col, ctx.dp(16.0f), ctx.dp(16.0f), ctx.dp(16.0f), ctx.dp(120.0f))
+        ctx.pushParent(col)
+
+        val headRow = KoraLayout.row(ctx, gapDp = 8.0f, mainAlign = NodePool.AL_SPACE_BETWEEN, crossAlign = NodePool.AL_CENTER)
+        ctx.pool.setSize(headRow, -2.0f, -1.0f)
+        ctx.pushParent(headRow)
+        val titleRow = KoraLayout.row(ctx, gapDp = 8.0f, crossAlign = NodePool.AL_CENTER)
+        ctx.pushParent(titleRow)
+        Text.create(ctx, "Inbox", typeRole = Md3eStyle.TYPE_HEADLINE_SMALL, colorRole = Md3eStyle.ROLE_ON_SURFACE)
+        state.unreadBadgeId = Badge.count(ctx, 2, 99, Md3eStyle.ROLE_PRIMARY_CONTAINER, Md3eStyle.ROLE_ON_PRIMARY_CONTAINER, 0)
+        ctx.popParent()
+        ExtendedFab.create(ctx, Symbol.EDIT, "Compose", Md3eStyle.SIZE_S, Md3eStyle.ROLE_PRIMARY_CONTAINER, Md3eStyle.ROLE_ON_PRIMARY_CONTAINER, ExamplesComposeRunnable(state))
+        ctx.popParent()
+
+        SearchBar.create(ctx, "Search conversations...", -1, null, ExamplesMsgSearchListener(state), null)
+
+        val listCol = KoraLayout.column(ctx, gapDp = 2.0f)
+        ctx.pool.setSize(listCol, -2.0f, -1.0f)
+        state.msgListColId = listCol
+        state.filterMessages()
+
+        Divider.horizontal(ctx)
+        Text.create(ctx, "Pinned thread", typeRole = Md3eStyle.TYPE_TITLE_SMALL, colorRole = Md3eStyle.ROLE_PRIMARY)
+        state.featuredStatusId = Text.create(ctx, "Swipe left or right to archive or delete", typeRole = Md3eStyle.TYPE_BODY_SMALL, colorRole = Md3eStyle.ROLE_ON_SURFACE_VARIANT)
+
+        val swState = SwipeToDismissState(
+            ExamplesSwipeActionRunnable(state, "archived"),
+            ExamplesSwipeActionRunnable(state, "deleted"),
+            null
+        )
+        state.featuredSwipeState = swState
+        val swBox = SwipeToDismissBox.create(ctx, swState, true, true, Symbol.ARCHIVE, Symbol.DELETE, 0, 0, "Archive", "Delete", 16.0f, 0.36f, null)
+        ctx.pushParent(swBox)
+        val pinnedCard = Card.filled(ctx, 16.0f, null, null)
+        ctx.pushParent(pinnedCard)
+        val pc = KoraLayout.column(ctx, gapDp = 4.0f)
+        ctx.pushParent(pc)
+        Text.create(ctx, "Maya Lin · Product Sync", typeRole = Md3eStyle.TYPE_TITLE_SMALL, colorRole = Md3eStyle.ROLE_ON_SURFACE)
+        Text.create(ctx, "Swipe right to archive or left to delete with undo.", typeRole = Md3eStyle.TYPE_BODY_SMALL, colorRole = Md3eStyle.ROLE_ON_SURFACE_VARIANT)
+        ctx.popParent()
+        ctx.popParent()
+        ctx.popParent()
+
+        val restoreRow = KoraLayout.row(ctx, gapDp = 8.0f)
+        ctx.pushParent(restoreRow)
+        Button.create(ctx, "Restore thread", Button.VARIANT_TONAL, Md3eStyle.SIZE_XS, Symbol.UNDO, -1, Button.SHAPE_ROUND, true, ExamplesUndoSwipeRunnable(state))
+        ctx.popParent()
+
+        ctx.popParent()
+        return scroll
+
+    @kora_component
+    static fn buildNowPlayingTab(ctx: KoraContext, state: ExamplesPageState) -> i32:
+        val scroll = KoraLayout.vScroll(ctx)
+        ctx.pool.setSize(scroll, -2.0f, -2.0f)
+        ctx.pushParent(scroll)
+        defer ctx.popParent()
+
+        val col = KoraLayout.column(ctx, gapDp = 10.0f, padDp = 0.0f, align = NodePool.AL_CENTER)
+        ctx.pool.setSize(col, -2.0f, -1.0f)
+        ctx.pool.setPadding(col, ctx.dp(16.0f), ctx.dp(10.0f), ctx.dp(16.0f), ctx.dp(120.0f))
+        ctx.pushParent(col)
+
+        val artId = ctx.pool.alloc(NodePool.NK_CUSTOM)
+        ctx.pool.setDelegate(artId, AlbumArtDelegate())
+        ctx.attachToParent(artId)
+        ctx.requestTick(artId)
+        state.artNodeId = artId
+
+        val metaCol = KoraLayout.column(ctx, gapDp = 4.0f, align = NodePool.AL_CENTER)
+        ctx.pushParent(metaCol)
+        Text.create(ctx, "Midnight Transit", typeRole = Md3eStyle.TYPE_HEADLINE_SMALL, colorRole = Md3eStyle.ROLE_ON_SURFACE, align = NodePool.AL_CENTER)
+        Text.create(ctx, "Luna Reyes · Nightlines", typeRole = Md3eStyle.TYPE_BODY_MEDIUM, colorRole = Md3eStyle.ROLE_ON_SURFACE_VARIANT, align = NodePool.AL_CENTER)
+        ctx.popParent()
+
+        val progWrap = KoraLayout.column(ctx, gapDp = 6.0f)
+        ctx.pool.setSize(progWrap, -2.0f, -1.0f)
+        ctx.pushParent(progWrap)
+        state.progBarId = LinearWavyProgress.determinate(ctx, state.trackProgress, false, Md3eStyle.ROLE_PRIMARY, Md3eStyle.ROLE_SECONDARY_CONTAINER)
+        val timeRow = KoraLayout.row(ctx, gapDp = 8.0f, mainAlign = NodePool.AL_SPACE_BETWEEN)
+        ctx.pool.setSize(timeRow, -2.0f, -1.0f)
+        ctx.pushParent(timeRow)
+        state.elapsedLabelId = Text.create(ctx, "2:12", typeRole = Md3eStyle.TYPE_LABEL_SMALL, colorRole = Md3eStyle.ROLE_ON_SURFACE_VARIANT)
+        Text.create(ctx, "3:48", typeRole = Md3eStyle.TYPE_LABEL_SMALL, colorRole = Md3eStyle.ROLE_ON_SURFACE_VARIANT)
+        ctx.popParent()
+        ctx.popParent()
+
+        val ctrlRow = KoraLayout.row(ctx, gapDp = 8.0f, mainAlign = NodePool.AL_CENTER, crossAlign = NodePool.AL_CENTER)
+        ctx.pushParent(ctrlRow)
+        IconButton.create(ctx, Symbol.SKIP_PREVIOUS, IconButton.VARIANT_TONAL, Md3eStyle.SIZE_M, IconButton.WIDTH_DEFAULT, false, true, "Previous track", ExamplesStepTrackRunnable(state, -0.15f))
+        state.playBtnId = IconToggleButton.create(ctx, Symbol.PLAY_ARROW, true, Symbol.PAUSE, IconButton.VARIANT_FILLED, Md3eStyle.SIZE_L, IconButton.WIDTH_DEFAULT, true, "Play or pause", ExamplesPlayToggleRunnable(state))
+        IconButton.create(ctx, Symbol.SKIP_NEXT, IconButton.VARIANT_TONAL, Md3eStyle.SIZE_M, IconButton.WIDTH_DEFAULT, false, true, "Next track", ExamplesStepTrackRunnable(state, 0.15f))
+        state.likeBtnId = IconToggleButton.create(ctx, Symbol.FAVORITE, state.liked, Symbol.FAVORITE, IconButton.VARIANT_TONAL, Md3eStyle.SIZE_M, IconButton.WIDTH_DEFAULT, true, "Favorite track", ExamplesLikeToggleRunnable(state))
+        ctx.popParent()
+
+        val tbActs = ArrayList()
+        tbActs.add(ToolbarAction.of(Symbol.REPLAY, "Repeat"))
+        tbActs.add(ToolbarAction.of(Symbol.VIEW_LIST, "Queue"))
+        tbActs.add(ToolbarAction.of(Symbol.HEADPHONES, "Output"))
+        tbActs.add(ToolbarAction.of(Symbol.SHARE, "Share"))
+        state.nowPlayingToolbarId = FloatingToolbar.create(ctx, tbActs, false, false, -1, ExamplesToolbarListener(ctx, state), null)
+
+        val sleepCard = Card.create(ctx, Card.VARIANT_FILLED, 16.0f, 24.0f, null, false, -2.0f, -1.0f, null)
+        ctx.pool.setSize(sleepCard, -2.0f, -1.0f)
+        ctx.pushParent(sleepCard)
+        val scCol = KoraLayout.column(ctx, gapDp = 10.0f, align = NodePool.AL_CENTER)
+        ctx.pool.setSize(scCol, -2.0f, -1.0f)
+        ctx.pushParent(scCol)
+        val scHead = KoraLayout.flow(ctx, hGapDp = 8.0f, vGapDp = 4.0f)
+        ctx.pool.setSize(scHead, -2.0f, -1.0f)
+        ctx.pushParent(scHead)
+        Text.create(ctx, "Sleep timer", typeRole = Md3eStyle.TYPE_TITLE_SMALL, colorRole = Md3eStyle.ROLE_ON_SURFACE)
+        state.timerLabelId = Text.create(ctx, "15 min", typeRole = Md3eStyle.TYPE_LABEL_MEDIUM, colorRole = Md3eStyle.ROLE_PRIMARY)
+        ctx.popParent()
+        val sleepItems = ["Off", "05", "15", "30", "60"]
+        val slState = ScrollFieldState(sleepItems, 2, false, 1)
+        slState.onSelected = ExamplesSleepSelectedRunnable(state)
+        state.sleepState = slState
+        ScrollField.create(ctx, slState, "Duration", "min", 120.0f)
+        ctx.popParent()
+        ctx.popParent()
+
+        ctx.popParent()
+        return scroll
+
+    @kora_component
+    static fn buildSettingsTab(ctx: KoraContext, state: ExamplesPageState) -> i32:
+        val scroll = KoraLayout.vScroll(ctx)
+        ctx.pool.setSize(scroll, -2.0f, -2.0f)
+        ctx.pushParent(scroll)
+        defer ctx.popParent()
+
+        val col = KoraLayout.column(ctx, gapDp = 14.0f, padDp = 0.0f)
+        ctx.pool.setSize(col, -2.0f, -1.0f)
+        ctx.pool.setPadding(col, ctx.dp(16.0f), ctx.dp(16.0f), ctx.dp(16.0f), ctx.dp(120.0f))
+        ctx.pushParent(col)
+
+        val profileGroup = KoraLayout.column(ctx, gapDp = 2.0f)
+        ctx.pool.setSize(profileGroup, -2.0f, -1.0f)
+        ctx.pushParent(profileGroup)
+        SegmentedListItem.create(ctx, 0, 2, "Maya Lin", "maya@kora.app", "", -1, "ML", -1, "Active", false, true, null, 16.0f, 4.0f)
+        SegmentedListItem.create(ctx, 1, 2, "Connected Devices", "Phone · Tablet", "", Symbol.TABLET, "", -1, "2", false, true, null, 16.0f, 4.0f)
+        ctx.popParent()
+
+        val pCol = KoraLayout.column(ctx, gapDp = 8.0f)
+        ctx.pool.setSize(pCol, -2.0f, -1.0f)
+        ctx.pushParent(pCol)
+        Text.create(ctx, "Account", typeRole = Md3eStyle.TYPE_TITLE_SMALL, colorRole = Md3eStyle.ROLE_PRIMARY)
+        val fieldsCol = KoraLayout.column(ctx, gapDp = 2.0f)
+        ctx.pool.setSize(fieldsCol, -2.0f, -1.0f)
+        ctx.pushParent(fieldsCol)
+        val dnState = TextFieldState("Maya Lin", "Display Name", "Your name")
+        dnState.leadingIcon = Symbol.PERSON
+        dnState.showClearButton = true
+        state.displayNameState = dnState
+        TextField.tonalConnected(ctx, dnState, 0, 2, -2.0f)
+
+        val emState = TextFieldState("maya@kora.app", "Email", "you@domain.com")
+        emState.leadingIcon = Symbol.MAIL
+        emState.showClearButton = true
+        state.emailState = emState
+        TextField.tonalConnected(ctx, emState, 1, 2, -2.0f)
+        ctx.popParent()
+        ctx.popParent()
+
+        val prefCard = Card.create(ctx, Card.VARIANT_FILLED, 16.0f, 24.0f, null, false, -2.0f, -1.0f, null)
+        ctx.pushParent(prefCard)
+        val swCol = KoraLayout.column(ctx, gapDp = 10.0f)
+        ctx.pool.setSize(swCol, -2.0f, -1.0f)
+        ctx.pushParent(swCol)
+        Text.create(ctx, "Preferences", typeRole = Md3eStyle.TYPE_TITLE_SMALL, colorRole = Md3eStyle.ROLE_PRIMARY)
+        state.notifSwitchId = Switch.create(ctx, state.notificationsEnabled, true, "Notifications", true, ExamplesSwitchRunnable(state, 0))
+        state.smartSwitchId = Switch.create(ctx, state.smartRepliesEnabled, true, "Smart Replies", true, ExamplesSwitchRunnable(state, 1))
+        state.hapticsSwitchId = Switch.create(ctx, state.hapticsEnabled, true, "Haptic Feedback", true, ExamplesSwitchRunnable(state, 2))
+        ctx.popParent()
+        ctx.popParent()
+
+        val audioCard = Card.create(ctx, Card.VARIANT_FILLED, 16.0f, 24.0f, null, false, -2.0f, -1.0f, null)
+        ctx.pushParent(audioCard)
+        val aCol = KoraLayout.column(ctx, gapDp = 10.0f)
+        ctx.pool.setSize(aCol, -2.0f, -1.0f)
+        ctx.pushParent(aCol)
+        Text.create(ctx, "Audio Quality", typeRole = Md3eStyle.TYPE_TITLE_SMALL, colorRole = Md3eStyle.ROLE_PRIMARY)
+        state.qualityRadios[0] = RadioButton.create(ctx, false, "Standard (128 kbps)", true, ExamplesQualityRunnable(state, 0))
+        state.qualityRadios[1] = RadioButton.create(ctx, true, "High (320 kbps)", true, ExamplesQualityRunnable(state, 1))
+        state.qualityRadios[2] = RadioButton.create(ctx, false, "Lossless", true, ExamplesQualityRunnable(state, 2))
+        Divider.horizontal(ctx)
+        val volRow = KoraLayout.row(ctx, gapDp = 8.0f, mainAlign = NodePool.AL_SPACE_BETWEEN, crossAlign = NodePool.AL_CENTER)
+        ctx.pool.setSize(volRow, -2.0f, -1.0f)
+        ctx.pushParent(volRow)
+        Text.create(ctx, "Volume", typeRole = Md3eStyle.TYPE_BODY_MEDIUM, colorRole = Md3eStyle.ROLE_ON_SURFACE)
+        state.volumeLabelId = Text.create(ctx, "72%", typeRole = Md3eStyle.TYPE_LABEL_LARGE, colorRole = Md3eStyle.ROLE_PRIMARY)
+        ctx.popParent()
+        Slider.create(ctx, 0.72f, 0.0f, 1.0f, 0, true, true, ExamplesVolumeListener(ctx, state.volumeLabelId))
+        ctx.popParent()
+        ctx.popParent()
+
+        val pluginReport = readKoraPluginMetrics(ctx)
+        var pluginHeadline = "Wasm plugin active"
+        var pluginDetail = "Declarative components & guards enabled"
+        if pluginReport.length() > 0:
+            val rLines = pluginReport.split(";")
+            if rLines.length >= 2:
+                pluginHeadline = rLines[0]
+                pluginDetail = rLines[1]
+        KoraPluginStatusCard("Kora Compiler Plugin", pluginHeadline, pluginDetail)
+
+        Button.create(ctx, "Reset preferences", Button.VARIANT_TONAL, Md3eStyle.SIZE_M, Symbol.REFRESH, -1, Button.SHAPE_ROUND, true, ExamplesResetDialogOpenRunnable(state.onOpenResetDialog))
+
+        ctx.popParent()
+        return scroll
+
+    @kora_component
+    @kora_error_boundary
+    static fn build(ctx: KoraContext, snackHostId: i32, onOpenResetDialog: Runnable, outState: ExamplesPageHolder) -> i32:
+        val state = ExamplesPageState(ctx, snackHostId)
+        state.onOpenResetDialog = onOpenResetDialog
+        if outState != null:
+            outState.state = state
+        val root = KoraLayout.column(ctx, gapDp = 0.0f, padDp = 0.0f)
+        ctx.pool.setSize(root, -2.0f, -2.0f)
+        ctx.pushParent(root)
+        defer ctx.popParent()
+
+        val tabs = ArrayList()
+        tabs.add(NavDestination.of("Messages", Symbol.INBOX))
+        tabs.add(NavDestination.of("Now Playing", Symbol.MUSIC_NOTE))
+        tabs.add(NavDestination.of("Settings", Symbol.SETTINGS))
+        TabRow.createPrimary(ctx, tabs, 0, ExamplesTabSwitchListener(state))
+
+        val slot = KoraLayout.box(ctx, padDp = 0.0f, wDp = -2.0f, hDp = 0.0f)
+        KoraLayout.setWeight(ctx, slot, 1.0f)
+        ctx.pushParent(slot)
+        state.tabNodes[0] = buildMessagesTab(ctx, state)
+        state.tabNodes[1] = buildNowPlayingTab(ctx, state)
+        state.tabNodes[2] = buildSettingsTab(ctx, state)
+        ctx.popParent()
+
+        state.selectTab(0)
+        return root

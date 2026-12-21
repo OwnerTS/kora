@@ -1,0 +1,287 @@
+package kora.gfx
+
+import:
+    android:
+        graphics:
+            Canvas, Paint, Path, RuntimeShader, Shader
+            Color as AndroidColor
+        os.Build
+    java.lang.Math
+    kora.tokens.ColorArgb
+
+# Exact Material 3 Expressive ripple timing & state layers (from RippleAnimation.kt):
+# FadeIn = 75ms, Radius = 225ms (FastOutSlowIn), FadeOut = 150ms
+# startRadius = 0.3 * max(w, h), endRadius = hypot(w, h) / 2 + (bounded ? 10dp : 0)
+# API 33+ upgrades press ripple to AGSL RuntimeShader sparkling ripple with graceful Canvas fallback.
+class RippleState:
+    var active: bool = false
+    var releasing: bool = false
+    var bounded: bool = true
+    var originX: f32 = 0.0f
+    var originY: f32 = 0.0f
+    var elapsedMs: f32 = 0.0f
+    var releaseElapsedMs: f32 = 0.0f
+    var alpha: f32 = 0.0f
+    var radiusPercent: f32 = 0.0f
+    var centerPercent: f32 = 0.0f
+    var hoverAmount: f32 = 0.0f
+    var focusAmount: f32 = 0.0f
+    var dragAmount: f32 = 0.0f
+    var paint: Paint = null
+    var cachedClipPath: Path = null
+    var cachedClipW: f32 = -1.0f
+    var cachedClipH: f32 = -1.0f
+    var cachedClipR: f32 = -1.0f
+    var useSparkle: bool = true
+
+    static var sharedPaint: Paint = null
+    static var sharedSparkleShader: Object = null
+    static var sharedSparkleFailed: bool = false
+    static var lastShaderRgb: i32 = 0
+    static var hasLastShaderColor: bool = false
+
+    static const FADE_IN_MS: f32 = 75.0f
+    static const RADIUS_MS: f32 = 225.0f
+    static const FADE_OUT_MS: f32 = 150.0f
+    static const EXTRA_BOUNDED_DP: f32 = 10.0f
+
+    static const STATE_LAYER_HOVER: f32 = 0.08f
+    static const STATE_LAYER_FOCUS: f32 = 0.10f
+    static const STATE_LAYER_PRESS: f32 = 0.10f
+    static const STATE_LAYER_DRAG: f32 = 0.16f
+    static const STATE_LAYER_DISABLED: f32 = 0.38f
+
+    # Canonical AGSL: layout(color) required for setColorUniform, early-out outside ripple,
+    # strictly ordered smoothstep edges, sin-free hash for fast 120Hz mobile GPU execution.
+    static const SPARKLE_AGSL: String = "layout(color) uniform half4 uColor; uniform float2 uCenter; uniform float uRadius; uniform float uMaxRadius; uniform float uAlpha; uniform float uTime; half4 main(float2 frag) { if (uRadius <= 0.0 || uAlpha <= 0.001) { return half4(0.0); } float d = length(frag - uCenter); if (d > uRadius + 2.0) { return half4(0.0); } float edge = 1.0 - smoothstep(max(0.0, uRadius - 2.0), uRadius + 2.0, d); float2 cell = floor(frag * 0.28); float3 p3 = fract(float3(cell.x, cell.y, cell.x) * 0.1031 + floor(uTime * 12.0) * 0.193); p3 += dot(p3, p3.yzx + 33.33); float noise = fract((p3.x + p3.y) * p3.z); float ring = smoothstep(0.65, 1.0, d / max(1.0, uRadius)); float sparkle = step(0.86, noise) * (0.45 + 0.55 * ring) * (1.0 - clamp(uRadius / max(1.0, uMaxRadius), 0.0, 1.0) * 0.35); float a = clamp((edge * 0.85 + sparkle * edge * 0.55) * uAlpha, 0.0, 1.0); return half4(uColor.rgb * a, a * uColor.a); }"
+
+    init(bounded: bool):
+        self.bounded = bounded
+
+    static fn ensurePaint() -> Paint:
+        if sharedPaint == null:
+            val p = Paint(Paint.ANTI_ALIAS_FLAG)
+            p.setStyle(Paint.Style.FILL)
+            sharedPaint = p
+        return sharedPaint
+
+    static fn fastOutSlowIn(t: f32) -> f32:
+        if !(t > 0.0f):
+            return 0.0f
+        if t >= 1.0f:
+            return 1.0f
+        val x = t
+        # Cubic bezier (0.4, 0.0, 0.2, 1.0) solved with 5 Newton-Raphson iterations
+        var u = x
+        var i = 0
+        while i < 5:
+            val inv = 1.0f - u
+            val bx = (3.0f * inv * inv * u * 0.4f) + (3.0f * inv * u * u * 0.2f) + (u * u * u)
+            val dx = (3.0f * inv * inv * 0.4f) + (6.0f * inv * u * (0.2f - 0.4f)) + (3.0f * u * u * 0.8f)
+            if dx > -0.0001f && dx < 0.0001f:
+                break
+            u -= (bx - x) / dx
+            if u < 0.0f:
+                u = 0.0f
+            elif u > 1.0f:
+                u = 1.0f
+            i += 1
+        val inv = 1.0f - u
+        return (3.0f * inv * u * u) + (u * u * u)
+
+    static fn startRadius(w: f32, h: f32) -> f32:
+        val maxDim = w >= h ? w : h
+        return maxDim * 0.3f
+
+    static fn endRadius(w: f32, h: f32, bounded: bool, density: f32) -> f32:
+        val halfDiag = (Math.hypot(w as f64, h as f64) * 0.5) as f32
+        return bounded ? (halfDiag + (EXTRA_BOUNDED_DP * density)) : halfDiag
+
+    fn press(x: f32, y: f32) -> void:
+        originX = x
+        originY = y
+        elapsedMs = 0.0f
+        releaseElapsedMs = 0.0f
+        active = true
+        releasing = false
+        alpha = 0.0f
+        radiusPercent = 0.0f
+        centerPercent = 0.0f
+
+    fn release() -> void:
+        if active && !releasing:
+            releasing = true
+            releaseElapsedMs = 0.0f
+            # Mirror RippleAnimation.kt: immediately snap fade-in alpha to 1 before fade-out
+            if elapsedMs < FADE_IN_MS:
+                alpha = 1.0f
+
+    fn cancel() -> void:
+        release()
+
+    fn step(dtSec: f32) -> bool:
+        if !active:
+            return false
+        if (dtSec - dtSec) != 0.0f || !(dtSec > 0.0f):
+            return true
+        val dtMs = dtSec * 1000.0f
+        elapsedMs += dtMs
+        val radT = elapsedMs / RADIUS_MS
+        val clampedRadT = radT > 1.0f ? 1.0f : radT
+        radiusPercent = fastOutSlowIn(clampedRadT)
+        centerPercent = clampedRadT
+        if !releasing:
+            val inT = elapsedMs / FADE_IN_MS
+            alpha = inT > 1.0f ? 1.0f : (inT < 0.0f ? 0.0f : inT)
+            return true
+        releaseElapsedMs += dtMs
+        val outT = releaseElapsedMs / FADE_OUT_MS
+        if outT >= 1.0f:
+            alpha = 0.0f
+            active = false
+            releasing = false
+            return false
+        val rem = 1.0f - outT
+        alpha = rem < 0.0f ? 0.0f : (rem > 1.0f ? 1.0f : rem)
+        return true
+
+    static fn createSparkleShader() -> RuntimeShader:
+        if api >= 33:
+            try:
+                return RuntimeShader(SPARKLE_AGSL)
+            catch e:
+                return null
+        return null
+
+    static fn ensureSharedShader() -> RuntimeShader:
+        if sharedSparkleFailed:
+            return null
+        if sharedSparkleShader != null:
+            return sharedSparkleShader as RuntimeShader
+        if Build.VERSION.SDK_INT >= 33:
+            val sh = RippleState.createSparkleShader()
+            if sh != null:
+                sharedSparkleShader = sh
+                return sh
+            sharedSparkleFailed = true
+        return null
+
+    fn ensureShader() -> RuntimeShader:
+        if !useSparkle:
+            return null
+        return RippleState.ensureSharedShader()
+
+    static fn drawWithSparkleShader(sh: RuntimeShader, paint: Paint, canvas: Canvas, w: f32, h: f32, bounded: bool, cx: f32, cy: f32, r: f32, r1: f32, baseA: f32, elapsedMs: f32, color: i32) -> bool:
+        if api >= 33:
+            if Build.VERSION.SDK_INT >= 33 && sh != null:
+                try:
+                    val padR = r + 2.5f
+                    var left = cx - padR
+                    var top = cy - padR
+                    var right = cx + padR
+                    var bottom = cy + padR
+                    if bounded:
+                        if left < 0.0f:
+                            left = 0.0f
+                        if top < 0.0f:
+                            top = 0.0f
+                        if right > w:
+                            right = w
+                        if bottom > h:
+                            bottom = h
+                    if right <= left || bottom <= top:
+                        return true
+                    val rgbKey = (color & 0x00FFFFFF)
+                    if !hasLastShaderColor || lastShaderRgb != rgbKey:
+                        val cr = ((ColorArgb.redOf(color) as f32) / 255.0f)
+                        val cg = ((ColorArgb.greenOf(color) as f32) / 255.0f)
+                        val cb = ((ColorArgb.blueOf(color) as f32) / 255.0f)
+                        sh.setColorUniform("uColor", AndroidColor.argb(1.0f, cr, cg, cb))
+                        lastShaderRgb = rgbKey
+                        hasLastShaderColor = true
+                    sh.setFloatUniform("uCenter", cx, cy)
+                    sh.setFloatUniform("uRadius", r)
+                    sh.setFloatUniform("uMaxRadius", r1)
+                    sh.setFloatUniform("uAlpha", baseA)
+                    sh.setFloatUniform("uTime", elapsedMs * 0.001f)
+                    paint.setShader(sh as Shader)
+                    canvas.drawRect(left, top, right, bottom, paint)
+                    val clearSh: Shader = null
+                    paint.setShader(clearSh)
+                    return true
+                catch e:
+                    val clearErrSh: Shader = null
+                    paint.setShader(clearErrSh)
+                    sharedSparkleFailed = true
+                    hasLastShaderColor = false
+                    return false
+        return false
+
+    fn stateLayerAlpha(hovered: bool, focused: bool, dragged: bool) -> f32:
+        if dragged:
+            return STATE_LAYER_DRAG
+        if focused:
+            return STATE_LAYER_FOCUS
+        if hovered:
+            return STATE_LAYER_HOVER
+        return 0.0f
+
+    fn drawStateLayer(canvas: Canvas, w: f32, h: f32, color: i32, layerAlpha: f32, clipPath: Path) -> void:
+        if canvas == null || layerAlpha <= 0.001f || w <= 0.0f || h <= 0.0f:
+            return
+        val p = paint != null ? paint : RippleState.ensurePaint()
+        val noShader: Shader = null
+        p.setShader(noShader)
+        p.setColor(ColorArgb.withAlpha(color, (((ColorArgb.alphaOf(color) as f32) / 255.0f) * layerAlpha)))
+        val saveCount = canvas.save()
+        if clipPath != null:
+            canvas.clipPath(clipPath)
+        else:
+            canvas.clipRect(0.0f, 0.0f, w, h)
+        canvas.drawRect(0.0f, 0.0f, w, h, p)
+        canvas.restoreToCount(saveCount)
+
+    fn draw(canvas: Canvas, w: f32, h: f32, density: f32, color: i32, clipPath: Path) -> void:
+        if canvas == null || !active || alpha <= 0.001f || w <= 0.0f || h <= 0.0f:
+            return
+        val r0 = startRadius(w, h)
+        val r1 = endRadius(w, h, bounded, density)
+        val r = r0 + ((r1 - r0) * radiusPercent)
+        if !(r > 0.0f):
+            return
+        val cx = originX + (((w * 0.5f) - originX) * centerPercent)
+        val cy = originY + (((h * 0.5f) - originY) * centerPercent)
+        val baseA = ((ColorArgb.alphaOf(color) as f32) / 255.0f) * STATE_LAYER_PRESS * alpha
+        if baseA <= 0.001f:
+            return
+        val p = paint != null ? paint : RippleState.ensurePaint()
+        val saveCount = canvas.save()
+        if bounded:
+            if clipPath != null:
+                canvas.clipPath(clipPath)
+            else:
+                canvas.clipRect(0.0f, 0.0f, w, h)
+        var drewShader = false
+        if Build.VERSION.SDK_INT >= 33:
+            val sh = self.ensureShader()
+            if sh != null:
+                drewShader = RippleState.drawWithSparkleShader(sh, p, canvas, w, h, bounded, cx, cy, r, r1, baseA, elapsedMs, color)
+        if !drewShader:
+            val fallbackSh: Shader = null
+            p.setShader(fallbackSh)
+            p.setColor(ColorArgb.withAlpha(color, baseA))
+            canvas.drawCircle(cx, cy, r, p)
+        canvas.restoreToCount(saveCount)
+
+    fn drawRoundRect(canvas: Canvas, w: f32, h: f32, cornerRadius: f32, density: f32, color: i32) -> void:
+        if canvas == null || !active || alpha <= 0.001f || w <= 0.0f || h <= 0.0f:
+            return
+        if cachedClipPath == null:
+            cachedClipPath = Path()
+        if w != cachedClipW || h != cachedClipH || cornerRadius != cachedClipR:
+            cachedClipPath.reset()
+            cachedClipPath.addRoundRect(0.0f, 0.0f, w, h, cornerRadius, cornerRadius, Path.Direction.CW)
+            cachedClipW = w
+            cachedClipH = h
+            cachedClipR = cornerRadius
+        draw(canvas, w, h, density, color, cachedClipPath)

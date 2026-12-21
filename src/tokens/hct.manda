@@ -1,0 +1,530 @@
+package kora.tokens
+
+import:
+    java.lang.Math
+
+# Pure GL-26 CAM16 + HCT color appearance solver ported from androidx.compose.material3.internal.colorUtil
+# (Cam.android.kt, Frame.android.kt, CamUtils.android.kt, HCTSolver.android.kt)
+object HctColor:
+    static var initialized: bool = false
+    static var frameN: f64 = 0.0
+    static var frameAw: f64 = 0.0
+    static var frameNbb: f64 = 0.0
+    static var frameNcb: f64 = 0.0
+    static var frameC: f64 = 0.0
+    static var frameNc: f64 = 0.0
+    static var frameRgbD0: f64 = 0.0
+    static var frameRgbD1: f64 = 0.0
+    static var frameRgbD2: f64 = 0.0
+    static var frameFl: f64 = 0.0
+    static var frameZ: f64 = 0.0
+    static var tInnerCoeff: f64 = 0.0
+    static var acExponent: f64 = 0.0
+    static var criticalPlanes: [f64] = null
+
+    static const Y_FROM_LINRGB_R: f64 = 0.2126
+    static const Y_FROM_LINRGB_G: f64 = 0.7152
+    static const Y_FROM_LINRGB_B: f64 = 0.0722
+    static const WP_D65_X: f64 = 95.047
+    static const WP_D65_Y: f64 = 100.0
+    static const WP_D65_Z: f64 = 108.883
+
+    static fn ensureInit() -> void:
+        if initialized:
+            return
+        # Frame.Default: D65, adaptingLuminance = 200 / PI * Y(50) / 100, backgroundLstar = 50, surround = 2.0
+        val adaptingLum = ((200.0 / Math.PI) * yFromLstar(50.0)) / 100.0
+        val rW = (WP_D65_X * 0.401288) + (WP_D65_Y * 0.650173) + (WP_D65_Z * -0.051461)
+        val gW = (WP_D65_X * -0.250268) + (WP_D65_Y * 1.204414) + (WP_D65_Z * 0.045854)
+        val bW = (WP_D65_X * -0.002079) + (WP_D65_Y * 0.048952) + (WP_D65_Z * 0.953127)
+        val f = 0.8 + (2.0 / 10.0)
+        val c = 0.69
+        var d = f * (1.0 - ((1.0 / 3.6) * Math.exp((-adaptingLum - 42.0) / 92.0)))
+        if d > 1.0:
+            d = 1.0
+        elif d < 0.0:
+            d = 0.0
+        val nc = f
+        frameRgbD0 = (d * (100.0 / rW)) + 1.0 - d
+        frameRgbD1 = (d * (100.0 / gW)) + 1.0 - d
+        frameRgbD2 = (d * (100.0 / bW)) + 1.0 - d
+        val k = 1.0 / ((5.0 * adaptingLum) + 1.0)
+        val k4 = k * k * k * k
+        val k4F = 1.0 - k4
+        val fl = (k4 * adaptingLum) + (0.1 * k4F * k4F * Math.cbrt(5.0 * adaptingLum))
+        val n = yFromLstar(50.0) / WP_D65_Y
+        val z = 1.48 + Math.sqrt(n)
+        val nbb = 0.725 / Math.pow(n, 0.2)
+        val rAF = Math.pow((fl * frameRgbD0 * rW) / 100.0, 0.42)
+        val gAF = Math.pow((fl * frameRgbD1 * gW) / 100.0, 0.42)
+        val bAF = Math.pow((fl * frameRgbD2 * bW) / 100.0, 0.42)
+        val rA = (400.0 * rAF) / (rAF + 27.13)
+        val gA = (400.0 * gAF) / (gAF + 27.13)
+        val bA = (400.0 * bAF) / (bAF + 27.13)
+        frameN = n
+        frameAw = ((2.0 * rA) + gA + (0.05 * bA)) * nbb
+        frameNbb = nbb
+        frameNcb = nbb
+        frameC = c
+        frameNc = nc
+        frameFl = fl
+        frameZ = z
+        tInnerCoeff = 1.0 / Math.pow(1.64 - Math.pow(0.29, n), 0.73)
+        acExponent = (1.0 / c) / z
+        # Compute exact 255 critical planes (identical to HCTSolver.CRITICAL_PLANES: linearized((i + 0.5)))
+        val planes = [f64; 255]
+        var i = 0
+        while i < 255:
+            val srgb = ((i as f64) + 0.5) / 255.0
+            val lin = srgb <= 0.04045 ? (srgb / 12.92) : Math.pow((srgb + 0.055) / 1.055, 2.4)
+            planes[i] = lin * 100.0
+            i += 1
+        criticalPlanes = planes
+        initialized = true
+
+    static fn sanitizeDegrees(deg: f64) -> f64:
+        val r = deg % 360.0
+        return r < 0.0 ? (r + 360.0) : r
+
+    static fn sanitizeRadians(rad: f64) -> f64:
+        val twoPi = Math.PI * 2.0
+        return (rad + (Math.PI * 8.0)) % twoPi
+
+    static fn areInCyclicOrder(a: f64, b: f64, c: f64) -> bool:
+        val deltaAB = sanitizeRadians(b - a)
+        val deltaAC = sanitizeRadians(c - a)
+        return deltaAB < deltaAC
+
+    static fn signum(v: f64) -> f64 = v < 0.0 ? -1.0 : (v == 0.0 ? 0.0 : 1.0)
+
+    static fn linearized100(c255: i32) -> f64:
+        val n = (c255 as f64) / 255.0
+        if n <= 0.04045:
+            return (n / 12.92) * 100.0
+        return Math.pow((n + 0.055) / 1.055, 2.4) * 100.0
+
+    static fn trueDelinearized(rgbComp: f64) -> f64:
+        val n = rgbComp / 100.0
+        val d = n <= 0.0031308 ? (n * 12.92) : ((1.055 * Math.pow(n, 1.0 / 2.4)) - 0.055)
+        return d * 255.0
+
+    static fn delinearizeByte(rgbComp: f64) -> i32:
+        val n = rgbComp / 100.0
+        val d = n <= 0.0031308 ? (n * 12.92) : ((1.055 * Math.pow(n, 1.0 / 2.4)) - 0.055)
+        val rounded = Math.round(d * 255.0) as i32
+        return ColorArgb.clampByte(rounded)
+
+    static fn argbFromLinrgb(r: f64, g: f64, b: f64) -> i32:
+        return ColorArgb.packArgb(255, delinearizeByte(r), delinearizeByte(g), delinearizeByte(b))
+
+    static fn yFromLstar(lstar: f64) -> f64:
+        if lstar > 8.0:
+            val fy = (lstar + 16.0) / 116.0
+            return (fy * fy * fy) * 100.0
+        return (lstar / (24389.0 / 27.0)) * 100.0
+
+    static fn lstarFromY(y: f64) -> f64:
+        val yn = y / 100.0
+        val e = 216.0 / 24389.0
+        val kappa = 24389.0 / 27.0
+        if yn <= e:
+            return kappa * yn
+        return (116.0 * Math.cbrt(yn)) - 16.0
+
+    static fn argbFromLstar(lstar: f64) -> i32:
+        val fy = (lstar + 16.0) / 116.0
+        val fy3 = fy * fy * fy
+        val kappa = 24389.0 / 27.0
+        val eps = 216.0 / 24389.0
+        val y = lstar > 8.0 ? fy3 : (lstar / kappa)
+        val xz = fy3 > eps ? fy3 : (lstar / kappa)
+        val x = xz * WP_D65_X
+        val yy = y * WP_D65_Y
+        val z = xz * WP_D65_Z
+        val lr = (3.2413774792388685 * x) + (-1.5376652402851851 * yy) + (-0.49885366846268053 * z)
+        val lg = (-0.9691452513005321 * x) + (1.8758853451067872 * yy) + (0.04156585616912061 * z)
+        val lb = (0.05562093689691305 * x) + (-0.20395524564742123 * yy) + (1.0571799111220335 * z)
+        return argbFromLinrgb(lr, lg, lb)
+
+    static fn chromaticAdaptation(comp: f64) -> f64:
+        val af = Math.pow(Math.abs(comp), 0.42)
+        return (signum(comp) * 400.0 * af) / (af + 27.13)
+
+    static fn invChromaticAdaptation(adapted: f64) -> f64:
+        val aAbs = Math.abs(adapted)
+        val denom = 400.0 - aAbs
+        val raw = denom <= 0.0 ? 0.0 : ((27.13 * aAbs) / denom)
+        val base = raw < 0.0 ? 0.0 : raw
+        return signum(adapted) * Math.pow(base, 1.0 / 0.42)
+
+    static fn hueOf(lr: f64, lg: f64, lb: f64) -> f64:
+        val rD = (lr * 0.001200833568784504) + (lg * 0.002389694492170889) + (lb * 0.0002795742885861124)
+        val gD = (lr * 0.0005891086651375999) + (lg * 0.0029785502573438758) + (lb * 0.0003270666104008398)
+        val bD = (lr * 0.00010146692491640572) + (lg * 0.0005364214359186694) + (lb * 0.0032979401770712076)
+        val rA = chromaticAdaptation(rD)
+        val gA = chromaticAdaptation(gD)
+        val bA = chromaticAdaptation(bD)
+        val a = ((11.0 * rA) + (-12.0 * gA) + bA) / 11.0
+        val b = (rA + gA - (2.0 * bA)) / 9.0
+        return Math.atan2(b, a)
+
+    static fn findResultByJ(hueRad: f64, chroma: f64, y: f64) -> i32:
+        var j = Math.sqrt(y) * 11.0
+        val eHue = 0.25 * (Math.cos(hueRad + 2.0) + 3.8)
+        val p1 = eHue * (50000.0 / 13.0) * frameNc * frameNcb
+        val hSin = Math.sin(hueRad)
+        val hCos = Math.cos(hueRad)
+        var round = 0
+        while round <= 4:
+            val jNorm = j / 100.0
+            val alpha = (chroma == 0.0 || j == 0.0) ? 0.0 : (chroma / Math.sqrt(jNorm))
+            val t = Math.pow(alpha * tInnerCoeff, 1.0 / 0.9)
+            val ac = frameAw * Math.pow(jNorm, acExponent)
+            val p2 = ac / frameNbb
+            val num = 23.0 * (p2 + 0.305) * t
+            val den = (23.0 * p1) + (11.0 * t * hCos) + (108.0 * t * hSin)
+            val gamma = num / den
+            val a = gamma * hCos
+            val b = gamma * hSin
+            val rA = ((460.0 * p2) + (451.0 * a) + (288.0 * b)) / 1403.0
+            val gA = ((460.0 * p2) - (891.0 * a) - (261.0 * b)) / 1403.0
+            val bA = ((460.0 * p2) - (220.0 * a) - (6300.0 * b)) / 1403.0
+            val rC = invChromaticAdaptation(rA)
+            val gC = invChromaticAdaptation(gA)
+            val bC = invChromaticAdaptation(bA)
+            val lr = (rC * 1373.2198709594231) + (gC * -1100.4251190754821) + (bC * -7.278681089101213)
+            val lg = (rC * -271.815969077903) + (gC * 559.6580465940733) + (bC * -32.46047482791194)
+            val lb = (rC * 1.9622899599665666) + (gC * -57.173814538844006) + (bC * 308.7233197812385)
+            if lr < 0.0 || lg < 0.0 || lb < 0.0:
+                return 0
+            val fnj = (Y_FROM_LINRGB_R * lr) + (Y_FROM_LINRGB_G * lg) + (Y_FROM_LINRGB_B * lb)
+            if fnj <= 0.0:
+                return 0
+            if round == 4 || Math.abs(fnj - y) < 0.002:
+                if lr > 100.01 || lg > 100.01 || lb > 100.01:
+                    return 0
+                return argbFromLinrgb(lr, lg, lb)
+            j -= ((fnj - y) * j) / (2.0 * fnj)
+            round += 1
+        return 0
+
+    static fn coordOf(axis: i32, r: f64, g: f64, b: f64) -> f64:
+        if axis == 0:
+            return r
+        if axis == 1:
+            return g
+        return b
+
+    static fn intercept(src: f64, mid: f64, dst: f64) -> f64:
+        if dst == src:
+            return dst
+        return (mid - src) / (dst - src)
+
+    static fn clampPlane(idx: i32) -> i32 = idx < 0 ? 0 : (idx > 254 ? 254 : idx)
+
+    static fn edgeCoord(axis: i32, idx: i32, y: f64) -> f64:
+        val coordA = (idx % 4) <= 1 ? 0.0 : 100.0
+        val coordB = (idx % 2) == 0 ? 0.0 : 100.0
+        if idx < 4:
+            if axis == 0:
+                return (y - (coordA * Y_FROM_LINRGB_G) - (coordB * Y_FROM_LINRGB_B)) / Y_FROM_LINRGB_R
+            if axis == 1:
+                return coordA
+            return coordB
+        if idx < 8:
+            if axis == 0:
+                return coordB
+            if axis == 1:
+                return (y - (coordB * Y_FROM_LINRGB_R) - (coordA * Y_FROM_LINRGB_B)) / Y_FROM_LINRGB_G
+            return coordA
+        if axis == 0:
+            return coordA
+        if axis == 1:
+            return coordB
+        return (y - (coordA * Y_FROM_LINRGB_R) - (coordB * Y_FROM_LINRGB_G)) / Y_FROM_LINRGB_B
+
+    static fn bisectAxis(axis: i32, targetHue: f64, buf: [f64]) -> void:
+        val left = buf[axis]
+        val right = buf[3 + axis]
+        if left == right:
+            return
+        var lPlane = 0
+        var rPlane = 0
+        if left < right:
+            lPlane = Math.floor(trueDelinearized(left) - 0.5) as i32
+            rPlane = Math.ceil(trueDelinearized(right) - 0.5) as i32
+        else:
+            lPlane = Math.ceil(trueDelinearized(left) - 0.5) as i32
+            rPlane = Math.floor(trueDelinearized(right) - 0.5) as i32
+        val planes = criticalPlanes
+        var i = 0
+        while i <= 7:
+            if Math.abs(rPlane - lPlane) <= 1:
+                break
+            val mPlane = Math.floorDiv(lPlane + rPlane, 2)
+            val cp = planes[clampPlane(mPlane)]
+            val curL = buf[axis]
+            val curR = buf[3 + axis]
+            val t = intercept(curL, cp, curR)
+            val midR = buf[0] + ((buf[3] - buf[0]) * t)
+            val midG = buf[1] + ((buf[4] - buf[1]) * t)
+            val midB = buf[2] + ((buf[5] - buf[2]) * t)
+            val midHue = hueOf(midR, midG, midB)
+            if areInCyclicOrder(buf[6], targetHue, midHue):
+                buf[3] = midR
+                buf[4] = midG
+                buf[5] = midB
+                rPlane = mPlane
+            else:
+                buf[0] = midR
+                buf[1] = midG
+                buf[2] = midB
+                buf[6] = midHue
+                lPlane = mPlane
+            i += 1
+
+    static fn bisectToLimit(y: f64, targetHue: f64) -> i32:
+        # buf: [leftR, leftG, leftB, rightR, rightG, rightB, leftHue, rightHue]
+        val buf = [f64; 8]
+        var hasInit = false
+        var uncut = true
+        var n = 0
+        while n <= 11:
+            val midR = edgeCoord(0, n, y)
+            val midG = edgeCoord(1, n, y)
+            val midB = edgeCoord(2, n, y)
+            val bounded = midR >= 0.0 && midR <= 100.0 && midG >= 0.0 && midG <= 100.0 && midB >= 0.0 && midB <= 100.0
+            if bounded:
+                val midHue = hueOf(midR, midG, midB)
+                if !hasInit:
+                    buf[0] = midR
+                    buf[1] = midG
+                    buf[2] = midB
+                    buf[3] = midR
+                    buf[4] = midG
+                    buf[5] = midB
+                    buf[6] = midHue
+                    buf[7] = midHue
+                    hasInit = true
+                elif uncut || areInCyclicOrder(buf[6], midHue, buf[7]):
+                    uncut = false
+                    if areInCyclicOrder(buf[6], targetHue, midHue):
+                        buf[3] = midR
+                        buf[4] = midG
+                        buf[5] = midB
+                        buf[7] = midHue
+                    else:
+                        buf[0] = midR
+                        buf[1] = midG
+                        buf[2] = midB
+                        buf[6] = midHue
+            n += 1
+        bisectAxis(0, targetHue, buf)
+        bisectAxis(1, targetHue, buf)
+        bisectAxis(2, targetHue, buf)
+        return argbFromLinrgb((buf[0] + buf[3]) * 0.5, (buf[1] + buf[4]) * 0.5, (buf[2] + buf[5]) * 0.5)
+
+    static fn hctToArgb(hue: f32, chroma: f32, tone: f32) -> i32:
+        ensureInit()
+        val hd = hue as f64
+        val cd = chroma as f64
+        val ld = tone as f64
+        if cd < 0.0001 || ld < 0.0001 || ld > 99.9999:
+            return argbFromLstar(ld < 0.0 ? 0.0 : (ld > 100.0 ? 100.0 : ld))
+        val hueRad = Math.toRadians(sanitizeDegrees(hd))
+        val y = yFromLstar(ld)
+        val exact = findResultByJ(hueRad, cd, y)
+        if exact != 0:
+            return exact
+        return bisectToLimit(y, hueRad)
+
+    static fn argbToHue(argb: i32) -> f32:
+        ensureInit()
+        val red = linearized100((argb >>> 16) & 0xFF)
+        val green = linearized100((argb >>> 8) & 0xFF)
+        val blue = linearized100(argb & 0xFF)
+        val x = (red * 0.41233895) + (green * 0.35762064) + (blue * 0.18051042)
+        val y = (red * 0.2126) + (green * 0.7152) + (blue * 0.0722)
+        val z = (red * 0.01932141) + (green * 0.11916382) + (blue * 0.95034478)
+        val rT = (x * 0.401288) + (y * 0.650173) + (z * -0.051461)
+        val gT = (x * -0.250268) + (y * 1.204414) + (z * 0.045854)
+        val bT = (x * -0.002079) + (y * 0.048952) + (z * 0.953127)
+        val rD = frameRgbD0 * rT
+        val gD = frameRgbD1 * gT
+        val bD = frameRgbD2 * bT
+        val rAF = Math.pow((frameFl * Math.abs(rD)) / 100.0, 0.42)
+        val gAF = Math.pow((frameFl * Math.abs(gD)) / 100.0, 0.42)
+        val bAF = Math.pow((frameFl * Math.abs(bD)) / 100.0, 0.42)
+        val rA = (signum(rD) * 400.0 * rAF) / (rAF + 27.13)
+        val gA = (signum(gD) * 400.0 * gAF) / (gAF + 27.13)
+        val bA = (signum(bD) * 400.0 * bAF) / (bAF + 27.13)
+        val a = ((11.0 * rA) + (-12.0 * gA) + bA) / 11.0
+        val b = (rA + gA - (2.0 * bA)) / 9.0
+        val atanDeg = (Math.atan2(b, a) * 180.0) / Math.PI
+        return sanitizeDegrees(atanDeg) as f32
+
+    static fn argbToChroma(argb: i32) -> f32:
+        ensureInit()
+        val red = linearized100((argb >>> 16) & 0xFF)
+        val green = linearized100((argb >>> 8) & 0xFF)
+        val blue = linearized100(argb & 0xFF)
+        val x = (red * 0.41233895) + (green * 0.35762064) + (blue * 0.18051042)
+        val y = (red * 0.2126) + (green * 0.7152) + (blue * 0.0722)
+        val z = (red * 0.01932141) + (green * 0.11916382) + (blue * 0.95034478)
+        val rT = (x * 0.401288) + (y * 0.650173) + (z * -0.051461)
+        val gT = (x * -0.250268) + (y * 1.204414) + (z * 0.045854)
+        val bT = (x * -0.002079) + (y * 0.048952) + (z * 0.953127)
+        val rD = frameRgbD0 * rT
+        val gD = frameRgbD1 * gT
+        val bD = frameRgbD2 * bT
+        val rAF = Math.pow((frameFl * Math.abs(rD)) / 100.0, 0.42)
+        val gAF = Math.pow((frameFl * Math.abs(gD)) / 100.0, 0.42)
+        val bAF = Math.pow((frameFl * Math.abs(bD)) / 100.0, 0.42)
+        val rA = (signum(rD) * 400.0 * rAF) / (rAF + 27.13)
+        val gA = (signum(gD) * 400.0 * gAF) / (gAF + 27.13)
+        val bA = (signum(bD) * 400.0 * bAF) / (bAF + 27.13)
+        val a = ((11.0 * rA) + (-12.0 * gA) + bA) / 11.0
+        val b = (rA + gA - (2.0 * bA)) / 9.0
+        val u = ((20.0 * rA) + (20.0 * gA) + (21.0 * bA)) / 20.0
+        val p2 = ((40.0 * rA) + (20.0 * gA) + bA) / 20.0
+        val atanDeg = (Math.atan2(b, a) * 180.0) / Math.PI
+        val hue = sanitizeDegrees(atanDeg)
+        val ac = p2 * frameNbb
+        val acRatio = ac / frameAw
+        val j = acRatio <= 0.0 ? 0.0 : (100.0 * Math.pow(acRatio, frameC * frameZ))
+        val huePrime = hue < 20.14 ? (hue + 360.0) : hue
+        val eHue = 0.25 * (Math.cos(((huePrime * Math.PI) / 180.0) + 2.0) + 3.8)
+        val p1 = (50000.0 / 13.0) * eHue * frameNc * frameNcb
+        val t = (p1 * Math.sqrt((a * a) + (b * b))) / (u + 0.305)
+        val alpha = Math.pow(t, 0.9) * Math.pow(1.64 - Math.pow(0.29, frameN), 0.73)
+        return (alpha * Math.sqrt(j / 100.0)) as f32
+
+    static fn argbToTone(argb: i32) -> f32:
+        val red = linearized100((argb >>> 16) & 0xFF)
+        val green = linearized100((argb >>> 8) & 0xFF)
+        val blue = linearized100(argb & 0xFF)
+        val y = (red * 0.2126) + (green * 0.7152) + (blue * 0.0722)
+        return lstarFromY(y) as f32
+
+    static fn lerpContrast(stdVal: f32, medVal: f32, highVal: f32, contrastLevel: f32) -> f32:
+        val c = contrastLevel < 0.0f ? 0.0f : (contrastLevel > 1.0f ? 1.0f : contrastLevel)
+        if c <= 0.5f:
+            return stdVal + ((medVal - stdVal) * (c * 2.0f))
+        return medVal + ((highVal - medVal) * ((c - 0.5f) * 2.0f))
+
+    static fn schemeFromSeed(seedArgb: i32, dark: bool, contrastLevel: f32 = 0.0f) -> ColorScheme:
+        val hue = argbToHue(seedArgb)
+        val c = contrastLevel < 0.0f ? 0.0f : (contrastLevel > 1.0f ? 1.0f : contrastLevel)
+        # Fixed TonalSpot palette chromas per Material Color Utilities spec.
+        val pChroma = 36.0f
+        val sChroma = 16.0f
+        val tHue = sanitizeDegrees((hue + 60.0f) as f64) as f32
+        val tChroma = 24.0f
+        val nChroma = 6.0f
+        val nvChroma = 8.0f
+        val errHue = 25.0f
+        val errChroma = 84.0f
+        val s = ColorScheme()
+        if dark:
+            val pTone = lerpContrast(80.0f, 85.0f, 95.0f, c)
+            val onPTone = lerpContrast(20.0f, 15.0f, 0.0f, c)
+            val pcTone = c >= 0.5f ? (65.0f + ((85.0f - 65.0f) * ((c - 0.5f) * 2.0f))) : (30.0f + (c * 16.0f))
+            val onPcTone = c >= 0.5f ? 0.0f : 90.0f
+            val onSurfTone = lerpContrast(90.0f, 95.0f, 100.0f, c)
+            val onSurfVarTone = lerpContrast(80.0f, 85.0f, 95.0f, c)
+            val outTone = lerpContrast(60.0f, 70.0f, 90.0f, c)
+            val outVarTone = lerpContrast(30.0f, 50.0f, 70.0f, c)
+            s.primary = hctToArgb(hue, pChroma, pTone)
+            s.onPrimary = hctToArgb(hue, pChroma, onPTone)
+            s.primaryContainer = hctToArgb(hue, pChroma, pcTone)
+            s.onPrimaryContainer = hctToArgb(hue, pChroma, onPcTone)
+            s.inversePrimary = hctToArgb(hue, pChroma, 40.0f)
+            s.secondary = hctToArgb(hue, sChroma, pTone)
+            s.onSecondary = hctToArgb(hue, sChroma, onPTone)
+            s.secondaryContainer = hctToArgb(hue, sChroma, pcTone)
+            s.onSecondaryContainer = hctToArgb(hue, sChroma, onPcTone)
+            s.tertiary = hctToArgb(tHue, tChroma, pTone)
+            s.onTertiary = hctToArgb(tHue, tChroma, onPTone)
+            s.tertiaryContainer = hctToArgb(tHue, tChroma, pcTone)
+            s.onTertiaryContainer = hctToArgb(tHue, tChroma, onPcTone)
+            s.background = hctToArgb(hue, nChroma, 6.0f)
+            s.onBackground = hctToArgb(hue, nChroma, onSurfTone)
+            s.surface = hctToArgb(hue, nChroma, 6.0f)
+            s.onSurface = hctToArgb(hue, nChroma, onSurfTone)
+            s.surfaceVariant = hctToArgb(hue, nvChroma, 30.0f)
+            s.onSurfaceVariant = hctToArgb(hue, nvChroma, onSurfVarTone)
+            s.surfaceTint = s.primary
+            s.inverseSurface = hctToArgb(hue, nChroma, 90.0f)
+            s.inverseOnSurface = hctToArgb(hue, nChroma, 20.0f)
+            s.error = hctToArgb(errHue, errChroma, pTone)
+            s.onError = hctToArgb(errHue, errChroma, onPTone)
+            s.errorContainer = hctToArgb(errHue, errChroma, pcTone)
+            s.onErrorContainer = hctToArgb(errHue, errChroma, onPcTone)
+            s.outline = hctToArgb(hue, nvChroma, outTone)
+            s.outlineVariant = hctToArgb(hue, nvChroma, outVarTone)
+            s.scrim = 0xFF000000
+            s.surfaceBright = hctToArgb(hue, nChroma, 24.0f)
+            s.surfaceDim = hctToArgb(hue, nChroma, 6.0f)
+            s.surfaceContainerLowest = hctToArgb(hue, nChroma, 4.0f)
+            s.surfaceContainerLow = hctToArgb(hue, nChroma, 10.0f)
+            s.surfaceContainer = hctToArgb(hue, nChroma, 12.0f)
+            s.surfaceContainerHigh = hctToArgb(hue, nChroma, 17.0f)
+            s.surfaceContainerHighest = hctToArgb(hue, nChroma, 22.0f)
+        else:
+            val pTone = lerpContrast(40.0f, 30.0f, 20.0f, c)
+            val pcTone = c >= 0.5f ? (45.0f + ((30.0f - 45.0f) * ((c - 0.5f) * 2.0f))) : (90.0f - (c * 20.0f))
+            val onPcTone = c >= 0.5f ? 100.0f : 10.0f
+            val onSurfTone = lerpContrast(10.0f, 5.0f, 0.0f, c)
+            val onSurfVarTone = lerpContrast(30.0f, 20.0f, 10.0f, c)
+            val outTone = lerpContrast(50.0f, 40.0f, 20.0f, c)
+            val outVarTone = lerpContrast(80.0f, 50.0f, 30.0f, c)
+            s.primary = hctToArgb(hue, pChroma, pTone)
+            s.onPrimary = 0xFFFFFFFF
+            s.primaryContainer = hctToArgb(hue, pChroma, pcTone)
+            s.onPrimaryContainer = c >= 0.5f ? 0xFFFFFFFF : hctToArgb(hue, pChroma, onPcTone)
+            s.inversePrimary = hctToArgb(hue, pChroma, 80.0f)
+            s.secondary = hctToArgb(hue, sChroma, pTone)
+            s.onSecondary = 0xFFFFFFFF
+            s.secondaryContainer = hctToArgb(hue, sChroma, pcTone)
+            s.onSecondaryContainer = c >= 0.5f ? 0xFFFFFFFF : hctToArgb(hue, sChroma, onPcTone)
+            s.tertiary = hctToArgb(tHue, tChroma, pTone)
+            s.onTertiary = 0xFFFFFFFF
+            s.tertiaryContainer = hctToArgb(tHue, tChroma, pcTone)
+            s.onTertiaryContainer = c >= 0.5f ? 0xFFFFFFFF : hctToArgb(tHue, tChroma, onPcTone)
+            s.background = hctToArgb(hue, nChroma, 98.0f)
+            s.onBackground = hctToArgb(hue, nChroma, onSurfTone)
+            s.surface = hctToArgb(hue, nChroma, 98.0f)
+            s.onSurface = hctToArgb(hue, nChroma, onSurfTone)
+            s.surfaceVariant = hctToArgb(hue, nvChroma, 90.0f)
+            s.onSurfaceVariant = hctToArgb(hue, nvChroma, onSurfVarTone)
+            s.surfaceTint = s.primary
+            s.inverseSurface = hctToArgb(hue, nChroma, 20.0f)
+            s.inverseOnSurface = hctToArgb(hue, nChroma, 95.0f)
+            s.error = hctToArgb(errHue, errChroma, pTone)
+            s.onError = 0xFFFFFFFF
+            s.errorContainer = hctToArgb(errHue, errChroma, pcTone)
+            s.onErrorContainer = c >= 0.5f ? 0xFFFFFFFF : hctToArgb(errHue, errChroma, onPcTone)
+            s.outline = hctToArgb(hue, nvChroma, outTone)
+            s.outlineVariant = hctToArgb(hue, nvChroma, outVarTone)
+            s.scrim = 0xFF000000
+            s.surfaceBright = hctToArgb(hue, nChroma, 98.0f)
+            s.surfaceDim = hctToArgb(hue, nChroma, 87.0f)
+            s.surfaceContainerLowest = 0xFFFFFFFF
+            s.surfaceContainerLow = hctToArgb(hue, nChroma, 96.0f)
+            s.surfaceContainer = hctToArgb(hue, nChroma, 94.0f)
+            s.surfaceContainerHigh = hctToArgb(hue, nChroma, 92.0f)
+            s.surfaceContainerHighest = hctToArgb(hue, nChroma, 90.0f)
+        # Fixed roles stay identical across light and dark modes
+        s.primaryFixed = hctToArgb(hue, pChroma, 90.0f)
+        s.primaryFixedDim = hctToArgb(hue, pChroma, 80.0f)
+        s.onPrimaryFixed = hctToArgb(hue, pChroma, 10.0f)
+        s.onPrimaryFixedVariant = hctToArgb(hue, pChroma, 30.0f)
+        s.secondaryFixed = hctToArgb(hue, sChroma, 90.0f)
+        s.secondaryFixedDim = hctToArgb(hue, sChroma, 80.0f)
+        s.onSecondaryFixed = hctToArgb(hue, sChroma, 10.0f)
+        s.onSecondaryFixedVariant = hctToArgb(hue, sChroma, 30.0f)
+        s.tertiaryFixed = hctToArgb(tHue, tChroma, 90.0f)
+        s.tertiaryFixedDim = hctToArgb(tHue, tChroma, 80.0f)
+        s.onTertiaryFixed = hctToArgb(tHue, tChroma, 10.0f)
+        s.onTertiaryFixedVariant = hctToArgb(tHue, tChroma, 30.0f)
+        return s

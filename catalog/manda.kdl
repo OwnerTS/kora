@@ -1,0 +1,18 @@
+project "kora/catalog" version="1.0.0" {
+    sources "src" "../src"
+
+    plugin "../plugin/target/wasm32-wasip2/release/kora_plugin.wasm" {
+        abi 1
+        phases "map-foreign" "frontend" "check" "lower" "pack"
+        attrs "kora_component" "kora_state" "kora_preview" "kora_draw" "kora_measure" "kora_frame_hot" "kora_error_boundary"
+        file-exts ".kora"
+        options "previews" "strict-tokens" "error-boundaries"
+        needs "sdk-read" "manifest-emit" "res-emit"
+    }
+
+    app "dev.kora.catalog" label="Kora MD3e Catalog" version-code=1 version-name="1.0.0" {
+        min-sdk 31
+        target-sdk 36
+        output "../dist/kora_catalog.apk"
+    }
+}

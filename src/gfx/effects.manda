@@ -1,0 +1,164 @@
+package kora.gfx
+
+import:
+    android.graphics: ColorMatrix, ColorMatrixColorFilter, Outline, RenderEffect, RenderNode, Shader
+    kora.tokens.ColorArgb
+
+# API 31+ hardware graphics effects and RenderNode shadow/outline helpers.
+# Fixed-size descriptor caches avoid per-frame RenderEffect/ColorMatrix/Outline churn
+# and allow HWUI to short-circuit identical RenderNode.setRenderEffect calls by pointer.
+object RenderEffects:
+    static const BLUR_CACHE_CAP: i32 = 16
+    static const SAT_CACHE_CAP: i32 = 8
+    static const GLASS_CACHE_CAP: i32 = 8
+
+    static var blurRxQ: [i32] = [i32; 16]
+    static var blurRyQ: [i32] = [i32; 16]
+    static var blurMode: [i32] = [i32; 16]
+    static var blurEffects: [RenderEffect] = [RenderEffect; 16]
+    static var blurNext: i32 = 0
+
+    static var satQ: [i32] = [i32; 8]
+    static var satEffects: [RenderEffect] = [RenderEffect; 8]
+    static var satNext: i32 = 0
+    static var scratchColorMatrix: ColorMatrix = null
+
+    static var glassBlurQ: [i32] = [i32; 8]
+    static var glassSatQ: [i32] = [i32; 8]
+    static var glassEffects: [RenderEffect] = [RenderEffect; 8]
+    static var glassNext: i32 = 0
+
+    static var scratchOutline: Outline = null
+
+    static fn isFiniteF32(v: f32) -> bool = (v - v) == 0.0f
+
+    static fn quantizeQuarterPx(r: f32) -> i32:
+        val safe = (isFiniteF32(r) && r > 0.01f) ? r : 0.01f
+        return ((safe * 4.0f) + 0.5f) as i32
+
+    static fn quantizeHundredth(v: f32) -> i32:
+        val safe = isFiniteF32(v) ? v : 1.0f
+        if safe >= 0.0f:
+            return ((safe * 100.0f) + 0.5f) as i32
+        return ((safe * 100.0f) - 0.5f) as i32
+
+    static fn createBlurWithMode(radiusX: f32, radiusY: f32, modeId: i32, tileMode: Shader.TileMode) -> RenderEffect:
+        val rxQ = quantizeQuarterPx(radiusX)
+        val ryQ = quantizeQuarterPx(radiusY)
+        var i = 0
+        while i < BLUR_CACHE_CAP:
+            val cached = blurEffects[i]
+            if cached != null && blurRxQ[i] == rxQ && blurRyQ[i] == ryQ && blurMode[i] == modeId:
+                return cached
+            i += 1
+        val rx = (rxQ as f32) * 0.25f
+        val ry = (ryQ as f32) * 0.25f
+        val safeRx = rx < 0.01f ? 0.01f : rx
+        val safeRy = ry < 0.01f ? 0.01f : ry
+        val fx = RenderEffect.createBlurEffect(safeRx, safeRy, tileMode)
+        val slot = blurNext
+        blurRxQ[slot] = rxQ
+        blurRyQ[slot] = ryQ
+        blurMode[slot] = modeId
+        blurEffects[slot] = fx
+        blurNext = (slot + 1) & 15
+        return fx
+
+    static fn createBlur(radiusX: f32, radiusY: f32) -> RenderEffect:
+        return createBlurWithMode(radiusX, radiusY, 0, Shader.TileMode.CLAMP)
+
+    static fn createBlurDecal(radiusX: f32, radiusY: f32) -> RenderEffect:
+        return createBlurWithMode(radiusX, radiusY, 1, Shader.TileMode.DECAL)
+
+    static fn createChain(outer: RenderEffect, inner: RenderEffect) -> RenderEffect:
+        if outer == null:
+            return inner
+        if inner == null:
+            return outer
+        return RenderEffect.createChainEffect(outer, inner)
+
+    static fn createOffset(dx: f32, dy: f32) -> RenderEffect:
+        return RenderEffect.createOffsetEffect(dx, dy)
+
+    static fn createSaturation(sat: f32) -> RenderEffect:
+        val q = quantizeHundredth(sat)
+        var i = 0
+        while i < SAT_CACHE_CAP:
+            val cached = satEffects[i]
+            if cached != null && satQ[i] == q:
+                return cached
+            i += 1
+        if scratchColorMatrix == null:
+            scratchColorMatrix = ColorMatrix()
+        scratchColorMatrix.setSaturation((q as f32) * 0.01f)
+        val fx = RenderEffect.createColorFilterEffect(ColorMatrixColorFilter(scratchColorMatrix))
+        val slot = satNext
+        satQ[slot] = q
+        satEffects[slot] = fx
+        satNext = (slot + 1) & 7
+        return fx
+
+    static fn applyBlur(node: RenderNode, radiusPx: f32) -> void:
+        if node == null:
+            return
+        if !isFiniteF32(radiusPx) || radiusPx <= 0.1f:
+            node.setRenderEffect(null)
+            return
+        node.setRenderEffect(createBlur(radiusPx, radiusPx))
+
+    static fn applyGlassEffect(node: RenderNode, blurPx: f32, saturation: f32) -> void:
+        if node == null:
+            return
+        val hasBlur = isFiniteF32(blurPx) && blurPx > 0.1f
+        val safeSat = isFiniteF32(saturation) ? saturation : 1.0f
+        val satDiff = safeSat - 1.0f
+        val absSatDiff = satDiff < 0.0f ? -satDiff : satDiff
+        val hasSat = absSatDiff > 0.005f
+        if !hasBlur && !hasSat:
+            node.setRenderEffect(null)
+            return
+        if !hasBlur:
+            node.setRenderEffect(createSaturation(safeSat))
+            return
+        if !hasSat:
+            node.setRenderEffect(createBlur(blurPx, blurPx))
+            return
+        val bq = quantizeQuarterPx(blurPx)
+        val sq = quantizeHundredth(safeSat)
+        var i = 0
+        while i < GLASS_CACHE_CAP:
+            val cached = glassEffects[i]
+            if cached != null && glassBlurQ[i] == bq && glassSatQ[i] == sq:
+                node.setRenderEffect(cached)
+                return
+            i += 1
+        val blur = createBlur(blurPx, blurPx)
+        val sat = createSaturation(safeSat)
+        val chained = createChain(sat, blur)
+        val slot = glassNext
+        glassBlurQ[slot] = bq
+        glassSatQ[slot] = sq
+        glassEffects[slot] = chained
+        glassNext = (slot + 1) & 7
+        node.setRenderEffect(chained)
+
+    static fn clearEffect(node: RenderNode) -> void:
+        if node != null:
+            node.setRenderEffect(null)
+
+    static fn configureElevation(node: RenderNode, w: i32, h: i32, cornerRadius: f32, elevationPx: f32, shadowColor: i32, clip: bool) -> void:
+        if node == null:
+            return
+        if scratchOutline == null:
+            scratchOutline = Outline()
+        val safeW = w < 0 ? 0 : w
+        val safeH = h < 0 ? 0 : h
+        val safeR = (isFiniteF32(cornerRadius) && cornerRadius > 0.0f) ? cornerRadius : 0.0f
+        val safeElev = (isFiniteF32(elevationPx) && elevationPx > 0.0f) ? elevationPx : 0.0f
+        scratchOutline.setRoundRect(0, 0, safeW, safeH, safeR)
+        scratchOutline.setAlpha(1.0f)
+        node.setOutline(scratchOutline)
+        node.setClipToOutline(clip)
+        node.setElevation(safeElev)
+        node.setAmbientShadowColor(ColorArgb.withAlpha(shadowColor, 0.28f))
+        node.setSpotShadowColor(ColorArgb.withAlpha(shadowColor, 0.42f))

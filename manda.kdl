@@ -1,0 +1,13 @@
+package "kora/framework" version="1.0.0" {
+    sources "src"
+    exports "kora"
+
+    plugin "plugin/target/wasm32-wasip2/release/kora_plugin.wasm" {
+        abi 1
+        phases "map-foreign" "frontend" "check" "lower" "pack"
+        attrs "kora_component" "kora_state" "kora_preview" "kora_draw" "kora_measure" "kora_frame_hot" "kora_error_boundary"
+        file-exts ".kora"
+        options "previews" "strict-tokens" "error-boundaries"
+        needs "sdk-read" "manifest-emit" "res-emit"
+    }
+}

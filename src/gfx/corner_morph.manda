@@ -1,0 +1,240 @@
+package kora.gfx
+
+import:
+    java.lang.Math
+
+# Momentum-reversing 4-corner radius morph ported from AnimatedShape.kt
+# plus MD3e optical horizontal centering offset.
+class CornerMorphState:
+    var startTL: f32 = 0.0f
+    var startTR: f32 = 0.0f
+    var startBR: f32 = 0.0f
+    var startBL: f32 = 0.0f
+    var targetTL: f32 = 0.0f
+    var targetTR: f32 = 0.0f
+    var targetBR: f32 = 0.0f
+    var targetBL: f32 = 0.0f
+    var curTL: f32 = 0.0f
+    var curTR: f32 = 0.0f
+    var curBR: f32 = 0.0f
+    var curBL: f32 = 0.0f
+    var progress: f32 = 1.0f
+    var velocity: f32 = 0.0f
+    var stiffness: f32 = 800.0f
+    var dampingRatio: f32 = 0.6f
+    var cachedProgress: f32 = -999.0f
+
+    init(tl: f32, tr: f32, br: f32, bl: f32, stiffness: f32, dampingRatio: f32):
+        self.startTL = tl
+        self.startTR = tr
+        self.startBR = br
+        self.startBL = bl
+        self.targetTL = tl
+        self.targetTR = tr
+        self.targetBR = br
+        self.targetBL = bl
+        self.curTL = tl
+        self.curTR = tr
+        self.curBR = br
+        self.curBL = bl
+        self.stiffness = stiffness
+        self.dampingRatio = dampingRatio
+        self.progress = 1.0f
+        self.velocity = 0.0f
+        self.cachedProgress = 1.0f
+
+    static fn uniform(r: f32, stiffness: f32, dampingRatio: f32) -> CornerMorphState:
+        return CornerMorphState(r, r, r, r, stiffness, dampingRatio)
+
+    fn matchesTarget(tl: f32, tr: f32, br: f32, bl: f32) -> bool:
+        return targetTL == tl && targetTR == tr && targetBR == br && targetBL == bl
+
+    fn matchesStart(tl: f32, tr: f32, br: f32, bl: f32) -> bool:
+        return startTL == tl && startTR == tr && startBR == br && startBL == bl
+
+    fn snapTo(tl: f32, tr: f32, br: f32, bl: f32) -> void:
+        startTL = tl
+        startTR = tr
+        startBR = br
+        startBL = bl
+        targetTL = tl
+        targetTR = tr
+        targetBR = br
+        targetBL = bl
+        curTL = tl
+        curTR = tr
+        curBR = br
+        curBL = bl
+        progress = 1.0f
+        velocity = 0.0f
+        cachedProgress = 1.0f
+
+    fn setTarget(tl: f32, tr: f32, br: f32, bl: f32) -> void:
+        if matchesTarget(tl, tr, br, bl):
+            return
+        if matchesStart(tl, tr, br, bl):
+            # Reversed before settling: flip start/target and invert velocity to keep momentum!
+            val oldStartTL = startTL
+            val oldStartTR = startTR
+            val oldStartBR = startBR
+            val oldStartBL = startBL
+            startTL = targetTL
+            startTR = targetTR
+            startBR = targetBR
+            startBL = targetBL
+            targetTL = oldStartTL
+            targetTR = oldStartTR
+            targetBR = oldStartBR
+            targetBL = oldStartBL
+            progress = 1.0f - progress
+            velocity = -velocity
+            cachedProgress = -999.0f
+            updateCached()
+            return
+        # Freeze the currently visible morphed corners to avoid nesting/jumps
+        updateCached()
+        if progress == 1.0f:
+            startTL = targetTL
+            startTR = targetTR
+            startBR = targetBR
+            startBL = targetBL
+        elif progress != 0.0f:
+            startTL = curTL
+            startTR = curTR
+            startBR = curBR
+            startBL = curBL
+        targetTL = tl
+        targetTR = tr
+        targetBR = br
+        targetBL = bl
+        progress = 0.0f
+        cachedProgress = -999.0f
+        updateCached()
+
+    fn updateCached() -> void:
+        if progress == cachedProgress:
+            return
+        val p = progress
+        curTL = startTL + ((targetTL - startTL) * p)
+        curTR = startTR + ((targetTR - startTR) * p)
+        curBR = startBR + ((targetBR - startBR) * p)
+        curBL = startBL + ((targetBL - startBL) * p)
+        if curTL < 0.0f:
+            curTL = 0.0f
+        if curTR < 0.0f:
+            curTR = 0.0f
+        if curBR < 0.0f:
+            curBR = 0.0f
+        if curBL < 0.0f:
+            curBL = 0.0f
+        cachedProgress = p
+
+    # Exact analytical damped harmonic oscillator step (mirrors SpringSimulation.kt)
+    fn step(dtSec: f32) -> bool:
+        if (progress - progress) != 0.0f || (velocity - velocity) != 0.0f:
+            progress = 1.0f
+            velocity = 0.0f
+            updateCached()
+            return false
+        if !isAnimating():
+            progress = 1.0f
+            velocity = 0.0f
+            updateCached()
+            return false
+        if (dtSec - dtSec) != 0.0f || !(dtSec > 0.0f):
+            return true
+        val disp = (progress - 1.0f) as f64
+        val v0 = velocity as f64
+        var k: f64 = ((stiffness - stiffness) == 0.0f && stiffness > 0.0f) ? (stiffness as f64) : 800.0
+        if k < 1.0e-4:
+            k = 1.0e-4
+        elif k > 1.0e8:
+            k = 1.0e8
+        var dr: f64 = ((dampingRatio - dampingRatio) == 0.0f && dampingRatio >= 0.0f) ? (dampingRatio as f64) : 0.6
+        if dr > 100.0:
+            dr = 100.0
+        val omega = Math.sqrt(k)
+        val dt = dtSec as f64
+        val drDiff = dr - 1.0
+        val absDrDiff = drDiff < 0.0 ? -drDiff : drDiff
+        var nextDisp = 0.0
+        var nextVel = 0.0
+        if absDrDiff <= 1.0e-4:
+            val cA = disp
+            val cB = v0 + (omega * disp)
+            val e = Math.exp(-omega * dt)
+            val inner = cA + (cB * dt)
+            nextDisp = inner * e
+            nextVel = (cB - (omega * inner)) * e
+        elif dr > 1.0:
+            val rad = Math.sqrt((dr * dr) - 1.0)
+            val sum = dr + rad
+            val gammaMinus = -omega * sum
+            val gammaPlus = -omega / sum
+            val cB = ((gammaMinus * disp) - v0) / (gammaMinus - gammaPlus)
+            val cA = disp - cB
+            val eMinus = Math.exp(gammaMinus * dt)
+            val ePlus = Math.exp(gammaPlus * dt)
+            nextDisp = (cA * eMinus) + (cB * ePlus)
+            nextVel = (cA * gammaMinus * eMinus) + (cB * gammaPlus * ePlus)
+        else:
+            val omegaD = omega * Math.sqrt(1.0 - (dr * dr))
+            val cosT = Math.cos(omegaD * dt)
+            val sinT = Math.sin(omegaD * dt)
+            val r = -dr * omega
+            val e = Math.exp(r * dt)
+            val cB = (v0 - (r * disp)) / omegaD
+            nextDisp = e * ((disp * cosT) + (cB * sinT))
+            nextVel = (nextDisp * r) + (e * (((-disp * omegaD) * sinT) + ((cB * omegaD) * cosT)))
+        val nextP = (1.0 + nextDisp) as f32
+        val nextV = nextVel as f32
+        if (nextP - nextP) != 0.0f || (nextV - nextV) != 0.0f || (Math.abs(nextDisp) < 0.001 && Math.abs(nextVel) < 0.01):
+            progress = 1.0f
+            velocity = 0.0f
+            updateCached()
+            return false
+        progress = nextP
+        velocity = nextV
+        updateCached()
+        return true
+
+    fn isAnimating() -> bool:
+        if (progress - progress) != 0.0f || (velocity - velocity) != 0.0f:
+            return false
+        val diff = progress - 1.0f
+        val absD = diff < 0.0f ? -diff : diff
+        val absV = velocity < 0.0f ? -velocity : velocity
+        return absD >= 0.001f || absV >= 0.01f
+
+    fn writeRadii(outArr: [f32]) -> void:
+        if outArr == null || outArr.length < 8:
+            return
+        updateCached()
+        outArr[0] = curTL
+        outArr[1] = curTL
+        outArr[2] = curTR
+        outArr[3] = curTR
+        outArr[4] = curBR
+        outArr[5] = curBR
+        outArr[6] = curBL
+        outArr[7] = curBL
+
+    fn opticalOffset(w: f32, h: f32) -> f32:
+        updateCached()
+        return CornerMorphState.opticalCenterOffset(w, h, curTL, curTR, curBR, curBL)
+
+    # Exact MD3e horizontal optical centering formula from AnimatedShape.kt:
+    # 0.11f * (((tl + bl) / 2) - ((tr + br) / 2)) with corners clamped to [0, h / 2].
+    static fn opticalCenterOffset(w: f32, h: f32, tl: f32, tr: f32, br: f32, bl: f32) -> f32:
+        val maxR = h * 0.5f
+        val minW = w * 0.5f
+        val limit = maxR < minW ? maxR : minW
+        val ctl = tl < 0.0f ? 0.0f : (tl > limit ? limit : tl)
+        val ctr = tr < 0.0f ? 0.0f : (tr > limit ? limit : tr)
+        val cbr = br < 0.0f ? 0.0f : (br > limit ? limit : br)
+        val cbl = bl < 0.0f ? 0.0f : (bl > limit ? limit : bl)
+        return 0.11f * (((ctl + cbl) * 0.5f) - ((ctr + cbr) * 0.5f))
+
+    static fn opticalInnerRadius(outerDp: f32, paddingDp: f32) -> f32:
+        val r = outerDp - paddingDp
+        return r > 0.0f ? r : 0.0f

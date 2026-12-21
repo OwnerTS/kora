@@ -1,0 +1,449 @@
+package kora.catalog
+
+import:
+    android:
+        graphics: Canvas, Paint, Path, RectF
+        view.MotionEvent
+    java.lang: Math, Runnable
+    kora:
+        core: HeightBounds, KoraContext, NodeDelegate, NodePool, Size2i, WidthBounds
+        gfx: KoraIcons, MaterialShapesLib, RippleState, Symbol
+        layout.KoraLayout
+        md3e: Chip, Md3eStyle, SearchBar, SearchQueryCallback
+        tokens.ColorArgb
+
+# Stateful controller for the Home component index (search + category chips + theme flags).
+@kora_state
+class HomePageState:
+    var ctx: KoraContext
+    var components: [CatalogComponent]
+    var onOpen: ComponentOpenCallback
+    var selectedCategory: i32 = CatalogCategory.ALL
+    var searchQuery: String = ""
+    var markExpressive: bool = true
+    var showOnlyExpressive: bool = false
+    var chipIds: [i32] = null
+    var gridColId: i32 = -1
+    var emptyLabelId: i32 = -1
+    var searchBarId: i32 = -1
+    var cardNodeIds: [i32] = null
+
+    init(ctx: KoraContext, onOpen: ComponentOpenCallback):
+        self.ctx = ctx
+        self.onOpen = onOpen
+        self.components = CatalogData.components()
+        self.chipIds = [i32; 7]
+        for i in 0..7:
+            self.chipIds[i] = -1
+        self.cardNodeIds = [i32; self.components.length]
+        for i in 0..self.components.length:
+            self.cardNodeIds[i] = -1
+
+    fn setCategory(catId: i32) -> void:
+        selectedCategory = catId
+        if chipIds != null:
+            for i in 0..chipIds.length:
+                if chipIds[i] >= 0:
+                    Chip.setSelected(ctx, chipIds[i], i == catId)
+        rebuildGrid()
+
+    fn setSearch(q: String) -> void:
+        searchQuery = q != null ? q : ""
+        rebuildGrid()
+
+    fn setThemeOptions(mark: bool, onlyExpr: bool) -> void:
+        markExpressive = mark
+        showOnlyExpressive = onlyExpr
+        rebuildGrid()
+
+    fn matches(item: CatalogComponent) -> bool:
+        if showOnlyExpressive && !item.isExpressive:
+            return false
+        if selectedCategory == CatalogCategory.EXPRESSIVE:
+            if !item.isExpressive:
+                return false
+        elif selectedCategory != CatalogCategory.ALL:
+            if item.category != selectedCategory:
+                return false
+        val q = searchQuery.trim().toLowerCase()
+        if q.length() > 0:
+            val inName = item.name.toLowerCase().contains(q)
+            val inDesc = item.description.toLowerCase().contains(q)
+            if !inName && !inDesc:
+                return false
+        return true
+
+    fn buildEmptyState(ctx: KoraContext) -> i32:
+        val prevActive = KoraContext.setActive(ctx)
+        defer KoraContext.setActive(prevActive)
+        return KoraEmptyState("No matching components", "Try clearing your search or choosing another filter.")
+
+    fn rebuildGrid() -> void:
+        if gridColId < 0 || !ctx.pool.isValid(gridColId):
+            return
+        val pool = ctx.pool
+        # Detach existing rows cleanly without destroying cached card nodes (zero GC per search keystroke!).
+        var rowChild = pool.firstChild[gridColId]
+        while rowChild >= 0:
+            val nextRow = pool.nextSibling[rowChild]
+            var inner = pool.firstChild[rowChild]
+            while inner >= 0:
+                val nextInner = pool.nextSibling[inner]
+                pool.removeChild(inner)
+                if pool.getDelegate(inner) as? HomeComponentCardDelegate == null:
+                    pool.free(inner)
+                inner = nextInner
+            pool.removeChild(rowChild)
+            pool.free(rowChild)
+            rowChild = nextRow
+
+        ctx.pushParent(gridColId)
+        defer ctx.popParent()
+
+        var matchCount = 0
+        val matched = [i32; components.length]
+        for i in 0..components.length:
+            val item = components[i]
+            if matches(item):
+                if cardNodeIds[i] < 0 || !pool.isValid(cardNodeIds[i]):
+                    val cid = pool.alloc(NodePool.NK_CUSTOM)
+                    pool.setDelegate(cid, HomeComponentCardDelegate(item, markExpressive && item.isExpressive, onOpen))
+                    pool.setFlag(cid, (NodePool.NF_INTERACTIVE | NodePool.NF_CLICKABLE | NodePool.NF_FOCUSABLE), true)
+                    pool.setA11y(cid, "button", item.name)
+                    cardNodeIds[i] = cid
+                else:
+                    val del = pool.getDelegate(cardNodeIds[i]) as? HomeComponentCardDelegate
+                    if del != null:
+                        del.showExprBadge = markExpressive && item.isExpressive
+                matched[matchCount] = cardNodeIds[i]
+                matchCount += 1
+
+        if matchCount == 0:
+            emptyLabelId = buildEmptyState(ctx)
+        else:
+            var idx = 0
+            while idx < matchCount:
+                val row = KoraLayout.row(ctx, gapDp = 8.0f, mainAlign = NodePool.AL_START, crossAlign = NodePool.AL_STRETCH)
+                pool.setSize(row, -2.0f, -1.0f)
+                ctx.pushParent(row)
+
+                val leftCard = matched[idx]
+                pool.appendChild(row, leftCard)
+                KoraLayout.setWeight(ctx, leftCard, 1.0f)
+
+                if idx + 1 < matchCount:
+                    val rightCard = matched[idx + 1]
+                    pool.appendChild(row, rightCard)
+                    KoraLayout.setWeight(ctx, rightCard, 1.0f)
+                else:
+                    val filler = KoraLayout.spacer(ctx, 0.0f, 1.0f, 1.0f)
+                    pool.setSize(filler, 0.0f, 1.0f)
+
+                ctx.popParent()
+                idx += 2
+
+        ctx.markDirty(gridColId, (NodePool.DF_MEASURE | NodePool.DF_LAYOUT | NodePool.DF_DRAW))
+        ctx.requestFrame()
+
+class HomeCategoryClickRunnable implements Runnable:
+    var state: HomePageState
+    var catId: i32
+
+    init(state: HomePageState, catId: i32):
+        self.state = state
+        self.catId = catId
+
+    override fn run() -> void:
+        state.setCategory(catId)
+
+class HomeSearchBarListener implements SearchQueryCallback:
+    var state: HomePageState
+
+    init(state: HomePageState):
+        self.state = state
+
+    override fn onQueryChanged(query: String) -> void:
+        state.setSearch(query)
+
+    override fn onSubmitted(query: String) -> void:
+        state.setSearch(query)
+
+# Borderless tonal MD3e component card (2026 Wrapped aesthetic):
+# miniature MD3e preview centered, title bottom-left, optional Expr badge top-right.
+class HomeComponentCardDelegate implements NodeDelegate:
+    var item: CatalogComponent
+    var showExprBadge: bool
+    var onOpen: ComponentOpenCallback
+    var ripple: RippleState = RippleState(true)
+    var bgPaint: Paint = Paint(Paint.ANTI_ALIAS_FLAG)
+    var strokePaint: Paint = Paint(Paint.ANTI_ALIAS_FLAG)
+    var artPaint: Paint = Paint(Paint.ANTI_ALIAS_FLAG)
+    var artStroke: Paint = Paint(Paint.ANTI_ALIAS_FLAG)
+    var textPaint: Paint = Paint(Paint.ANTI_ALIAS_FLAG)
+    var badgePaint: Paint = Paint(Paint.ANTI_ALIAS_FLAG)
+    var badgeTextPaint: Paint = Paint(Paint.ANTI_ALIAS_FLAG)
+    var rect: RectF = RectF()
+    var clipPath: Path = Path()
+    var shapePath: Path = Path()
+    var cachedShapeW: f32 = -1.0f
+    var cachedShapeH: f32 = -1.0f
+    var cachedShapeD: f32 = -1.0f
+    var cachedTitle: String = ""
+    var cachedTitleMaxW: f32 = -1.0f
+    var cachedTitleFs: f32 = -1.0f
+    var cachedBadgeW: f32 = -1.0f
+    var cachedBadgeFs: f32 = -1.0f
+
+    init(item: CatalogComponent, showExprBadge: bool, onOpen: ComponentOpenCallback):
+        self.item = item
+        self.showExprBadge = showExprBadge
+        self.onOpen = onOpen
+        bgPaint.setStyle(Paint.Style.FILL)
+        strokePaint.setStyle(Paint.Style.STROKE)
+        artPaint.setStyle(Paint.Style.FILL)
+        artStroke.setStyle(Paint.Style.STROKE)
+        artStroke.setStrokeCap(Paint.Cap.ROUND)
+        artStroke.setStrokeJoin(Paint.Join.ROUND)
+        badgePaint.setStyle(Paint.Style.FILL)
+        badgeTextPaint.setTextAlign(Paint.Align.CENTER)
+
+    static fn createCard(ctx: KoraContext, item: CatalogComponent, markExpressive: bool, onOpen: ComponentOpenCallback) -> i32:
+        val id = ctx.pool.alloc(NodePool.NK_CUSTOM)
+        ctx.pool.setDelegate(id, HomeComponentCardDelegate(item, markExpressive && item.isExpressive, onOpen))
+        ctx.pool.setFlag(id, (NodePool.NF_INTERACTIVE | NodePool.NF_CLICKABLE | NodePool.NF_FOCUSABLE), true)
+        ctx.pool.setA11y(id, "button", item.name)
+        ctx.attachToParent(id)
+        return id
+
+    fn drawMiniPreview(ctx: KoraContext, canvas: Canvas, cx: f32, cy: f32, d: f32) -> void:
+        val cs = ctx.colors
+        val tone = item.isExpressive ? cs.primary : cs.onSurfaceVariant
+        val soft = item.isExpressive ? ColorArgb.withAlpha(cs.primaryContainer, 0.85f) : cs.surfaceContainerHighest
+        val cid = item.id
+
+        if cid == ComponentId.BUTTONS:
+            artPaint.setColor(tone)
+            rect.set(cx - (30.0f * d), cy - (12.0f * d), cx + (30.0f * d), cy + (12.0f * d))
+            canvas.drawRoundRect(rect, 12.0f * d, 12.0f * d, artPaint)
+            artPaint.setColor(item.isExpressive ? cs.onPrimary : cs.surface)
+            rect.set(cx - (16.0f * d), cy - (2.5f * d), cx + (16.0f * d), cy + (2.5f * d))
+            canvas.drawRoundRect(rect, 1.5f * d, 1.5f * d, artPaint)
+        elif cid == ComponentId.BUTTON_GROUPS:
+            artPaint.setColor(tone)
+            rect.set(cx - (34.0f * d), cy - (11.0f * d), cx - (4.0f * d), cy + (11.0f * d))
+            canvas.drawRoundRect(rect, 11.0f * d, 11.0f * d, artPaint)
+            artPaint.setColor(soft)
+            rect.set(cx - (1.0f * d), cy - (11.0f * d), cx + (18.0f * d), cy + (11.0f * d))
+            canvas.drawRoundRect(rect, 5.0f * d, 5.0f * d, artPaint)
+            rect.set(cx + (21.0f * d), cy - (11.0f * d), cx + (34.0f * d), cy + (11.0f * d))
+            canvas.drawRoundRect(rect, 5.0f * d, 5.0f * d, artPaint)
+        elif cid == ComponentId.CARDS:
+            artPaint.setColor(cs.surfaceContainerHighest)
+            rect.set(cx - (28.0f * d), cy - (19.0f * d), cx + (28.0f * d), cy + (19.0f * d))
+            canvas.drawRoundRect(rect, 10.0f * d, 10.0f * d, artPaint)
+            artPaint.setColor(ColorArgb.withAlpha(cs.onSurfaceVariant, 0.72f))
+            rect.set(cx - (20.0f * d), cy - (9.0f * d), cx + (6.0f * d), cy - (3.0f * d))
+            canvas.drawRoundRect(rect, 2.5f * d, 2.5f * d, artPaint)
+            rect.set(cx - (20.0f * d), cy + (2.0f * d), cx + (18.0f * d), cy + (7.0f * d))
+            canvas.drawRoundRect(rect, 2.5f * d, 2.5f * d, artPaint)
+        elif cid == ComponentId.CAROUSEL:
+            artPaint.setColor(soft)
+            rect.set(cx - (34.0f * d), cy - (17.0f * d), cx - (6.0f * d), cy + (17.0f * d))
+            canvas.drawRoundRect(rect, 9.0f * d, 9.0f * d, artPaint)
+            artPaint.setColor(tone)
+            rect.set(cx - (2.0f * d), cy - (17.0f * d), cx + (22.0f * d), cy + (17.0f * d))
+            canvas.drawRoundRect(rect, 9.0f * d, 9.0f * d, artPaint)
+            artPaint.setColor(ColorArgb.withAlpha(tone, 0.35f))
+            rect.set(cx + (26.0f * d), cy - (17.0f * d), cx + (36.0f * d), cy + (17.0f * d))
+            canvas.drawRoundRect(rect, 5.0f * d, 5.0f * d, artPaint)
+        elif cid == ComponentId.LOADING_PROGRESS:
+            MaterialShapesLib.writePath(MaterialShapesLib.SHAPE_COOKIE_9_SIDED, shapePath, cx - (16.0f * d), cy, 28.0f * d, 0.0f)
+            artPaint.setColor(soft)
+            canvas.drawPath(shapePath, artPaint)
+            artStroke.setStrokeWidth(3.0f * d)
+            artStroke.setColor(ColorArgb.withAlpha(tone, 0.28f))
+            canvas.drawLine(cx + (4.0f * d), cy, cx + (34.0f * d), cy, artStroke)
+            artStroke.setColor(tone)
+            canvas.drawLine(cx + (4.0f * d), cy, cx + (18.0f * d), cy, artStroke)
+        elif cid == ComponentId.SLIDERS:
+            artStroke.setStrokeWidth(4.0f * d)
+            artStroke.setColor(ColorArgb.withAlpha(tone, 0.28f))
+            canvas.drawLine(cx - (32.0f * d), cy, cx + (32.0f * d), cy, artStroke)
+            artStroke.setColor(tone)
+            canvas.drawLine(cx - (32.0f * d), cy, cx + (6.0f * d), cy, artStroke)
+            artPaint.setColor(tone)
+            rect.set(cx + (4.0f * d), cy - (12.0f * d), cx + (10.0f * d), cy + (12.0f * d))
+            canvas.drawRoundRect(rect, 3.0f * d, 3.0f * d, artPaint)
+        elif cid == ComponentId.SWITCH_RADIO:
+            artPaint.setColor(tone)
+            rect.set(cx - (26.0f * d), cy - (13.0f * d), cx + (26.0f * d), cy + (13.0f * d))
+            canvas.drawRoundRect(rect, 13.0f * d, 13.0f * d, artPaint)
+            artPaint.setColor(item.isExpressive ? cs.onPrimary : cs.surface)
+            canvas.drawCircle(cx + (12.0f * d), cy, 9.0f * d, artPaint)
+        elif cid == ComponentId.CHIPS:
+            artPaint.setColor(cs.secondaryContainer)
+            rect.set(cx - (32.0f * d), cy - (10.0f * d), cx + (2.0f * d), cy + (10.0f * d))
+            canvas.drawRoundRect(rect, 10.0f * d, 10.0f * d, artPaint)
+            artPaint.setColor(cs.surfaceContainerHighest)
+            rect.set(cx + (6.0f * d), cy - (10.0f * d), cx + (34.0f * d), cy + (10.0f * d))
+            canvas.drawRoundRect(rect, 10.0f * d, 10.0f * d, artPaint)
+        elif cid == ComponentId.TOOLBARS:
+            artPaint.setColor(soft)
+            rect.set(cx - (32.0f * d), cy - (13.0f * d), cx + (10.0f * d), cy + (13.0f * d))
+            canvas.drawRoundRect(rect, 13.0f * d, 13.0f * d, artPaint)
+            artPaint.setColor(tone)
+            canvas.drawCircle(cx + (23.0f * d), cy, 12.0f * d, artPaint)
+        elif cid == ComponentId.ICONS:
+            MaterialShapesLib.writePath(MaterialShapesLib.SHAPE_CLOVER_4_LEAF, shapePath, cx, cy, 42.0f * d, 0.0f)
+            artPaint.setColor(soft)
+            canvas.drawPath(shapePath, artPaint)
+            KoraIcons.draw(canvas, Symbol.STARS, true, cx, cy, 24.0f * d, tone)
+        else:
+            if item.isExpressive:
+                MaterialShapesLib.writePath(MaterialShapesLib.SHAPE_COOKIE_7_SIDED, shapePath, cx, cy, 46.0f * d, 0.0f)
+                artPaint.setColor(ColorArgb.withAlpha(cs.primaryContainer, 0.55f))
+                canvas.drawPath(shapePath, artPaint)
+            else:
+                artPaint.setColor(cs.surfaceContainerHighest)
+                canvas.drawCircle(cx, cy, 22.0f * d, artPaint)
+            KoraIcons.draw(canvas, item.iconSymbol, item.isExpressive, cx, cy, 26.0f * d, tone)
+
+    @kora_measure
+    override fn onMeasure(ctx: KoraContext, nodeId: i32, wBounds: WidthBounds, hBounds: HeightBounds) -> Size2i:
+        val d = ctx.density
+        val w = wBounds.hasMax() ? wBounds.max : (ctx.dp(156.0f) as i32)
+        val h = Math.ceil((136.0f * d) as f64) as i32
+        return Size2i(wBounds.constrain(w), hBounds.constrain(h))
+
+    override fn onLayout(ctx: KoraContext, nodeId: i32, w: i32, h: i32) -> void:
+        return
+
+    @kora_draw
+    override fn onDraw(ctx: KoraContext, nodeId: i32, canvas: Canvas, w: f32, h: f32) -> void:
+        if canvas == null || w <= 0.0f || h <= 0.0f:
+            return
+        val d = ctx.density
+        val cs = ctx.colors
+        val r = 22.0f * d
+        rect.left = 0.0f
+        rect.top = 0.0f
+        rect.right = w
+        rect.bottom = h
+        bgPaint.setColor(cs.surfaceContainer)
+        canvas.drawRoundRect(rect, r, r, bgPaint)
+
+        if ripple.active:
+            clipPath.reset()
+            clipPath.addRoundRect(rect, r, r, Path.Direction.CW)
+            ripple.draw(canvas, w, h, d, cs.onSurface, clipPath)
+
+        # Centered preview art lifted slightly above the bottom title.
+        drawMiniPreview(ctx, canvas, w * 0.5f, (h * 0.42f), d)
+
+        if item.isExpressive && showExprBadge:
+            ctx.typeScale.applyToPaint(badgeTextPaint, ctx.typeScale.labelSmall, d, ctx.fontScale)
+            val label = "Expr"
+            if Math.abs(ctx.fontScale - cachedBadgeFs) > 0.001f || cachedBadgeW < 0.0f:
+                cachedBadgeFs = ctx.fontScale
+                cachedBadgeW = badgeTextPaint.measureText(label)
+            val tw = cachedBadgeW
+            val fm = badgeTextPaint.getFontMetrics()
+            val textH = fm != null ? (fm.descent - fm.ascent) : (12.0f * d)
+            val bWid = tw + (12.0f * d)
+            val bHei = Math.max(18.0f * d, textH + (4.0f * d))
+            val bx = w - bWid - (10.0f * d)
+            val by = 10.0f * d
+            rect.left = bx
+            rect.top = by
+            rect.right = bx + bWid
+            rect.bottom = by + bHei
+            badgePaint.setColor(cs.primaryContainer)
+            canvas.drawRoundRect(rect, bHei * 0.5f, bHei * 0.5f, badgePaint)
+            badgeTextPaint.setColor(cs.onPrimaryContainer)
+            canvas.drawText(label, rect.centerX(), Md3eStyle.textBaselineCenter(badgeTextPaint, rect.centerY()), badgeTextPaint)
+
+        # Component title bottom-left (truncation cached per width & fontScale).
+        ctx.typeScale.applyToPaint(textPaint, ctx.typeScale.titleSmall, d, ctx.fontScale)
+        textPaint.setColor(cs.onSurface)
+        textPaint.setTextAlign(Paint.Align.LEFT)
+        val pad = 14.0f * d
+        val maxTextW = w - (pad * 2.0f)
+        if Math.abs(maxTextW - cachedTitleMaxW) > 0.5f || Math.abs(ctx.fontScale - cachedTitleFs) > 0.001f || cachedTitle.length() == 0:
+            cachedTitleMaxW = maxTextW
+            cachedTitleFs = ctx.fontScale
+            var title = item.name
+            if textPaint.measureText(title) > maxTextW && title.length() > 3:
+                var cut = title.length()
+                while cut > 3 && textPaint.measureText(f"{title.substring(0, cut)}...") > maxTextW:
+                    cut -= 1
+                title = f"{title.substring(0, cut)}..."
+            cachedTitle = title
+        canvas.drawText(cachedTitle, pad, h - (14.0f * d), textPaint)
+
+    override fn onTouch(ctx: KoraContext, nodeId: i32, action: i32, x: f32, y: f32, rawX: f32, rawY: f32) -> bool:
+        if action == MotionEvent.ACTION_DOWN:
+            ripple.press(x, y)
+            ctx.requestTick(nodeId)
+            return true
+        elif action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL:
+            ripple.release()
+            ctx.requestTick(nodeId)
+            return true
+        return false
+
+    override fn onClick(ctx: KoraContext, nodeId: i32) -> void:
+        if onOpen != null:
+            onOpen.onOpenComponent(item.id)
+
+    @kora_frame_hot
+    override fn onTick(ctx: KoraContext, nodeId: i32, dtSec: f32) -> bool:
+        return ripple.step(dtSec)
+
+    override fn onDetach(ctx: KoraContext, nodeId: i32) -> void:
+        ripple.cancel()
+
+object HomePage:
+    @kora_component
+    @kora_error_boundary
+    static fn build(ctx: KoraContext, state: HomePageState) -> i32:
+        val root = KoraLayout.column(ctx, gapDp = 0.0f, padDp = 0.0f)
+        ctx.pool.setSize(root, -2.0f, -2.0f)
+        ctx.pushParent(root)
+        defer ctx.popParent()
+
+        # Sticky search + horizontal category filters right below AppBar
+        val topHeader = KoraLayout.column(ctx, gapDp = 8.0f, padDp = 0.0f)
+        ctx.pool.setSize(topHeader, -2.0f, -1.0f)
+        ctx.pool.setPadding(topHeader, ctx.dp(16.0f), ctx.dp(4.0f), ctx.dp(16.0f), ctx.dp(8.0f))
+        ctx.pushParent(topHeader)
+
+        state.searchBarId = SearchBar.create(ctx, "Search components...", -1, null, HomeSearchBarListener(state), null)
+
+        val chipScroll = KoraLayout.hScroll(ctx)
+        ctx.pool.setSize(chipScroll, -2.0f, -1.0f)
+        ctx.pushParent(chipScroll)
+        val chipRow = KoraLayout.row(ctx, gapDp = 8.0f, crossAlign = NodePool.AL_CENTER)
+        ctx.pushParent(chipRow)
+        for cat in 0..7:
+            val iconId = cat == CatalogCategory.EXPRESSIVE ? Symbol.WAND_STARS : -1
+            val cId = Chip.filter(ctx, CatalogCategory.labelOf(cat), cat == state.selectedCategory, iconId, HomeCategoryClickRunnable(state, cat))
+            state.chipIds[cat] = cId
+        ctx.popParent()
+        ctx.popParent()
+
+        ctx.popParent()
+
+        # Scrollable 2-column tonal card index grid
+        val scrollId = KoraLayout.vScroll(ctx)
+        ctx.pool.setSize(scrollId, -2.0f, 0.0f)
+        KoraLayout.setWeight(ctx, scrollId, 1.0f)
+        ctx.pushParent(scrollId)
+
+        val gridCol = KoraLayout.column(ctx, gapDp = 8.0f, padDp = 0.0f)
+        ctx.pool.setSize(gridCol, -2.0f, -1.0f)
+        ctx.pool.setPadding(gridCol, ctx.dp(16.0f), ctx.dp(4.0f), ctx.dp(16.0f), ctx.dp(120.0f))
+        state.gridColId = gridCol
+        ctx.popParent()
+
+        state.rebuildGrid()
+        return root

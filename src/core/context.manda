@@ -1,0 +1,179 @@
+package kora.core
+
+import:
+    android:
+        content:
+            Context
+            res.Configuration
+        view.View
+    java.util.ArrayList
+    kora:
+        gfx.KoraFonts
+        motion: MotionScheme, SpringBank
+        tokens: ColorScheme, TypeScale
+    std.col
+
+# Fully isolated KoraContext per plugin/root window (zero global leaks across reloads!).
+
+class KoraContext:
+    static volatile var activeCtx: KoraContext = null
+
+    var androidContext: Context = null
+    var pool: NodePool = NodePool()
+    var colors: ColorScheme = null
+    var typeScale: TypeScale = null
+    var motionScheme: MotionScheme = null
+    var springs: SpringBank = SpringBank()
+    var density: f32 = 1.0f
+    var fontScale: f32 = 1.0f
+    var dark: bool = false
+    var rootId: i32 = -1
+    var hostView: View = null
+    var cursorStack: IntList = IntList(16)
+    var errorCount: i32 = 0
+    var frameClock: FrameClock = null
+    var isDisposed: bool = false
+    var activeThemeListeners: ArrayList = ArrayList()
+    var prevActiveOnMount: KoraContext = null
+    var mountDepth: i32 = 0
+
+    init(androidCtx: Context = null):
+        androidContext = androidCtx
+        if androidCtx != null:
+            val res = androidCtx.getResources()
+            if res != null:
+                val dm = res.getDisplayMetrics()
+                if dm != null:
+                    density = dm.density > 0.0f ? dm.density : 1.0f
+                val cfg = res.getConfiguration()
+                if cfg != null:
+                    fontScale = cfg.fontScale > 0.0f ? cfg.fontScale : 1.0f
+                    dark = ((cfg.uiMode & Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES)
+        colors = dark ? ColorScheme.darkBaseline() : ColorScheme.lightBaseline()
+        typeScale = TypeScale.defaultScale()
+        if androidCtx != null:
+            KoraFonts.install(androidCtx, typeScale)
+        motionScheme = MotionScheme.expressive()
+        frameClock = FrameClock(self)
+        pool.frameClockRef = frameClock
+        pool.ctxRef = self
+
+    static fn active() -> KoraContext = activeCtx
+
+    static fn setActive(ctx: KoraContext) -> KoraContext:
+        val prev = activeCtx
+        activeCtx = ctx
+        return prev
+
+    fn dp(v: f32) -> f32 = v * density
+    fn sp(v: f32) -> f32 = v * density * fontScale
+
+    fn pushParent(id: i32):
+        cursorStack.add(id)
+
+    fn popParent() -> i32:
+        if cursorStack.isEmpty():
+            return -1
+        return cursorStack.pop() orelse -1
+
+    fn currentParent() -> i32:
+        val n = cursorStack.len()
+        if n <= 0:
+            return -1
+        return cursorStack.get(n - 1)
+
+    fn attachToParent(id: i32):
+        val p = currentParent()
+        if p >= 0:
+            pool.appendChild(p, id)
+
+    fn beginMount(parentId: i32):
+        if mountDepth == 0:
+            prevActiveOnMount = activeCtx
+            activeCtx = self
+        mountDepth = mountDepth + 1
+        pushParent(parentId)
+
+    fn endMount():
+        popParent()
+        if mountDepth > 0:
+            mountDepth = mountDepth - 1
+            if mountDepth == 0:
+                activeCtx = prevActiveOnMount
+                prevActiveOnMount = null
+
+    fn markDirty(id: i32, mask: i32):
+        if isDisposed || mask == NodePool.DF_NONE || !pool.isValid(id):
+            return
+        pool.markDirty(id, mask)
+        requestFrame()
+
+    fn requestFrame():
+        if isDisposed:
+            return
+        if frameClock != null:
+            frameClock.requestFrame()
+        elif hostView != null:
+            hostView.invalidate()
+
+    fn requestTick(nodeId: i32):
+        if isDisposed:
+            return
+        if frameClock != null:
+            frameClock.requestTick(nodeId)
+
+    fn setColors(cs: ColorScheme):
+        if cs == null || isDisposed:
+            return
+        colors = cs
+        dark = cs.isDark()
+        notifyThemeChanged()
+
+    fn setDark(isDarkMode: bool):
+        if dark == isDarkMode || isDisposed:
+            return
+        dark = isDarkMode
+        colors = isDarkMode ? ColorScheme.darkBaseline() : ColorScheme.lightBaseline()
+        notifyThemeChanged()
+
+    fn setMotionScheme(ms: MotionScheme):
+        if ms == null || isDisposed:
+            return
+        motionScheme = ms
+        notifyThemeChanged()
+
+    fn onThemeChanged(cb: Runnable):
+        if cb != null && !isDisposed:
+            activeThemeListeners.add(cb)
+
+    fn notifyThemeChanged():
+        if isDisposed:
+            return
+        val n = activeThemeListeners.size()
+        for i in 0..n:
+            val r = activeThemeListeners.get(i) as Runnable
+            if r != null:
+                ErrorBoundary.runSafe(self, "theme_listener", r)
+        if rootId >= 0:
+            pool.markDirtySubtree(rootId, (NodePool.DF_DRAW | NodePool.DF_LAYER | NodePool.DF_CLIP))
+        requestFrame()
+
+    fn dispose():
+        if isDisposed:
+            return
+        isDisposed = true
+        if frameClock != null:
+            frameClock.stop()
+        springs.clear()
+        pool.frameClockRef = null
+        pool.notifyDetachAll(self)
+        pool.dispose()
+        activeThemeListeners.clear()
+        cursorStack.clear()
+        rootId = -1
+        hostView = null
+        androidContext = null
+        if activeCtx == self:
+            activeCtx = prevActiveOnMount
+        prevActiveOnMount = null
+        mountDepth = 0

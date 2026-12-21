@@ -1,0 +1,126 @@
+package kora.core
+
+# Packed 2x32-bit value structs (zero GC allocation, JVM descriptor J) + CornerRadii.
+
+value struct WidthBounds:
+    min: i32
+    max: i32
+
+    static fn exact(px: i32) -> WidthBounds:
+        val p = px < 0 ? 0 : px
+        return WidthBounds(p, p)
+
+    static fn atMost(px: i32) -> WidthBounds:
+        val p = px < 0 ? 0 : px
+        return WidthBounds(0, p)
+
+    static fn unbounded() -> WidthBounds = WidthBounds(0, 0x3FFFFFFF)
+
+    static fn of(minPx: i32, maxPx: i32) -> WidthBounds:
+        val lo = minPx < 0 ? 0 : minPx
+        val hi = maxPx < lo ? lo : maxPx
+        return WidthBounds(lo, hi)
+
+    inline fn isFixed() -> bool = min == max
+    inline fn hasMax() -> bool = max < 0x3FFFFFFF
+
+    inline fn constrain(v: i32) -> i32:
+        if v < min:
+            return min
+        if v > max:
+            return max
+        return v
+
+    inline fn packRaw() -> i64 = (((min as i64) << 32) | ((max as i64) & 0xFFFFFFFF))
+
+    static fn unpackRaw(bits: i64) -> WidthBounds:
+        return WidthBounds(((bits >>> 32) as i32), ((bits & 0xFFFFFFFF) as i32))
+
+value struct HeightBounds:
+    min: i32
+    max: i32
+
+    static fn exact(px: i32) -> HeightBounds:
+        val p = px < 0 ? 0 : px
+        return HeightBounds(p, p)
+
+    static fn atMost(px: i32) -> HeightBounds:
+        val p = px < 0 ? 0 : px
+        return HeightBounds(0, p)
+
+    static fn unbounded() -> HeightBounds = HeightBounds(0, 0x3FFFFFFF)
+
+    static fn of(minPx: i32, maxPx: i32) -> HeightBounds:
+        val lo = minPx < 0 ? 0 : minPx
+        val hi = maxPx < lo ? lo : maxPx
+        return HeightBounds(lo, hi)
+
+    inline fn isFixed() -> bool = min == max
+    inline fn hasMax() -> bool = max < 0x3FFFFFFF
+
+    inline fn constrain(v: i32) -> i32:
+        if v < min:
+            return min
+        if v > max:
+            return max
+        return v
+
+    inline fn packRaw() -> i64 = (((min as i64) << 32) | ((max as i64) & 0xFFFFFFFF))
+
+    static fn unpackRaw(bits: i64) -> HeightBounds:
+        return HeightBounds(((bits >>> 32) as i32), ((bits & 0xFFFFFFFF) as i32))
+
+value struct Vec2f:
+    x: f32
+    y: f32
+
+    static fn zero() -> Vec2f = Vec2f(0.0f, 0.0f)
+    static fn of(x: f32, y: f32) -> Vec2f = Vec2f(x, y)
+
+    inline fn dot(other: Vec2f) -> f32 = x * other.x + y * other.y
+    inline fn lengthSq() -> f32 = x * x + y * y
+    inline fn length() -> f32 = Math.sqrt((x * x + y * y) as f64) as f32
+    inline fn plus(other: Vec2f) -> Vec2f = Vec2f(x + other.x, y + other.y)
+    inline fn minus(other: Vec2f) -> Vec2f = Vec2f(x - other.x, y - other.y)
+    inline fn scale(s: f32) -> Vec2f = Vec2f(x * s, y * s)
+
+value struct Size2i:
+    w: i32
+    h: i32
+
+    static fn zero() -> Size2i = Size2i(0, 0)
+    static fn of(w: i32, h: i32) -> Size2i = Size2i(w, h)
+
+    inline fn packRaw() -> i64 = (((w as i64) << 32) | ((h as i64) & 0xFFFFFFFF))
+
+    static fn unpackRaw(bits: i64) -> Size2i:
+        return Size2i(((bits >>> 32) as i32), ((bits & 0xFFFFFFFF) as i32))
+
+value struct CornerRadii:
+    tl: f32
+    tr: f32
+    br: f32
+    bl: f32
+
+    static fn uniform(r: f32) -> CornerRadii = CornerRadii(r, r, r, r)
+    static fn topOnly(r: f32) -> CornerRadii = CornerRadii(r, r, 0.0f, 0.0f)
+    static fn bottomOnly(r: f32) -> CornerRadii = CornerRadii(0.0f, 0.0f, r, r)
+    static fn startOnly(r: f32) -> CornerRadii = CornerRadii(r, 0.0f, 0.0f, r)
+    static fn endOnly(r: f32) -> CornerRadii = CornerRadii(0.0f, r, r, 0.0f)
+
+    static fn lerp(a: CornerRadii, b: CornerRadii, t: f32) -> CornerRadii:
+        val inv = 1.0f - t
+        return CornerRadii(
+            a.tl * inv + b.tl * t,
+            a.tr * inv + b.tr * t,
+            a.br * inv + b.br * t,
+            a.bl * inv + b.bl * t
+        )
+
+    inline fn isZero() -> bool = tl == 0.0f && tr == 0.0f && br == 0.0f && bl == 0.0f
+    inline fn isUniform() -> bool = tl == tr && tr == br && br == bl
+
+object BoundsConst:
+    const INF: i32 = 0x3FFFFFFF
+    const SIZE_WRAP: f32 = -1.0f
+    const SIZE_FILL: f32 = -2.0f

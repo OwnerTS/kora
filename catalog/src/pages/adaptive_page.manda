@@ -1,0 +1,550 @@
+package kora.catalog
+
+import:
+    android.graphics: Canvas, Paint, RectF
+    java:
+        lang: Math, Runnable
+        util.ArrayList
+    kora:
+        adaptive: AdaptStrategy, ListDetailPaneScaffold, NavigationSuiteScaffold, WindowAdaptiveInfo, WindowSizeClass
+        core: HeightBounds, KoraContext, NodeDelegate, NodePool, Size2i, WidthBounds
+        gfx.Symbol
+        layout.KoraLayout
+        md3e:
+            Button, Card, Divider, Md3eStyle, NavDestination, SegmentedListItem
+            SegmentedSelectCallback, SingleChoiceSegmentedButtonRow, Surface, Text
+        tokens.ColorArgb
+
+# Animated miniature adaptive scaffold preview comparing Phone / Tablet / Desktop chrome & panes.
+class AdaptiveFormFactorPreviewDelegate implements NodeDelegate:
+    static const SLOT_FRAME_W: i32 = 1
+    static const SLOT_FRAME_H: i32 = 2
+    static const SLOT_RAIL: i32 = 3
+    static const SLOT_DRAWER: i32 = 4
+    static const SLOT_DETAIL: i32 = 5
+
+    var mode: i32 = 0  # 0=Phone, 1=Tablet, 2=Desktop
+    var frameWFrac: f32 = 0.42f
+    var frameHFrac: f32 = 0.90f
+    var railFrac: f32 = 0.0f
+    var drawerFrac: f32 = 0.0f
+    var detailFrac: f32 = 0.0f
+
+    var hFrameW: i32 = -1
+    var hFrameH: i32 = -1
+    var hRail: i32 = -1
+    var hDrawer: i32 = -1
+    var hDetail: i32 = -1
+
+    var fillPaint: Paint = Paint(Paint.ANTI_ALIAS_FLAG)
+    var strokePaint: Paint = Paint(Paint.ANTI_ALIAS_FLAG)
+    var rect: RectF = RectF()
+    var innerRect: RectF = RectF()
+
+    init():
+        fillPaint.setStyle(Paint.Style.FILL)
+        strokePaint.setStyle(Paint.Style.STROKE)
+
+    fn targetFrameW(m: i32) -> f32 = m == 0 ? 0.43f : (m == 1 ? 0.78f : 0.98f)
+    fn targetFrameH(m: i32) -> f32 = m == 0 ? 0.90f : (m == 1 ? 0.84f : 0.86f)
+    fn targetRail(m: i32) -> f32 = m == 0 ? 0.0f : 1.0f
+    fn targetDrawer(m: i32) -> f32 = m == 2 ? 1.0f : 0.0f
+    fn targetDetail(m: i32) -> f32 = m == 0 ? 0.0f : 1.0f
+
+    fn setMode(ctx: KoraContext, nodeId: i32, nextMode: i32) -> void:
+        val clamped = nextMode < 0 ? 0 : (nextMode > 2 ? 2 : nextMode)
+        if mode == clamped:
+            return
+        mode = clamped
+        val ms = ctx.motionScheme
+        val st = ms.defaultSpatialStiffness
+        val dp = ms.defaultSpatialDamping
+        hFrameW = ctx.springs.animate(nodeId, SLOT_FRAME_W, frameWFrac, targetFrameW(clamped), st, dp)
+        hFrameH = ctx.springs.animate(nodeId, SLOT_FRAME_H, frameHFrac, targetFrameH(clamped), st, dp)
+        hRail = ctx.springs.animate(nodeId, SLOT_RAIL, railFrac, targetRail(clamped), st, dp)
+        hDrawer = ctx.springs.animate(nodeId, SLOT_DRAWER, drawerFrac, targetDrawer(clamped), st, dp)
+        hDetail = ctx.springs.animate(nodeId, SLOT_DETAIL, detailFrac, targetDetail(clamped), st, dp)
+        ctx.requestTick(nodeId)
+        ctx.markDirty(nodeId, NodePool.DF_DRAW)
+
+    fn drawBar(canvas: Canvas, x: f32, y: f32, w: f32, h: f32, r: f32, col: i32) -> void:
+        if w <= 0.5f || h <= 0.5f || ColorArgb.alphaOf(col) == 0:
+            return
+        fillPaint.setColor(col)
+        rect.set(x, y, x + w, y + h)
+        canvas.drawRoundRect(rect, r, r, fillPaint)
+
+    @kora_measure
+    override fn onMeasure(ctx: KoraContext, nodeId: i32, wBounds: WidthBounds, hBounds: HeightBounds) -> Size2i:
+        val w = wBounds.hasMax() ? wBounds.max : (ctx.dp(300.0f) as i32)
+        val h = Math.ceil((220.0f * ctx.density) as f64) as i32
+        return Size2i(wBounds.constrain(w), hBounds.constrain(h))
+
+    override fn onLayout(ctx: KoraContext, nodeId: i32, w: i32, h: i32) -> void:
+        return
+
+    @kora_draw
+    override fn onDraw(ctx: KoraContext, nodeId: i32, canvas: Canvas, w: f32, h: f32) -> void:
+        if canvas == null || w <= 0.0f || h <= 0.0f:
+            return
+        val d = ctx.density
+        val cs = ctx.colors
+        if hFrameW >= 0:
+            frameWFrac = ctx.springs.getValue(hFrameW, frameWFrac)
+        if hFrameH >= 0:
+            frameHFrac = ctx.springs.getValue(hFrameH, frameHFrac)
+        if hRail >= 0:
+            railFrac = Md3eStyle.clampF(ctx.springs.getValue(hRail, railFrac), 0.0f, 1.0f)
+        if hDrawer >= 0:
+            drawerFrac = Md3eStyle.clampF(ctx.springs.getValue(hDrawer, drawerFrac), 0.0f, 1.0f)
+        if hDetail >= 0:
+            detailFrac = Md3eStyle.clampF(ctx.springs.getValue(hDetail, detailFrac), 0.0f, 1.0f)
+
+        # Stage backdrop
+        val stageR = 20.0f * d
+        fillPaint.setColor(cs.surfaceContainerHigh)
+        rect.left = 0.0f
+        rect.top = 0.0f
+        rect.right = w
+        rect.bottom = h
+        canvas.drawRoundRect(rect, stageR, stageR, fillPaint)
+
+        # Centered mock device bezel
+        val pad = 12.0f * d
+        val maxFW = w - (pad * 2.0f)
+        val maxFH = h - (pad * 2.0f)
+        val fw = maxFW * Md3eStyle.clampF(frameWFrac, 0.32f, 1.0f)
+        val fh = maxFH * Md3eStyle.clampF(frameHFrac, 0.55f, 1.0f)
+        val fx = (w - fw) * 0.5f
+        val fy = (h - fh) * 0.5f
+        val devR = (16.0f - (4.0f * drawerFrac)) * d
+
+        fillPaint.setColor(cs.background)
+        innerRect.left = fx
+        innerRect.top = fy
+        innerRect.right = fx + fw
+        innerRect.bottom = fy + fh
+        canvas.drawRoundRect(innerRect, devR, devR, fillPaint)
+
+        val saveDev = canvas.save()
+        canvas.clipRect(fx, fy, fx + fw, fy + fh)
+
+        # Tiny status strip / camera pill
+        val topBarH = 18.0f * d
+        drawBar(canvas, fx + (fw * 0.5f) - (14.0f * d), fy + (5.0f * d), 28.0f * d, 3.5f * d, 2.0f * d, ColorArgb.withAlpha(cs.onSurfaceVariant, 0.35f))
+
+        val bodyTop = fy + topBarH
+        val bodyH = fh - topBarH
+        val bottomAlpha = Md3eStyle.clampF(1.0f - (railFrac * 1.4f), 0.0f, 1.0f)
+        val bottomBarH = 30.0f * d * bottomAlpha
+        val railW = ((30.0f + (46.0f * drawerFrac)) * d) * railFrac
+
+        # Left vertical navigation rail (Tablet) expanding into wide rail/drawer (Desktop)
+        if railW > 2.0f:
+            fillPaint.setColor(cs.surfaceContainer)
+            canvas.drawRect(fx, fy, fx + railW, fy + fh, fillPaint)
+            val aRail = Md3eStyle.clampF(railFrac, 0.0f, 1.0f)
+            # Top FAB / extended FAB inside rail
+            val fabW = (18.0f + (36.0f * drawerFrac)) * d
+            val fabH = 14.0f * d
+            val fabX = fx + (drawerFrac > 0.3f ? (8.0f * d) : ((railW - fabW) * 0.5f))
+            drawBar(canvas, fabX, bodyTop + (2.0f * d), fabW, fabH, 5.0f * d, ColorArgb.withAlpha(cs.tertiaryContainer, aRail))
+            # 3 destinations inside rail / drawer
+            val destTop = bodyTop + (24.0f * d)
+            for i in 0..3:
+                val dy = destTop + ((i as f32) * (24.0f * d))
+                val isSel = i == 0
+                if isSel:
+                    val pillW = (22.0f + (42.0f * drawerFrac)) * d
+                    val pillX = fx + ((railW - pillW) * 0.5f)
+                    drawBar(canvas, pillX, dy, pillW, 14.0f * d, 7.0f * d, ColorArgb.withAlpha(cs.secondaryContainer, aRail))
+                val dotX = fx + (drawerFrac > 0.2f ? (11.0f * d) : ((railW * 0.5f) - (3.5f * d)))
+                val dotCol = isSel ? cs.onSecondaryContainer : ColorArgb.withAlpha(cs.onSurfaceVariant, 0.72f)
+                fillPaint.setColor(ColorArgb.withAlpha(dotCol, aRail))
+                canvas.drawCircle(dotX + (3.5f * d), dy + (7.0f * d), 3.2f * d, fillPaint)
+                if drawerFrac > 0.15f:
+                    val lblW = (railW - (30.0f * d)) * drawerFrac
+                    if lblW > 6.0f:
+                        drawBar(canvas, dotX + (11.0f * d), dy + (5.2f * d), lblW, 3.6f * d, 2.0f * d, ColorArgb.withAlpha(dotCol, aRail * drawerFrac))
+
+        # Main pane area (single stacked list on Phone, list + detail side-by-side on Tablet/Desktop)
+        val mainX = fx + railW + (6.0f * d)
+        val mainW = fw - railW - (12.0f * d)
+        val mainH = bodyH - bottomBarH - (6.0f * d)
+        val gap = 6.0f * d
+        val detailW = (mainW - gap) * (0.58f * detailFrac)
+        val listW = detailFrac > 0.05f ? (mainW - detailW - (gap * detailFrac)) : mainW
+
+        # Mini app bar header bar inside main area
+        drawBar(canvas, mainX + (2.0f * d), bodyTop, Math.min(48.0f * d, listW * 0.65f), 6.0f * d, 3.0f * d, ColorArgb.withAlpha(cs.onSurface, 0.78f))
+        val panesTop = bodyTop + (13.0f * d)
+        val panesH = Math.max(0.0f, mainH - (13.0f * d))
+
+        # List pane stacked rows
+        val rowCount = 4
+        val rowGap = 4.0f * d
+        val rowH = Math.max(14.0f * d, (panesH - ((rowCount - 1) as f32 * rowGap)) / (rowCount as f32))
+        for r in 0..rowCount:
+            val ry = panesTop + ((r as f32) * (rowH + rowGap))
+            if ry + rowH <= panesTop + panesH + 1.0f:
+                val isSel = r == 0
+                val rowBg = isSel ? cs.primaryContainer : cs.surfaceContainer
+                drawBar(canvas, mainX, ry, listW, rowH, 7.0f * d, rowBg)
+                val avR = Math.min(5.5f * d, rowH * 0.28f)
+                val avCx = mainX + (7.0f * d) + avR
+                val avCy = ry + (rowH * 0.5f)
+                fillPaint.setColor(isSel ? cs.primary : ColorArgb.withAlpha(cs.secondary, 0.65f))
+                canvas.drawCircle(avCx, avCy, avR, fillPaint)
+                val tx = avCx + avR + (5.0f * d)
+                val tw = Math.max(0.0f, listW - (tx - mainX) - (7.0f * d))
+                val lineCol = isSel ? cs.onPrimaryContainer : cs.onSurface
+                drawBar(canvas, tx, avCy - (4.5f * d), tw * 0.62f, 3.4f * d, 2.0f * d, ColorArgb.withAlpha(lineCol, 0.85f))
+                drawBar(canvas, tx, avCy + (1.5f * d), tw * 0.90f, 2.8f * d, 1.5f * d, ColorArgb.withAlpha(isSel ? cs.onPrimaryContainer : cs.onSurfaceVariant, 0.48f))
+
+        # Detail pane (slides/fades in for Tablet & Desktop)
+        if detailFrac > 0.05f && detailW > 8.0f:
+            val dx = mainX + listW + gap
+            drawBar(canvas, dx, panesTop, detailW, panesH, 10.0f * d, ColorArgb.withAlpha(cs.surfaceContainerLow, detailFrac))
+            val dp = 9.0f * d
+            val innerW = Math.max(0.0f, detailW - (dp * 2.0f))
+            # Detail header: avatar + sender + subject
+            fillPaint.setColor(ColorArgb.withAlpha(cs.primary, detailFrac))
+            canvas.drawCircle(dx + dp + (6.0f * d), panesTop + dp + (6.0f * d), 6.0f * d, fillPaint)
+            drawBar(canvas, dx + dp + (16.0f * d), panesTop + dp + (3.0f * d), innerW * 0.42f, 4.0f * d, 2.0f * d, ColorArgb.withAlpha(cs.primary, detailFrac))
+            drawBar(canvas, dx + dp, panesTop + dp + (19.0f * d), innerW * 0.72f, 5.5f * d, 3.0f * d, ColorArgb.withAlpha(cs.onSurface, detailFrac * 0.9f))
+            # Hairline divider
+            drawBar(canvas, dx + dp, panesTop + dp + (30.0f * d), innerW, 1.0f * d, 0.5f * d, ColorArgb.withAlpha(cs.outlineVariant, detailFrac))
+            # Body lines
+            drawBar(canvas, dx + dp, panesTop + dp + (38.0f * d), innerW * 0.95f, 3.4f * d, 2.0f * d, ColorArgb.withAlpha(cs.onSurfaceVariant, detailFrac * 0.55f))
+            drawBar(canvas, dx + dp, panesTop + dp + (46.0f * d), innerW * 0.84f, 3.4f * d, 2.0f * d, ColorArgb.withAlpha(cs.onSurfaceVariant, detailFrac * 0.48f))
+            drawBar(canvas, dx + dp, panesTop + dp + (54.0f * d), innerW * 0.64f, 3.4f * d, 2.0f * d, ColorArgb.withAlpha(cs.onSurfaceVariant, detailFrac * 0.42f))
+            # Action pills at bottom of detail pane
+            val pillY = panesTop + panesH - dp - (14.0f * d)
+            if pillY > panesTop + dp + (62.0f * d):
+                val pw1 = Math.min(42.0f * d, innerW * 0.46f)
+                drawBar(canvas, dx + dp, pillY, pw1, 13.0f * d, 6.5f * d, ColorArgb.withAlpha(cs.primary, detailFrac))
+                if drawerFrac > 0.2f:
+                    drawBar(canvas, dx + dp + pw1 + (6.0f * d), pillY, pw1 * 0.9f, 13.0f * d, 6.5f * d, ColorArgb.withAlpha(cs.secondaryContainer, detailFrac * drawerFrac))
+
+        # Bottom navigation bar (Phone only)
+        if bottomAlpha > 0.02f:
+            val by = fy + fh - bottomBarH
+            fillPaint.setColor(ColorArgb.withAlpha(cs.surfaceContainer, bottomAlpha))
+            canvas.drawRect(fx, by, fx + fw, fy + fh, fillPaint)
+            val segW = fw / 3.0f
+            for i in 0..3:
+                val cx = fx + (segW * ((i as f32) + 0.5f))
+                val cy = by + (bottomBarH * 0.48f)
+                if i == 0:
+                    drawBar(canvas, cx - (13.0f * d), cy - (7.0f * d), 26.0f * d, 14.0f * d, 7.0f * d, ColorArgb.withAlpha(cs.secondaryContainer, bottomAlpha))
+                fillPaint.setColor(ColorArgb.withAlpha(i == 0 ? cs.onSecondaryContainer : cs.onSurfaceVariant, bottomAlpha))
+                canvas.drawCircle(cx, cy, 3.2f * d, fillPaint)
+
+        canvas.restoreToCount(saveDev)
+
+        # Crisp device bezel border rendered on top
+        strokePaint.setStrokeWidth(2.0f * d)
+        strokePaint.setColor(cs.outline)
+        canvas.drawRoundRect(innerRect, devR, devR, strokePaint)
+
+    override fn onTouch(ctx: KoraContext, nodeId: i32, action: i32, x: f32, y: f32, rawX: f32, rawY: f32) -> bool = false
+
+    override fn onClick(ctx: KoraContext, nodeId: i32) -> void:
+        return
+
+    @kora_frame_hot
+    override fn onTick(ctx: KoraContext, nodeId: i32, dtSec: f32) -> bool:
+        val sp = ctx.springs
+        val alive = (hFrameW >= 0 && !sp.isSettled(hFrameW)) || (hFrameH >= 0 && !sp.isSettled(hFrameH)) || (hRail >= 0 && !sp.isSettled(hRail)) || (hDrawer >= 0 && !sp.isSettled(hDrawer)) || (hDetail >= 0 && !sp.isSettled(hDetail))
+        if !alive:
+            frameWFrac = targetFrameW(mode)
+            frameHFrac = targetFrameH(mode)
+            railFrac = targetRail(mode)
+            drawerFrac = targetDrawer(mode)
+            detailFrac = targetDetail(mode)
+            hFrameW = -1
+            hFrameH = -1
+            hRail = -1
+            hDrawer = -1
+            hDetail = -1
+        ctx.markDirty(nodeId, NodePool.DF_DRAW)
+        return alive
+
+    override fn onDetach(ctx: KoraContext, nodeId: i32) -> void:
+        ctx.springs.cancelNode(nodeId)
+
+@kora_state
+class AdaptiveEmailState:
+    var ctx: KoraContext
+    var snackHostId: i32
+    var messages: [SampleMessage]
+    var selectedIdx: i32 = 0
+    var scaffoldId: i32 = -1
+    var listItemIds: [i32] = null
+    var detailSenderId: i32 = -1
+    var detailSubjectId: i32 = -1
+    var detailBodyId: i32 = -1
+    var detailTimeId: i32 = -1
+    var suitePreviewLabelId: i32 = -1
+    var suitePreviewDescId: i32 = -1
+    var previewNodeId: i32 = -1
+
+    init(ctx: KoraContext, snackHostId: i32):
+        self.ctx = ctx
+        self.snackHostId = snackHostId
+        self.messages = CatalogData.messages()
+        self.listItemIds = [i32; self.messages.length]
+        for i in 0..self.messages.length:
+            self.listItemIds[i] = -1
+
+    fn selectMessage(idx: i32, openPane: bool) -> void:
+        if idx < 0 || idx >= messages.length:
+            return
+        selectedIdx = idx
+        if listItemIds != null:
+            for i in 0..listItemIds.length:
+                if listItemIds[i] >= 0:
+                    SegmentedListItem.setSelected(ctx, listItemIds[i], i == idx)
+        val m = messages[idx]
+        if detailSenderId >= 0:
+            Text.setText(ctx, detailSenderId, m.sender)
+        if detailSubjectId >= 0:
+            Text.setText(ctx, detailSubjectId, m.subject)
+        if detailBodyId >= 0:
+            Text.setText(ctx, detailBodyId, m.body)
+        if detailTimeId >= 0:
+            Text.setText(ctx, detailTimeId, m.timeLabel)
+        if openPane && scaffoldId >= 0:
+            ListDetailPaneScaffold.navigateToDetail(ctx, scaffoldId)
+
+class AdaptiveOpenMsgRunnable implements Runnable:
+    var state: AdaptiveEmailState
+    var idx: i32
+
+    init(state: AdaptiveEmailState, idx: i32):
+        self.state = state
+        self.idx = idx
+
+    override fn run() -> void:
+        state.selectMessage(idx, true)
+
+class AdaptiveOpenDetailRunnable implements Runnable:
+    var state: AdaptiveEmailState
+
+    init(state: AdaptiveEmailState):
+        self.state = state
+
+    override fn run() -> void:
+        if state.scaffoldId >= 0:
+            ListDetailPaneScaffold.navigateToDetail(state.ctx, state.scaffoldId)
+
+class AdaptiveBackToListRunnable implements Runnable:
+    var state: AdaptiveEmailState
+
+    init(state: AdaptiveEmailState):
+        self.state = state
+
+    override fn run() -> void:
+        if state.scaffoldId >= 0:
+            ListDetailPaneScaffold.setShowDetail(state.ctx, state.scaffoldId, false)
+
+class AdaptiveSuiteSelectListener implements NavIndexCallback:
+    var ctx: KoraContext
+    var textId: i32
+    var winLabel: String
+
+    init(ctx: KoraContext, textId: i32, winLabel: String):
+        self.ctx = ctx
+        self.textId = textId
+        self.winLabel = winLabel
+
+    override fn onSelected(index: i32) -> void:
+        if textId < 0:
+            return
+        var tabName = "Inbox"
+        if index == 1:
+            tabName = "Explore"
+        elif index == 2:
+            tabName = "Saved"
+        Text.setText(ctx, textId, f"Live NavigationSuiteScaffold ({winLabel}) · {tabName}")
+
+class AdaptiveFormFactorListener implements SegmentedSelectCallback:
+    var state: AdaptiveEmailState
+
+    init(state: AdaptiveEmailState):
+        self.state = state
+
+    override fn onSegmentChanged(index: i32, checked: bool) -> void:
+        if !checked:
+            return
+        if state.suitePreviewLabelId >= 0:
+            val lbl = when index:
+                0 -> "Phone layout"
+                1 -> "Tablet layout"
+                else -> "Desktop layout"
+            Text.setText(state.ctx, state.suitePreviewLabelId, lbl)
+        if state.suitePreviewDescId >= 0:
+            val desc = when index:
+                0 -> "Compact screens use a bottom navigation bar with a single stacked list pane."
+                1 -> "Medium screens show a slim left navigation rail beside list & detail panes."
+                else -> "Expanded screens open a wide navigation drawer with roomy side-by-side panes."
+            Text.setText(state.ctx, state.suitePreviewDescId, desc)
+        if state.previewNodeId >= 0:
+            val del = state.ctx.pool.getDelegate(state.previewNodeId) as? AdaptiveFormFactorPreviewDelegate
+            if del != null:
+                del.setMode(state.ctx, state.previewNodeId, index)
+
+object AdaptivePage:
+    static fn postureName(info: WindowAdaptiveInfo) -> String:
+        if info == null || info.posture == null:
+            return "Flat"
+        if info.posture.isTabletop:
+            return "Tabletop"
+        if info.posture.isBook:
+            return "Book"
+        return "Flat"
+
+    @kora_component
+    @kora_error_boundary
+    static fn build(ctx: KoraContext, snackHostId: i32) -> i32:
+        val state = AdaptiveEmailState(ctx, snackHostId)
+        val scroll = KoraLayout.vScroll(ctx)
+        ctx.pool.setSize(scroll, -2.0f, -2.0f)
+        ctx.pushParent(scroll)
+        defer ctx.popParent()
+
+        val col = KoraLayout.column(ctx, gapDp = 16.0f, padDp = 0.0f)
+        ctx.pool.setSize(col, -2.0f, -1.0f)
+        ctx.pool.setPadding(col, ctx.dp(16.0f), ctx.dp(8.0f), ctx.dp(16.0f), ctx.dp(120.0f))
+        ctx.pushParent(col)
+
+        # 1. Human-readable current layout status
+        val info = WindowAdaptiveInfo.fromContext(ctx)
+        val sc = info.sizeClass
+        val wName = WindowSizeClass.widthLabelOf(sc.widthClass)
+        val orient = sc.widthDp >= sc.heightDp ? "Landscape" : "Portrait"
+        val postName = postureName(info)
+
+        KoraAdaptiveHeader(f"{wName} · {orient} · {postName}")
+
+        # 2. Interactive ListDetailPaneScaffold with real email cards
+        val paneCard = Card.create(ctx, Card.VARIANT_FILLED, 16.0f, 24.0f, null, false, -2.0f, -1.0f, null)
+        ctx.pushParent(paneCard)
+        val pCol = KoraLayout.column(ctx, gapDp = 12.0f)
+        ctx.pool.setSize(pCol, -2.0f, -1.0f)
+        ctx.pushParent(pCol)
+        Text.create(ctx, "List & Detail Panes", typeRole = Md3eStyle.TYPE_TITLE_MEDIUM_EMP, colorRole = Md3eStyle.ROLE_ON_SURFACE)
+        Text.create(ctx, "Select a conversation to view it in the detail pane.", typeRole = Md3eStyle.TYPE_BODY_SMALL, colorRole = Md3eStyle.ROLE_ON_SURFACE_VARIANT)
+
+        val btnRow = KoraLayout.flow(ctx, hGapDp = 8.0f, vGapDp = 8.0f)
+        ctx.pool.setSize(btnRow, -2.0f, -1.0f)
+        ctx.pushParent(btnRow)
+        Button.create(ctx, "Open Detail", Button.VARIANT_FILLED, Md3eStyle.SIZE_S, Symbol.ARROW_FORWARD, -1, Button.SHAPE_ROUND, true, AdaptiveOpenDetailRunnable(state))
+        Button.create(ctx, "Back to List", Button.VARIANT_TONAL, Md3eStyle.SIZE_S, Symbol.ARROW_BACK, -1, Button.SHAPE_ROUND, true, AdaptiveBackToListRunnable(state))
+        ctx.popParent()
+
+        # List pane (wrapped in vScroll so nothing clips at larger font scales)
+        val listScroll = KoraLayout.vScroll(ctx)
+        ctx.pool.setSize(listScroll, -2.0f, -2.0f)
+        ctx.pushParent(listScroll)
+        val listPane = Surface.create(ctx, Md3eStyle.ROLE_SURFACE_CONTAINER_LOW, 20.0f, 0.0f, 0.0f, 0, 12.0f, 0, null, null)
+        ctx.pool.setSize(listPane, -2.0f, -1.0f)
+        ctx.pushParent(listPane)
+        val lpCol = KoraLayout.column(ctx, gapDp = 2.0f)
+        ctx.pool.setSize(lpCol, -2.0f, -1.0f)
+        ctx.pushParent(lpCol)
+        for i in 0..state.messages.length:
+            val m = state.messages[i]
+            state.listItemIds[i] = SegmentedListItem.create(ctx, i, state.messages.length, m.sender, m.subject, "", -1, m.initials, -1, m.timeLabel, i == 0, true, AdaptiveOpenMsgRunnable(state, i), 16.0f, 4.0f)
+        ctx.popParent()
+        ctx.popParent()
+        ctx.popParent()
+
+        # Detail pane (wrapped in vScroll so nothing clips at larger font scales)
+        val first = state.messages[0]
+        val detailScroll = KoraLayout.vScroll(ctx)
+        ctx.pool.setSize(detailScroll, -2.0f, -2.0f)
+        ctx.pushParent(detailScroll)
+        val detailPane = Surface.create(ctx, Md3eStyle.ROLE_SURFACE_CONTAINER_HIGH, 20.0f, 0.0f, 0.0f, 0, 16.0f, 0, null, null)
+        ctx.pool.setSize(detailPane, -2.0f, -1.0f)
+        ctx.pushParent(detailPane)
+        val dpCol = KoraLayout.column(ctx, gapDp = 8.0f)
+        ctx.pool.setSize(dpCol, -2.0f, -1.0f)
+        ctx.pushParent(dpCol)
+        val dHead = KoraLayout.row(ctx, gapDp = 8.0f, mainAlign = NodePool.AL_SPACE_BETWEEN, crossAlign = NodePool.AL_CENTER)
+        ctx.pool.setSize(dHead, -2.0f, -1.0f)
+        ctx.pushParent(dHead)
+        state.detailSenderId = Text.create(ctx, first.sender, typeRole = Md3eStyle.TYPE_TITLE_SMALL, colorRole = Md3eStyle.ROLE_PRIMARY)
+        state.detailTimeId = Text.create(ctx, first.timeLabel, typeRole = Md3eStyle.TYPE_LABEL_SMALL, colorRole = Md3eStyle.ROLE_ON_SURFACE_VARIANT)
+        ctx.popParent()
+        state.detailSubjectId = Text.create(ctx, first.subject, typeRole = Md3eStyle.TYPE_TITLE_MEDIUM_EMP, colorRole = Md3eStyle.ROLE_ON_SURFACE)
+        Divider.horizontal(ctx)
+        state.detailBodyId = Text.create(ctx, first.body, typeRole = Md3eStyle.TYPE_BODY_MEDIUM, colorRole = Md3eStyle.ROLE_ON_SURFACE_VARIANT)
+        val backRow = KoraLayout.row(ctx, gapDp = 8.0f)
+        ctx.pushParent(backRow)
+        Button.create(ctx, "Back to List", Button.VARIANT_TONAL, Md3eStyle.SIZE_XS, Symbol.ARROW_BACK, -1, Button.SHAPE_ROUND, true, AdaptiveBackToListRunnable(state))
+        ctx.popParent()
+        ctx.popParent()
+        ctx.popParent()
+        ctx.popParent()
+
+        # Detach from temporary parent column before handing to ListDetailPaneScaffold
+        ctx.pool.removeChild(listScroll)
+        ctx.pool.removeChild(detailScroll)
+
+        val paneBox = KoraLayout.box(ctx, padDp = 0.0f, wDp = -2.0f, hDp = 348.0f)
+        ctx.pool.setFlag(paneBox, NodePool.NF_CLIP, true)
+        ctx.pushParent(paneBox)
+        state.scaffoldId = ListDetailPaneScaffold.create(ctx, listScroll, detailScroll, false, null, -1, info.posture, AdaptStrategy.EXPAND, AdaptStrategy.HIDE)
+        ctx.popParent()
+
+        ctx.popParent()
+        ctx.popParent()
+
+        # 3. Interactive Adaptive Form-Factor Preview + Live Navigation Suite
+        val suiteCard = Card.create(ctx, Card.VARIANT_FILLED, 16.0f, 24.0f, null, false, -2.0f, -1.0f, null)
+        ctx.pushParent(suiteCard)
+        val sCol = KoraLayout.column(ctx, gapDp = 12.0f)
+        ctx.pool.setSize(sCol, -2.0f, -1.0f)
+        ctx.pushParent(sCol)
+        Text.create(ctx, "Navigation Suite", typeRole = Md3eStyle.TYPE_TITLE_MEDIUM_EMP, colorRole = Md3eStyle.ROLE_ON_SURFACE)
+        state.suitePreviewLabelId = Text.create(ctx, "Phone layout", typeRole = Md3eStyle.TYPE_LABEL_LARGE, colorRole = Md3eStyle.ROLE_PRIMARY)
+        state.suitePreviewDescId = Text.create(ctx, "Compact screens use a bottom navigation bar with a single stacked list pane.", typeRole = Md3eStyle.TYPE_BODY_SMALL, colorRole = Md3eStyle.ROLE_ON_SURFACE_VARIANT)
+
+        val ffLabels = ArrayList()
+        ffLabels.add("Phone")
+        ffLabels.add("Tablet")
+        ffLabels.add("Desktop")
+        SingleChoiceSegmentedButtonRow.create(ctx, ffLabels, 0, null, AdaptiveFormFactorListener(state))
+
+        val previewId = ctx.pool.alloc(NodePool.NK_CUSTOM)
+        ctx.pool.setDelegate(previewId, AdaptiveFormFactorPreviewDelegate())
+        ctx.attachToParent(previewId)
+        state.previewNodeId = previewId
+
+        Divider.horizontal(ctx)
+        Text.create(ctx, "Current window navigation", typeRole = Md3eStyle.TYPE_LABEL_LARGE, colorRole = Md3eStyle.ROLE_ON_SURFACE_VARIANT)
+
+        val suiteContent = Surface.create(ctx, Md3eStyle.ROLE_SURFACE_CONTAINER_LOW, 18.0f, 0.0f, 0.0f, 0, 14.0f, 0, null, null)
+        ctx.pool.setSize(suiteContent, -2.0f, -2.0f)
+        ctx.pushParent(suiteContent)
+        val suiteContentTextId = Text.create(ctx, f"Live NavigationSuiteScaffold ({wName}) · Inbox", typeRole = Md3eStyle.TYPE_BODY_SMALL, colorRole = Md3eStyle.ROLE_ON_SURFACE_VARIANT)
+        ctx.popParent()
+        ctx.pool.removeChild(suiteContent)
+
+        val suiteItems = ArrayList()
+        suiteItems.add(NavDestination.of("Inbox", Symbol.INBOX))
+        suiteItems.add(NavDestination.of("Explore", Symbol.EXPLORE))
+        suiteItems.add(NavDestination.of("Saved", Symbol.BOOKMARK))
+
+        val suiteBox = KoraLayout.box(ctx, padDp = 0.0f, wDp = -2.0f, hDp = 152.0f)
+        ctx.pool.setFlag(suiteBox, NodePool.NF_CLIP, true)
+        ctx.pushParent(suiteBox)
+        NavigationSuiteScaffold.create(ctx, suiteItems, 0, suiteContent, AdaptiveSuiteSelectListener(ctx, suiteContentTextId, wName), false, -1, "", null)
+        ctx.popParent()
+
+        ctx.popParent()
+        ctx.popParent()
+
+        ctx.popParent()
+        return scroll

@@ -1,0 +1,314 @@
+package kora.catalog
+
+import:
+    kora.gfx.Symbol
+
+# Category filter IDs for the Home component index.
+object CatalogCategory:
+    const ALL: i32 = 0
+    const EXPRESSIVE: i32 = 1
+    const ACTIONS: i32 = 2
+    const INPUTS: i32 = 3
+    const NAVIGATION: i32 = 4
+    const SELECTION: i32 = 5
+    const CONTAINMENT: i32 = 6
+
+    static fn labelOf(id: i32) -> String:
+        when id:
+            1 -> return "Expressive"
+            2 -> return "Actions"
+            3 -> return "Inputs"
+            4 -> return "Navigation"
+            5 -> return "Selection"
+            6 -> return "Containment"
+            else -> return "All"
+
+# Component IDs (strict alphabetical order matching Google Material 3 Catalog).
+object ComponentId:
+    const BUTTON_GROUPS: i32 = 0
+    const BUTTONS: i32 = 1
+    const CARDS: i32 = 2
+    const CAROUSEL: i32 = 3
+    const CHECKBOXES: i32 = 4
+    const CHIPS: i32 = 5
+    const DATE_PICKERS: i32 = 6
+    const DIALOGS_SHEETS: i32 = 7
+    const FABS_MENU: i32 = 8
+    const ICONS: i32 = 9
+    const LISTS: i32 = 10
+    const LOADING_PROGRESS: i32 = 11
+    const MENUS: i32 = 12
+    const NAVIGATION: i32 = 13
+    const SEARCH: i32 = 14
+    const SLIDERS: i32 = 15
+    const SWITCH_RADIO: i32 = 16
+    const TABS: i32 = 17
+    const TEXT_FIELDS: i32 = 18
+    const TIME_PICKER: i32 = 19
+    const TOOLBARS: i32 = 20
+    const WHEEL_PICKER: i32 = 21
+    const COUNT: i32 = 22
+
+class CatalogComponent:
+    var id: i32
+    var name: String
+    var description: String
+    var category: i32
+    var isExpressive: bool
+    var iconSymbol: i32
+
+    init(id: i32, name: String, description: String, category: i32, isExpressive: bool, iconSymbol: i32):
+        self.id = id
+        self.name = name
+        self.description = description
+        self.category = category
+        self.isExpressive = isExpressive
+        self.iconSymbol = iconSymbol
+
+interface ComponentOpenCallback:
+    fn onOpenComponent(componentId: i32) -> void
+
+class SampleMessage:
+    var sender: String
+    var initials: String
+    var subject: String
+    var preview: String
+    var body: String
+    var timeLabel: String
+    var unread: bool
+
+    init(sender: String, initials: String, subject: String, preview: String, body: String, timeLabel: String, unread: bool):
+        self.sender = sender
+        self.initials = initials
+        self.subject = subject
+        self.preview = preview
+        self.body = body
+        self.timeLabel = timeLabel
+        self.unread = unread
+
+object CatalogData:
+    static fn components() -> [CatalogComponent]:
+        return [
+            CatalogComponent(
+                ComponentId.BUTTON_GROUPS,
+                "Button Groups",
+                "Button groups organize related actions together with cohesive corners and responsive press motion.",
+                CatalogCategory.ACTIONS,
+                true,
+                Symbol.APPS
+            ),
+            CatalogComponent(
+                ComponentId.BUTTONS,
+                "Buttons",
+                "Buttons help people initiate actions, from sending a message to confirming a choice or sharing a file.",
+                CatalogCategory.ACTIONS,
+                true,
+                Symbol.TOUCH_APP
+            ),
+            CatalogComponent(
+                ComponentId.CARDS,
+                "Cards",
+                "Cards group related content and actions about a single subject inside a clean container.",
+                CatalogCategory.CONTAINMENT,
+                false,
+                Symbol.CREDIT_CARD
+            ),
+            CatalogComponent(
+                ComponentId.CAROUSEL,
+                "Carousel",
+                "Carousels present visually rich items in a scrollable layout with smooth keyline sizing.",
+                CatalogCategory.CONTAINMENT,
+                true,
+                Symbol.SWIPE
+            ),
+            CatalogComponent(
+                ComponentId.CHECKBOXES,
+                "Checkboxes",
+                "Checkboxes let people select one or more options from a list or toggle a setting on and off.",
+                CatalogCategory.SELECTION,
+                false,
+                Symbol.CHECK_BOX
+            ),
+            CatalogComponent(
+                ComponentId.CHIPS,
+                "Chips",
+                "Chips represent compact filters, selections, inputs, or quick contextual actions.",
+                CatalogCategory.SELECTION,
+                false,
+                Symbol.LABEL
+            ),
+            CatalogComponent(
+                ComponentId.DATE_PICKERS,
+                "Date Pickers",
+                "Date pickers let people browse a calendar or type a date to schedule events and deadlines.",
+                CatalogCategory.INPUTS,
+                false,
+                Symbol.CALENDAR_MONTH
+            ),
+            CatalogComponent(
+                ComponentId.DIALOGS_SHEETS,
+                "Dialogs & Sheets",
+                "Dialogs prompt important decisions while bottom sheets reveal supplementary tools and options.",
+                CatalogCategory.CONTAINMENT,
+                false,
+                Symbol.LAYERS
+            ),
+            CatalogComponent(
+                ComponentId.FABS_MENU,
+                "FABs & Menu",
+                "Floating action buttons highlight the primary screen action and can expand into quick choices.",
+                CatalogCategory.ACTIONS,
+                true,
+                Symbol.ADD_CIRCLE
+            ),
+            CatalogComponent(
+                ComponentId.ICONS,
+                "Icons (212)",
+                "Rounded symbols communicate navigation, status, and actions in crisp outlined and filled styles.",
+                CatalogCategory.CONTAINMENT,
+                true,
+                Symbol.CATEGORY
+            ),
+            CatalogComponent(
+                ComponentId.LISTS,
+                "Lists",
+                "Lists display continuous or grouped rows of text, avatars, controls, and swipe actions.",
+                CatalogCategory.CONTAINMENT,
+                true,
+                Symbol.VIEW_LIST
+            ),
+            CatalogComponent(
+                ComponentId.LOADING_PROGRESS,
+                "Loading & Progress",
+                "Indicators communicate ongoing work through expressive morphing shapes and wavy progress tracks.",
+                CatalogCategory.CONTAINMENT,
+                true,
+                Symbol.ANIMATION
+            ),
+            CatalogComponent(
+                ComponentId.MENUS,
+                "Menus",
+                "Menus surface a temporary list of actions or dropdown options anchored to a control.",
+                CatalogCategory.SELECTION,
+                true,
+                Symbol.MORE_VERT
+            ),
+            CatalogComponent(
+                ComponentId.NAVIGATION,
+                "Navigation",
+                "Navigation bars and rails help people move comfortably between top-level app destinations.",
+                CatalogCategory.NAVIGATION,
+                true,
+                Symbol.HOME
+            ),
+            CatalogComponent(
+                ComponentId.SEARCH,
+                "Search",
+                "Search bars help people quickly find content with live filtering and helpful suggestions.",
+                CatalogCategory.INPUTS,
+                false,
+                Symbol.SEARCH
+            ),
+            CatalogComponent(
+                ComponentId.SLIDERS,
+                "Sliders",
+                "Sliders allow people to make continuous or stepped adjustments across a range of values.",
+                CatalogCategory.SELECTION,
+                true,
+                Symbol.SLIDERS
+            ),
+            CatalogComponent(
+                ComponentId.SWITCH_RADIO,
+                "Switch & Radio",
+                "Switches toggle settings instantly while radio buttons pick one option from a mutually exclusive group.",
+                CatalogCategory.SELECTION,
+                true,
+                Symbol.TOGGLE_ON
+            ),
+            CatalogComponent(
+                ComponentId.TABS,
+                "Tabs",
+                "Tabs organize related views into clean horizontal destinations within the same context.",
+                CatalogCategory.NAVIGATION,
+                false,
+                Symbol.SPACE_DASHBOARD
+            ),
+            CatalogComponent(
+                ComponentId.TEXT_FIELDS,
+                "Text Fields",
+                "Text fields let people enter, edit, and validate single-line or secure text inside forms.",
+                CatalogCategory.INPUTS,
+                false,
+                Symbol.TEXT_FIELDS
+            ),
+            CatalogComponent(
+                ComponentId.TIME_PICKER,
+                "Time Picker",
+                "Time pickers help people set alarms, timers, and reminders via dial, keyboard, or scroll wheels.",
+                CatalogCategory.INPUTS,
+                true,
+                Symbol.SCHEDULE
+            ),
+            CatalogComponent(
+                ComponentId.TOOLBARS,
+                "Toolbars",
+                "Floating and docked toolbars keep frequent page actions easily reachable near the bottom edge.",
+                CatalogCategory.NAVIGATION,
+                true,
+                Symbol.WAND_STARS
+            ),
+            CatalogComponent(
+                ComponentId.WHEEL_PICKER,
+                "Wheel Picker",
+                "Wheel pickers provide smooth scrolling selection for durations, numbers, and compact lists.",
+                CatalogCategory.INPUTS,
+                true,
+                Symbol.UNFOLD_MORE
+            )
+        ]
+
+    static fn findById(id: i32) -> CatalogComponent:
+        val all = CatalogData.components()
+        if id >= 0 && id < all.length:
+            return all[id]
+        return all[0]
+
+    static fn messages() -> [SampleMessage]:
+        return [
+            SampleMessage(
+                "Maya Lin",
+                "ML",
+                "Spring motion study",
+                "Updated the curve presets for drawer gestures and tab transitions.",
+                "Hi team,\n\nI updated the spring presets for drawer gestures and tab switches. The expressive feel has a gentle overshoot that settles quickly without feeling bouncy. Let me know what you think after trying the latest preview.",
+                "9:42 AM",
+                true
+            ),
+            SampleMessage(
+                "Alex Park",
+                "AP",
+                "Color palette review",
+                "The teal and rose swatches look balanced across light and dark modes.",
+                "Hey,\n\nI checked all six color swatches in both light and dark appearances. Teal and rose maintain crisp text contrast across cards, chips, and floating bars. Ready to ship the updated palette picker!",
+                "8:15 AM",
+                true
+            ),
+            SampleMessage(
+                "Design Team",
+                "DT",
+                "Weekly critique notes",
+                "Keep the home index clean with two columns and instant search.",
+                "Summary from today's critique:\n\n- Keep the top bar minimal and focused on navigation.\n- Surface search and category filters directly above the grid.\n- Give every component detail screen a short plain-language summary and live interactive samples.",
+                "Yesterday",
+                false
+            ),
+            SampleMessage(
+                "David Kim",
+                "DK",
+                "Listening session playlist",
+                "Queued Midnight Transit for tonight's prototype walkthrough.",
+                "Hi!\n\nI added Midnight Transit by Luna Reyes and two ambient tracks to our demo playlist. The wavy progress bar and sleep timer look great in the Now Playing example.",
+                "Mon",
+                false
+            )
+        ]

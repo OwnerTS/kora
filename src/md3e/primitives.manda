@@ -1,0 +1,1778 @@
+package kora.md3e
+
+import:
+    android:
+        graphics: Canvas, Paint, Path, RectF
+        text:
+            Layout, SpannableStringBuilder, StaticLayout, TextPaint
+            style.ClickableSpan
+        view.MotionEvent
+    java.lang: CharSequence, Math
+    kora:
+        core: HeightBounds, KoraContext, NodeDelegate, NodePool, SignalStr, Size2i, WidthBounds
+        gfx: KoraIcons, RippleState
+        text: RichTextBuilder, TextLayoutCache
+        tokens: ColorArgb, TextStyleDef
+
+# Shared MD3e style constants and zero-GC drawing helpers for package kora.md3e.
+object Md3eStyle:
+    # Semantic color roles resolved dynamically from ctx.colors at draw time
+    static const ROLE_NONE: i32 = 0
+    static const ROLE_PRIMARY: i32 = 1
+    static const ROLE_ON_PRIMARY: i32 = 2
+    static const ROLE_PRIMARY_CONTAINER: i32 = 3
+    static const ROLE_ON_PRIMARY_CONTAINER: i32 = 4
+    static const ROLE_SECONDARY: i32 = 5
+    static const ROLE_ON_SECONDARY: i32 = 6
+    static const ROLE_SECONDARY_CONTAINER: i32 = 7
+    static const ROLE_ON_SECONDARY_CONTAINER: i32 = 8
+    static const ROLE_TERTIARY: i32 = 9
+    static const ROLE_ON_TERTIARY: i32 = 10
+    static const ROLE_TERTIARY_CONTAINER: i32 = 11
+    static const ROLE_ON_TERTIARY_CONTAINER: i32 = 12
+    static const ROLE_BACKGROUND: i32 = 13
+    static const ROLE_ON_BACKGROUND: i32 = 14
+    static const ROLE_SURFACE: i32 = 15
+    static const ROLE_ON_SURFACE: i32 = 16
+    static const ROLE_SURFACE_VARIANT: i32 = 17
+    static const ROLE_ON_SURFACE_VARIANT: i32 = 18
+    static const ROLE_SURFACE_CONTAINER_LOWEST: i32 = 19
+    static const ROLE_SURFACE_CONTAINER_LOW: i32 = 20
+    static const ROLE_SURFACE_CONTAINER: i32 = 21
+    static const ROLE_SURFACE_CONTAINER_HIGH: i32 = 22
+    static const ROLE_SURFACE_CONTAINER_HIGHEST: i32 = 23
+    static const ROLE_INVERSE_SURFACE: i32 = 24
+    static const ROLE_INVERSE_ON_SURFACE: i32 = 25
+    static const ROLE_INVERSE_PRIMARY: i32 = 26
+    static const ROLE_ERROR: i32 = 27
+    static const ROLE_ON_ERROR: i32 = 28
+    static const ROLE_ERROR_CONTAINER: i32 = 29
+    static const ROLE_ON_ERROR_CONTAINER: i32 = 30
+    static const ROLE_OUTLINE: i32 = 31
+    static const ROLE_OUTLINE_VARIANT: i32 = 32
+    static const ROLE_SCRIM: i32 = 33
+    static const ROLE_TRANSPARENT: i32 = 34
+    static const ROLE_PRIMARY_FIXED: i32 = 35
+    static const ROLE_PRIMARY_FIXED_DIM: i32 = 36
+    static const ROLE_ON_PRIMARY_FIXED: i32 = 37
+    static const ROLE_ON_PRIMARY_FIXED_VARIANT: i32 = 38
+    static const ROLE_SECONDARY_FIXED: i32 = 39
+    static const ROLE_SECONDARY_FIXED_DIM: i32 = 40
+    static const ROLE_ON_SECONDARY_FIXED: i32 = 41
+    static const ROLE_ON_SECONDARY_FIXED_VARIANT: i32 = 42
+    static const ROLE_TERTIARY_FIXED: i32 = 43
+    static const ROLE_TERTIARY_FIXED_DIM: i32 = 44
+    static const ROLE_ON_TERTIARY_FIXED: i32 = 45
+    static const ROLE_ON_TERTIARY_FIXED_VARIANT: i32 = 46
+    static const ROLE_SURFACE_BRIGHT: i32 = 47
+    static const ROLE_SURFACE_DIM: i32 = 48
+    static const ROLE_SURFACE_TINT: i32 = 49
+
+    # MD3e typography roles (standard + emphasized)
+    static const TYPE_DISPLAY_LARGE: i32 = 0
+    static const TYPE_DISPLAY_MEDIUM: i32 = 1
+    static const TYPE_DISPLAY_SMALL: i32 = 2
+    static const TYPE_HEADLINE_LARGE: i32 = 3
+    static const TYPE_HEADLINE_MEDIUM: i32 = 4
+    static const TYPE_HEADLINE_SMALL: i32 = 5
+    static const TYPE_TITLE_LARGE: i32 = 6
+    static const TYPE_TITLE_MEDIUM: i32 = 7
+    static const TYPE_TITLE_SMALL: i32 = 8
+    static const TYPE_BODY_LARGE: i32 = 9
+    static const TYPE_BODY_MEDIUM: i32 = 10
+    static const TYPE_BODY_SMALL: i32 = 11
+    static const TYPE_LABEL_LARGE: i32 = 12
+    static const TYPE_LABEL_MEDIUM: i32 = 13
+    static const TYPE_LABEL_SMALL: i32 = 14
+    static const TYPE_DISPLAY_LARGE_EMP: i32 = 15
+    static const TYPE_DISPLAY_MEDIUM_EMP: i32 = 16
+    static const TYPE_DISPLAY_SMALL_EMP: i32 = 17
+    static const TYPE_HEADLINE_LARGE_EMP: i32 = 18
+    static const TYPE_HEADLINE_MEDIUM_EMP: i32 = 19
+    static const TYPE_HEADLINE_SMALL_EMP: i32 = 20
+    static const TYPE_TITLE_LARGE_EMP: i32 = 21
+    static const TYPE_TITLE_MEDIUM_EMP: i32 = 22
+    static const TYPE_TITLE_SMALL_EMP: i32 = 23
+    static const TYPE_BODY_LARGE_EMP: i32 = 24
+    static const TYPE_BODY_MEDIUM_EMP: i32 = 25
+    static const TYPE_BODY_SMALL_EMP: i32 = 26
+    static const TYPE_LABEL_LARGE_EMP: i32 = 27
+    static const TYPE_LABEL_MEDIUM_EMP: i32 = 28
+    static const TYPE_LABEL_SMALL_EMP: i32 = 29
+
+    # Shared expressive size scale
+    static const SIZE_XS: i32 = 0
+    static const SIZE_S: i32 = 1
+    static const SIZE_M: i32 = 2
+    static const SIZE_L: i32 = 3
+    static const SIZE_XL: i32 = 4
+
+    static const STATE_DISABLED_CONTENT: f32 = 0.38f
+    static const STATE_DISABLED_CONTAINER: f32 = 0.12f
+
+    static fn clampF(v: f32, lo: f32, hi: f32) -> f32:
+        if v < lo:
+            return lo
+        if v > hi:
+            return hi
+        return v
+
+    static fn clampI(v: i32, lo: i32, hi: i32) -> i32:
+        if v < lo:
+            return lo
+        if v > hi:
+            return hi
+        return v
+
+    static fn lerpF(a: f32, b: f32, t: f32) -> f32 = a + ((b - a) * t)
+
+    static fn absF(v: f32) -> f32 = v < 0.0f ? -v : v
+
+    static fn closePath(path: Path) -> void:
+        if path != null:
+            path.close()
+
+    static fn resolveColor(ctx: KoraContext, role: i32, overrideArgb: i32) -> i32:
+        if overrideArgb != 0:
+            return overrideArgb
+        if ctx == null || ctx.colors == null:
+            return 0xFF000000
+        val cs = ctx.colors
+        when role:
+            ROLE_PRIMARY -> return cs.primary
+            ROLE_ON_PRIMARY -> return cs.onPrimary
+            ROLE_PRIMARY_CONTAINER -> return cs.primaryContainer
+            ROLE_ON_PRIMARY_CONTAINER -> return cs.onPrimaryContainer
+            ROLE_SECONDARY -> return cs.secondary
+            ROLE_ON_SECONDARY -> return cs.onSecondary
+            ROLE_SECONDARY_CONTAINER -> return cs.secondaryContainer
+            ROLE_ON_SECONDARY_CONTAINER -> return cs.onSecondaryContainer
+            ROLE_TERTIARY -> return cs.tertiary
+            ROLE_ON_TERTIARY -> return cs.onTertiary
+            ROLE_TERTIARY_CONTAINER -> return cs.tertiaryContainer
+            ROLE_ON_TERTIARY_CONTAINER -> return cs.onTertiaryContainer
+            ROLE_BACKGROUND -> return cs.background
+            ROLE_ON_BACKGROUND -> return cs.onBackground
+            ROLE_SURFACE -> return cs.surface
+            ROLE_ON_SURFACE -> return cs.onSurface
+            ROLE_SURFACE_VARIANT -> return cs.surfaceVariant
+            ROLE_ON_SURFACE_VARIANT -> return cs.onSurfaceVariant
+            ROLE_SURFACE_CONTAINER_LOWEST -> return cs.surfaceContainerLowest
+            ROLE_SURFACE_CONTAINER_LOW -> return cs.surfaceContainerLow
+            ROLE_SURFACE_CONTAINER -> return cs.surfaceContainer
+            ROLE_SURFACE_CONTAINER_HIGH -> return cs.surfaceContainerHigh
+            ROLE_SURFACE_CONTAINER_HIGHEST -> return cs.surfaceContainerHighest
+            ROLE_INVERSE_SURFACE -> return cs.inverseSurface
+            ROLE_INVERSE_ON_SURFACE -> return cs.inverseOnSurface
+            ROLE_INVERSE_PRIMARY -> return cs.inversePrimary
+            ROLE_ERROR -> return cs.error
+            ROLE_ON_ERROR -> return cs.onError
+            ROLE_ERROR_CONTAINER -> return cs.errorContainer
+            ROLE_ON_ERROR_CONTAINER -> return cs.onErrorContainer
+            ROLE_OUTLINE -> return cs.outline
+            ROLE_OUTLINE_VARIANT -> return cs.outlineVariant
+            ROLE_SCRIM -> return cs.scrim
+            ROLE_TRANSPARENT -> return 0
+            ROLE_PRIMARY_FIXED -> return cs.primaryFixed
+            ROLE_PRIMARY_FIXED_DIM -> return cs.primaryFixedDim
+            ROLE_ON_PRIMARY_FIXED -> return cs.onPrimaryFixed
+            ROLE_ON_PRIMARY_FIXED_VARIANT -> return cs.onPrimaryFixedVariant
+            ROLE_SECONDARY_FIXED -> return cs.secondaryFixed
+            ROLE_SECONDARY_FIXED_DIM -> return cs.secondaryFixedDim
+            ROLE_ON_SECONDARY_FIXED -> return cs.onSecondaryFixed
+            ROLE_ON_SECONDARY_FIXED_VARIANT -> return cs.onSecondaryFixedVariant
+            ROLE_TERTIARY_FIXED -> return cs.tertiaryFixed
+            ROLE_TERTIARY_FIXED_DIM -> return cs.tertiaryFixedDim
+            ROLE_ON_TERTIARY_FIXED -> return cs.onTertiaryFixed
+            ROLE_ON_TERTIARY_FIXED_VARIANT -> return cs.onTertiaryFixedVariant
+            ROLE_SURFACE_BRIGHT -> return cs.surfaceBright
+            ROLE_SURFACE_DIM -> return cs.surfaceDim
+            ROLE_SURFACE_TINT -> return cs.surfaceTint
+            else -> return 0
+
+    static fn contentColorFor(role: i32) -> i32:
+        when role:
+            ROLE_PRIMARY -> return ROLE_ON_PRIMARY
+            ROLE_PRIMARY_CONTAINER -> return ROLE_ON_PRIMARY_CONTAINER
+            ROLE_PRIMARY_FIXED -> return ROLE_ON_PRIMARY_FIXED
+            ROLE_PRIMARY_FIXED_DIM -> return ROLE_ON_PRIMARY_FIXED
+            ROLE_SECONDARY -> return ROLE_ON_SECONDARY
+            ROLE_SECONDARY_CONTAINER -> return ROLE_ON_SECONDARY_CONTAINER
+            ROLE_SECONDARY_FIXED -> return ROLE_ON_SECONDARY_FIXED
+            ROLE_SECONDARY_FIXED_DIM -> return ROLE_ON_SECONDARY_FIXED
+            ROLE_TERTIARY -> return ROLE_ON_TERTIARY
+            ROLE_TERTIARY_CONTAINER -> return ROLE_ON_TERTIARY_CONTAINER
+            ROLE_TERTIARY_FIXED -> return ROLE_ON_TERTIARY_FIXED
+            ROLE_TERTIARY_FIXED_DIM -> return ROLE_ON_TERTIARY_FIXED
+            ROLE_ERROR -> return ROLE_ON_ERROR
+            ROLE_ERROR_CONTAINER -> return ROLE_ON_ERROR_CONTAINER
+            ROLE_BACKGROUND -> return ROLE_ON_BACKGROUND
+            ROLE_SURFACE -> return ROLE_ON_SURFACE
+            ROLE_SURFACE_VARIANT -> return ROLE_ON_SURFACE_VARIANT
+            ROLE_SURFACE_BRIGHT -> return ROLE_ON_SURFACE
+            ROLE_SURFACE_DIM -> return ROLE_ON_SURFACE
+            ROLE_SURFACE_TINT -> return ROLE_ON_PRIMARY
+            ROLE_SURFACE_CONTAINER_LOWEST -> return ROLE_ON_SURFACE
+            ROLE_SURFACE_CONTAINER_LOW -> return ROLE_ON_SURFACE
+            ROLE_SURFACE_CONTAINER -> return ROLE_ON_SURFACE
+            ROLE_SURFACE_CONTAINER_HIGH -> return ROLE_ON_SURFACE
+            ROLE_SURFACE_CONTAINER_HIGHEST -> return ROLE_ON_SURFACE
+            ROLE_INVERSE_SURFACE -> return ROLE_INVERSE_ON_SURFACE
+            ROLE_INVERSE_PRIMARY -> return ROLE_PRIMARY
+            else -> return ROLE_ON_SURFACE
+
+    static fn resolveTextStyle(ctx: KoraContext, typeRole: i32) -> TextStyleDef:
+        val ts = (ctx != null && ctx.typeScale != null) ? ctx.typeScale : null
+        if ts == null:
+            return TextStyleDef(14.0f, 20.0f, 0.0f, 400, 0.0f, false, "sans-serif")
+        when typeRole:
+            TYPE_DISPLAY_LARGE -> return ts.displayLarge
+            TYPE_DISPLAY_MEDIUM -> return ts.displayMedium
+            TYPE_DISPLAY_SMALL -> return ts.displaySmall
+            TYPE_HEADLINE_LARGE -> return ts.headlineLarge
+            TYPE_HEADLINE_MEDIUM -> return ts.headlineMedium
+            TYPE_HEADLINE_SMALL -> return ts.headlineSmall
+            TYPE_TITLE_LARGE -> return ts.titleLarge
+            TYPE_TITLE_MEDIUM -> return ts.titleMedium
+            TYPE_TITLE_SMALL -> return ts.titleSmall
+            TYPE_BODY_LARGE -> return ts.bodyLarge
+            TYPE_BODY_MEDIUM -> return ts.bodyMedium
+            TYPE_BODY_SMALL -> return ts.bodySmall
+            TYPE_LABEL_LARGE -> return ts.labelLarge
+            TYPE_LABEL_MEDIUM -> return ts.labelMedium
+            TYPE_LABEL_SMALL -> return ts.labelSmall
+            TYPE_DISPLAY_LARGE_EMP -> return ts.displayLargeEmphasized
+            TYPE_DISPLAY_MEDIUM_EMP -> return ts.displayMediumEmphasized
+            TYPE_DISPLAY_SMALL_EMP -> return ts.displaySmallEmphasized
+            TYPE_HEADLINE_LARGE_EMP -> return ts.headlineLargeEmphasized
+            TYPE_HEADLINE_MEDIUM_EMP -> return ts.headlineMediumEmphasized
+            TYPE_HEADLINE_SMALL_EMP -> return ts.headlineSmallEmphasized
+            TYPE_TITLE_LARGE_EMP -> return ts.titleLargeEmphasized
+            TYPE_TITLE_MEDIUM_EMP -> return ts.titleMediumEmphasized
+            TYPE_TITLE_SMALL_EMP -> return ts.titleSmallEmphasized
+            TYPE_BODY_LARGE_EMP -> return ts.bodyLargeEmphasized
+            TYPE_BODY_MEDIUM_EMP -> return ts.bodyMediumEmphasized
+            TYPE_BODY_SMALL_EMP -> return ts.bodySmallEmphasized
+            TYPE_LABEL_LARGE_EMP -> return ts.labelLargeEmphasized
+            TYPE_LABEL_MEDIUM_EMP -> return ts.labelMediumEmphasized
+            TYPE_LABEL_SMALL_EMP -> return ts.labelSmallEmphasized
+            else -> return ts.bodyMedium
+
+    static fn disabledContentColor(color: i32) -> i32:
+        val a = ((ColorArgb.alphaOf(color) as f32) / 255.0f) * STATE_DISABLED_CONTENT
+        return ColorArgb.withAlpha(color, a)
+
+    static fn disabledContainerColor(onSurface: i32) -> i32:
+        return ColorArgb.withAlpha(onSurface, STATE_DISABLED_CONTAINER)
+
+    static fn fillRoundRectPath(
+        path: Path,
+        rect: RectF,
+        radii: [f32],
+        l: f32,
+        t: f32,
+        r: f32,
+        b: f32,
+        tl: f32,
+        tr: f32,
+        br: f32,
+        bl: f32
+    ) -> void:
+        val w = r - l
+        val h = b - t
+        val maxR = (w < h ? w : h) * 0.5f
+        val safeMax = maxR > 0.0f ? maxR : 0.0f
+        val ctl = clampF(tl, 0.0f, safeMax)
+        val ctr = clampF(tr, 0.0f, safeMax)
+        val cbr = clampF(br, 0.0f, safeMax)
+        val cbl = clampF(bl, 0.0f, safeMax)
+        path.reset()
+        rect.set(l, t, r, b)
+        if ctl == ctr && ctr == cbr && cbr == cbl:
+            if ctl <= 0.01f:
+                path.addRect(rect, Path.Direction.CW)
+            else:
+                path.addRoundRect(rect, ctl, ctl, Path.Direction.CW)
+            return
+        radii[0] = ctl
+        radii[1] = ctl
+        radii[2] = ctr
+        radii[3] = ctr
+        radii[4] = cbr
+        radii[5] = cbr
+        radii[6] = cbl
+        radii[7] = cbl
+        path.addRoundRect(rect, radii, Path.Direction.CW)
+
+    static fn drawRoundRectFast(
+        canvas: Canvas,
+        rect: RectF,
+        radii: [f32],
+        path: Path,
+        l: f32,
+        t: f32,
+        r: f32,
+        b: f32,
+        tl: f32,
+        tr: f32,
+        br: f32,
+        bl: f32,
+        paint: Paint
+    ) -> void:
+        val w = r - l
+        val h = b - t
+        if w <= 0.0f || h <= 0.0f:
+            return
+        val maxR = (w < h ? w : h) * 0.5f
+        val safeMax = maxR > 0.0f ? maxR : 0.0f
+        val ctl = clampF(tl, 0.0f, safeMax)
+        val ctr = clampF(tr, 0.0f, safeMax)
+        val cbr = clampF(br, 0.0f, safeMax)
+        val cbl = clampF(bl, 0.0f, safeMax)
+        if ctl == ctr && ctr == cbr && cbr == cbl:
+            if ctl <= 0.01f:
+                canvas.drawRect(l, t, r, b, paint)
+            else:
+                rect.set(l, t, r, b)
+                canvas.drawRoundRect(rect, ctl, ctl, paint)
+            return
+        path.reset()
+        rect.set(l, t, r, b)
+        radii[0] = ctl
+        radii[1] = ctl
+        radii[2] = ctr
+        radii[3] = ctr
+        radii[4] = cbr
+        radii[5] = cbr
+        radii[6] = cbl
+        radii[7] = cbl
+        path.addRoundRect(rect, radii, Path.Direction.CW)
+        canvas.drawPath(path, paint)
+
+    static fn drawElevationShadow(
+        canvas: Canvas,
+        rect: RectF,
+        radii: [f32],
+        path: Path,
+        w: f32,
+        h: f32,
+        tl: f32,
+        tr: f32,
+        br: f32,
+        bl: f32,
+        elevationDp: f32,
+        density: f32,
+        shadowPaint: Paint,
+        shadowColor: i32
+    ) -> void:
+        if elevationDp <= 0.05f || w <= 0.0f || h <= 0.0f:
+            return
+        val baseAlpha = (ColorArgb.alphaOf(shadowColor) as f32) / 255.0f
+        if baseAlpha <= 0.002f:
+            return
+        if shadowPaint.getStyle() != Paint.Style.FILL:
+            shadowPaint.setStyle(Paint.Style.FILL)
+        # Ultra-subtle 3-layer M3 ambient + mid-ambient + directional key shadow respecting caller alpha.
+        val spreadAmb = (0.6f + (elevationDp * 0.45f)) * density
+        val dyAmb = elevationDp * 0.16f * density
+        val ambR = spreadAmb * 0.55f
+        val ambAlpha = clampF(0.018f + (elevationDp * 0.0045f), 0.012f, 0.055f) * baseAlpha
+        shadowPaint.setColor(ColorArgb.withAlpha(shadowColor, ambAlpha))
+        drawRoundRectFast(canvas, rect, radii, path, -spreadAmb, dyAmb - (spreadAmb * 0.25f), w + spreadAmb, h + dyAmb + spreadAmb, tl + ambR, tr + ambR, br + ambR, bl + ambR, shadowPaint)
+
+        val spreadMid = (0.25f + (elevationDp * 0.22f)) * density
+        val dyMid = elevationDp * 0.30f * density
+        val midR = spreadMid * 0.45f
+        val midAlpha = clampF(0.022f + (elevationDp * 0.0055f), 0.015f, 0.068f) * baseAlpha
+        shadowPaint.setColor(ColorArgb.withAlpha(shadowColor, midAlpha))
+        drawRoundRectFast(canvas, rect, radii, path, -spreadMid, dyMid * 0.4f, w + spreadMid, h + dyMid + (spreadMid * 0.65f), tl + midR, tr + midR, br + midR, bl + midR, shadowPaint)
+
+        val dyKey = elevationDp * 0.42f * density
+        val keyInset = clampF(elevationDp * 0.08f, 0.0f, 0.8f) * density
+        val keyAlpha = clampF(0.030f + (elevationDp * 0.0065f), 0.020f, 0.085f) * baseAlpha
+        shadowPaint.setColor(ColorArgb.withAlpha(shadowColor, keyAlpha))
+        drawRoundRectFast(canvas, rect, radii, path, keyInset, dyKey * 0.45f, w - keyInset, h + (dyKey * 0.85f), tl, tr, br, bl, shadowPaint)
+
+    static fn textBaselineCenter(paint: Paint, cy: f32) -> f32:
+        val fm = paint.getFontMetrics()
+        return cy - ((fm.ascent + fm.descent) * 0.5f)
+
+    static fn drawInsetFocusRing(
+        canvas: Canvas,
+        rect: RectF,
+        radii: [f32],
+        path: Path,
+        w: f32,
+        h: f32,
+        tl: f32,
+        tr: f32,
+        br: f32,
+        bl: f32,
+        density: f32,
+        strokePaint: Paint,
+        ringColor: i32
+    ) -> void:
+        if canvas == null || strokePaint == null || w <= 2.0f || h <= 2.0f:
+            return
+        if ColorArgb.alphaOf(ringColor) == 0:
+            return
+        val ringW = 3.0f * density
+        val inset = ringW * 0.5f
+        val prevStyle = strokePaint.getStyle()
+        val prevWidth = strokePaint.getStrokeWidth()
+        val prevColor = strokePaint.getColor()
+        strokePaint.setStyle(Paint.Style.STROKE)
+        strokePaint.setStrokeWidth(ringW)
+        strokePaint.setColor(ringColor)
+        drawRoundRectFast(
+            canvas,
+            rect,
+            radii,
+            path,
+            inset,
+            inset,
+            w - inset,
+            h - inset,
+            tl - inset,
+            tr - inset,
+            br - inset,
+            bl - inset,
+            strokePaint
+        )
+        strokePaint.setStyle(prevStyle)
+        strokePaint.setStrokeWidth(prevWidth)
+        strokePaint.setColor(prevColor)
+
+    static fn drawFocusRingIfFocused(
+        ctx: KoraContext,
+        nodeId: i32,
+        canvas: Canvas,
+        rect: RectF,
+        radii: [f32],
+        path: Path,
+        w: f32,
+        h: f32,
+        tl: f32,
+        tr: f32,
+        br: f32,
+        bl: f32,
+        strokePaint: Paint
+    ) -> void:
+        if ctx == null || ctx.pool == null || ctx.colors == null:
+            return
+        if !ctx.pool.hasFlag(nodeId, NodePool.NF_FOCUSED):
+            return
+        drawInsetFocusRing(canvas, rect, radii, path, w, h, tl, tr, br, bl, ctx.density, strokePaint, ctx.colors.secondary)
+
+    static fn runBody(ctx: KoraContext, nodeId: i32, body: Runnable) -> void:
+        if ctx == null || body == null:
+            return
+        ctx.pushParent(nodeId)
+        defer ctx.popParent()
+        body.run()
+
+    static fn measureChild(ctx: KoraContext, childId: i32, wb: WidthBounds, hb: HeightBounds) -> Size2i:
+        val pool = ctx.pool
+        val rawWB = wb.packRaw()
+        val rawHB = hb.packRaw()
+        if ((pool.dirtyFlags[childId] & NodePool.DF_MEASURE) == 0) && pool.lastWB[childId] == rawWB && pool.lastHB[childId] == rawHB:
+            return Size2i(pool.measuredW[childId], pool.measuredH[childId])
+        val d = pool.getDelegate(childId)
+        var sz = Size2i.zero()
+        if d != null:
+            sz = d.onMeasure(ctx, childId, wb, hb)
+        else:
+            sz = Size2i(pool.prefW[childId] > 0.0f ? (pool.prefW[childId] as i32) : 0, pool.prefH[childId] > 0.0f ? (pool.prefH[childId] as i32) : 0)
+        val mw = wb.constrain(sz.w)
+        val mh = hb.constrain(sz.h)
+        pool.measuredW[childId] = mw
+        pool.measuredH[childId] = mh
+        pool.lastWB[childId] = rawWB
+        pool.lastHB[childId] = rawHB
+        pool.dirtyFlags[childId] = (pool.dirtyFlags[childId] & (~NodePool.DF_MEASURE))
+        return Size2i(mw, mh)
+
+    static fn layoutChild(ctx: KoraContext, childId: i32, width: i32, height: i32) -> void:
+        val pool = ctx.pool
+        pool.w[childId] = width as f32
+        pool.h[childId] = height as f32
+        val d = pool.getDelegate(childId)
+        if d != null:
+            d.onLayout(ctx, childId, width, height)
+        pool.dirtyFlags[childId] = (pool.dirtyFlags[childId] & (~NodePool.DF_LAYOUT))
+
+    static fn defaultBoxMeasure(ctx: KoraContext, nodeId: i32, wb: WidthBounds, hb: HeightBounds) -> Size2i:
+        val pool = ctx.pool
+        val padX = (pool.padL[nodeId] + pool.padR[nodeId]) as i32
+        val padY = (pool.padT[nodeId] + pool.padB[nodeId]) as i32
+        val childMaxW = wb.hasMax() ? ((wb.max - padX) > 0 ? (wb.max - padX) : 0) : 0x3FFFFFFF
+        val childMaxH = hb.hasMax() ? ((hb.max - padY) > 0 ? (hb.max - padY) : 0) : 0x3FFFFFFF
+        val cwb = WidthBounds.atMost(childMaxW)
+        val chb = HeightBounds.atMost(childMaxH)
+        var cw = 0
+        var ch = 0
+        var child = pool.firstChild[nodeId]
+        while child >= 0:
+            if pool.isValid(child) && pool.hasFlag(child, NodePool.NF_VISIBLE):
+                val cs = measureChild(ctx, child, cwb, chb)
+                val tw = cs.w + ((pool.marL[child] + pool.marR[child]) as i32)
+                val th = cs.h + ((pool.marT[child] + pool.marB[child]) as i32)
+                if tw > cw:
+                    cw = tw
+                if th > ch:
+                    ch = th
+            child = pool.nextSibling[child]
+        var outW = cw + padX
+        var outH = ch + padY
+        val pw = pool.prefW[nodeId]
+        val ph = pool.prefH[nodeId]
+        if pw >= 0.0f:
+            outW = pw as i32
+        elif pw == -2.0f && wb.hasMax():
+            outW = wb.max
+        if ph >= 0.0f:
+            outH = ph as i32
+        elif ph == -2.0f && hb.hasMax():
+            outH = hb.max
+        val minWInt = pool.minW[nodeId] as i32
+        val minHInt = pool.minH[nodeId] as i32
+        if outW < minWInt:
+            outW = minWInt
+        if outH < minHInt:
+            outH = minHInt
+        return Size2i(wb.constrain(outW), hb.constrain(outH))
+
+    static fn defaultBoxLayout(ctx: KoraContext, nodeId: i32, w: i32, h: i32) -> void:
+        val pool = ctx.pool
+        val pl = pool.padL[nodeId]
+        val pt = pool.padT[nodeId]
+        val innerW = (w as f32) - pl - pool.padR[nodeId]
+        val innerH = (h as f32) - pt - pool.padB[nodeId]
+        var child = pool.firstChild[nodeId]
+        while child >= 0:
+            if pool.isValid(child) && pool.hasFlag(child, NodePool.NF_VISIBLE):
+                val cw = pool.prefW[child] == -2.0f ? (innerW as i32) : pool.measuredW[child]
+                val ch = pool.prefH[child] == -2.0f ? (innerH as i32) : pool.measuredH[child]
+                pool.x[child] = pl + pool.marL[child]
+                pool.y[child] = pt + pool.marT[child]
+                layoutChild(ctx, child, cw > 0 ? cw : 0, ch > 0 ? ch : 0)
+            child = pool.nextSibling[child]
+
+# ---------- Surface ----------
+
+class SurfaceDelegate implements NodeDelegate:
+    var colorRole: i32 = Md3eStyle.ROLE_SURFACE_CONTAINER_LOW
+    var colorOverride: i32 = 0
+    var strokeRole: i32 = Md3eStyle.ROLE_OUTLINE_VARIANT
+    var strokeOverride: i32 = 0
+    var strokeWidthDp: f32 = 0.0f
+    var elevationDp: f32 = 0.0f
+    var cornerTL: f32 = 16.0f
+    var cornerTR: f32 = 16.0f
+    var cornerBR: f32 = 16.0f
+    var cornerBL: f32 = 16.0f
+    var interactive: bool = false
+    var ripple: RippleState = null
+    var fillPaint: Paint = Paint(Paint.ANTI_ALIAS_FLAG)
+    var strokePaint: Paint = Paint(Paint.ANTI_ALIAS_FLAG)
+    var shadowPaint: Paint = Paint(Paint.ANTI_ALIAS_FLAG)
+    var rect: RectF = RectF()
+    var path: Path = Path()
+    var radii: [f32] = [f32; 8]
+
+    init(
+        colorRole: i32,
+        colorOverride: i32,
+        strokeRole: i32,
+        strokeOverride: i32,
+        strokeWidthDp: f32,
+        elevationDp: f32,
+        tl: f32,
+        tr: f32,
+        br: f32,
+        bl: f32,
+        interactive: bool
+    ):
+        self.colorRole = colorRole
+        self.colorOverride = colorOverride
+        self.strokeRole = strokeRole
+        self.strokeOverride = strokeOverride
+        self.strokeWidthDp = strokeWidthDp
+        self.elevationDp = elevationDp
+        self.cornerTL = tl
+        self.cornerTR = tr
+        self.cornerBR = br
+        self.cornerBL = bl
+        self.interactive = interactive
+        fillPaint.setStyle(Paint.Style.FILL)
+        strokePaint.setStyle(Paint.Style.STROKE)
+        shadowPaint.setStyle(Paint.Style.FILL)
+        if interactive:
+            ripple = RippleState(true)
+
+    @kora_measure
+    override fn onMeasure(ctx: KoraContext, nodeId: i32, wBounds: WidthBounds, hBounds: HeightBounds) -> Size2i:
+        return Md3eStyle.defaultBoxMeasure(ctx, nodeId, wBounds, hBounds)
+
+    override fn onLayout(ctx: KoraContext, nodeId: i32, w: i32, h: i32) -> void:
+        Md3eStyle.defaultBoxLayout(ctx, nodeId, w, h)
+
+    @kora_draw
+    override fn onDraw(ctx: KoraContext, nodeId: i32, canvas: Canvas, w: f32, h: f32) -> void:
+        val d = ctx.density
+        val tl = cornerTL * d
+        val tr = cornerTR * d
+        val br = cornerBR * d
+        val bl = cornerBL * d
+        val bg = colorOverride != 0 ? colorOverride : Md3eStyle.resolveColor(ctx, colorRole, 0)
+        val finalBg = (elevationDp > 0.0f && colorOverride == 0 && colorRole == Md3eStyle.ROLE_SURFACE) ? ctx.colors.surfaceColorAtElevation(elevationDp) : bg
+        if elevationDp > 0.0f && !ctx.colors.isDark():
+            Md3eStyle.drawElevationShadow(canvas, rect, radii, path, w, h, tl, tr, br, bl, elevationDp, d, shadowPaint, ctx.colors.scrim)
+        if ColorArgb.alphaOf(finalBg) > 0:
+            fillPaint.setColor(finalBg)
+            Md3eStyle.drawRoundRectFast(canvas, rect, radii, path, 0.0f, 0.0f, w, h, tl, tr, br, bl, fillPaint)
+        if ripple != null && interactive && ripple.active:
+            Md3eStyle.fillRoundRectPath(path, rect, radii, 0.0f, 0.0f, w, h, tl, tr, br, bl)
+            val rippleRole = Md3eStyle.contentColorFor(colorRole)
+            val rippleColor = Md3eStyle.resolveColor(ctx, rippleRole, 0)
+            ripple.draw(canvas, w, h, d, rippleColor, path)
+        if strokeWidthDp > 0.0f:
+            val sw = strokeWidthDp * d
+            val half = sw * 0.5f
+            val sc = strokeOverride != 0 ? strokeOverride : Md3eStyle.resolveColor(ctx, strokeRole, 0)
+            if ColorArgb.alphaOf(sc) > 0:
+                strokePaint.setStrokeWidth(sw)
+                strokePaint.setColor(sc)
+                Md3eStyle.drawRoundRectFast(canvas, rect, radii, path, half, half, w - half, h - half, tl - half, tr - half, br - half, bl - half, strokePaint)
+        if interactive:
+            Md3eStyle.drawFocusRingIfFocused(ctx, nodeId, canvas, rect, radii, path, w, h, tl, tr, br, bl, strokePaint)
+
+    override fn onTouch(ctx: KoraContext, nodeId: i32, action: i32, x: f32, y: f32, rawX: f32, rawY: f32) -> bool:
+        if !interactive || ripple == null:
+            return false
+        if action == MotionEvent.ACTION_DOWN:
+            ripple.press(x, y)
+            ctx.requestTick(nodeId)
+            return true
+        elif action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL:
+            ripple.release()
+            ctx.requestTick(nodeId)
+            return true
+        return false
+
+    override fn onClick(ctx: KoraContext, nodeId: i32) -> void:
+        return
+
+    @kora_frame_hot
+    override fn onTick(ctx: KoraContext, nodeId: i32, dtSec: f32) -> bool:
+        if ripple != null:
+            return ripple.step(dtSec)
+        return false
+
+    override fn onDetach(ctx: KoraContext, nodeId: i32) -> void:
+        if ripple != null:
+            ripple.cancel()
+
+object Surface:
+    static fn create(
+        ctx: KoraContext,
+        colorRole: i32 = Md3eStyle.ROLE_SURFACE_CONTAINER_LOW,
+        cornerDp: f32 = 16.0f,
+        elevationDp: f32 = 0.0f,
+        strokeWidthDp: f32 = 0.0f,
+        strokeRole: i32 = Md3eStyle.ROLE_OUTLINE_VARIANT,
+        padDp: f32 = 0.0f,
+        colorOverride: i32 = 0,
+        onClick: Runnable = null,
+        body: Runnable = null
+    ) -> i32:
+        val id = ctx.pool.alloc(NodePool.NK_SURFACE)
+        val isClickable = onClick != null
+        val del = SurfaceDelegate(colorRole, colorOverride, strokeRole, 0, strokeWidthDp, elevationDp, cornerDp, cornerDp, cornerDp, cornerDp, isClickable)
+        ctx.pool.setDelegate(id, del)
+        ctx.pool.setFlag(id, NodePool.NF_CLIP, true)
+        ctx.pool.setCornerAll(id, ctx.dp(cornerDp))
+        if padDp > 0.0f:
+            ctx.pool.setPaddingAll(id, ctx.dp(padDp))
+        if isClickable:
+            ctx.pool.setClick(id, onClick)
+        ctx.attachToParent(id)
+        Md3eStyle.runBody(ctx, id, body)
+        return id
+
+    static fn createAsymmetric(
+        ctx: KoraContext,
+        tlDp: f32,
+        trDp: f32,
+        brDp: f32,
+        blDp: f32,
+        colorRole: i32 = Md3eStyle.ROLE_SURFACE_CONTAINER_LOW,
+        elevationDp: f32 = 0.0f,
+        strokeWidthDp: f32 = 0.0f,
+        strokeRole: i32 = Md3eStyle.ROLE_OUTLINE_VARIANT,
+        padDp: f32 = 0.0f,
+        colorOverride: i32 = 0,
+        onClick: Runnable = null,
+        body: Runnable = null
+    ) -> i32:
+        val id = ctx.pool.alloc(NodePool.NK_SURFACE)
+        val isClickable = onClick != null
+        val del = SurfaceDelegate(colorRole, colorOverride, strokeRole, 0, strokeWidthDp, elevationDp, tlDp, trDp, brDp, blDp, isClickable)
+        ctx.pool.setDelegate(id, del)
+        ctx.pool.setFlag(id, NodePool.NF_CLIP, true)
+        ctx.pool.setCorners(id, ctx.dp(tlDp), ctx.dp(trDp), ctx.dp(brDp), ctx.dp(blDp))
+        if padDp > 0.0f:
+            ctx.pool.setPaddingAll(id, ctx.dp(padDp))
+        if isClickable:
+            ctx.pool.setClick(id, onClick)
+        ctx.attachToParent(id)
+        Md3eStyle.runBody(ctx, id, body)
+        return id
+
+    static fn setColor(ctx: KoraContext, nodeId: i32, colorOverride: i32) -> void:
+        val d = ctx.pool.getDelegate(nodeId) as? SurfaceDelegate
+        if d != null && d.colorOverride != colorOverride:
+            d.colorOverride = colorOverride
+            ctx.markDirty(nodeId, NodePool.DF_DRAW)
+
+    static fn setColorRole(ctx: KoraContext, nodeId: i32, role: i32) -> void:
+        val d = ctx.pool.getDelegate(nodeId) as? SurfaceDelegate
+        if d != null && (d.colorRole != role || d.colorOverride != 0):
+            d.colorRole = role
+            d.colorOverride = 0
+            ctx.markDirty(nodeId, NodePool.DF_DRAW)
+
+    static fn setElevation(ctx: KoraContext, nodeId: i32, elevationDp: f32) -> void:
+        val d = ctx.pool.getDelegate(nodeId) as? SurfaceDelegate
+        if d != null && d.elevationDp != elevationDp:
+            d.elevationDp = elevationDp
+            ctx.markDirty(nodeId, (NodePool.DF_DRAW | NodePool.DF_LAYER))
+
+    static fn setCorners(ctx: KoraContext, nodeId: i32, tlDp: f32, trDp: f32, brDp: f32, blDp: f32) -> void:
+        val d = ctx.pool.getDelegate(nodeId) as? SurfaceDelegate
+        if d != null && (d.cornerTL != tlDp || d.cornerTR != trDp || d.cornerBR != brDp || d.cornerBL != blDp):
+            d.cornerTL = tlDp
+            d.cornerTR = trDp
+            d.cornerBR = brDp
+            d.cornerBL = blDp
+            ctx.pool.setCorners(nodeId, ctx.dp(tlDp), ctx.dp(trDp), ctx.dp(brDp), ctx.dp(blDp))
+            ctx.markDirty(nodeId, (NodePool.DF_DRAW | NodePool.DF_CLIP))
+
+# ---------- Text ----------
+
+class TextDelegate implements NodeDelegate:
+    var content: String = ""
+    var typeRole: i32 = Md3eStyle.TYPE_BODY_MEDIUM
+    var colorRole: i32 = Md3eStyle.ROLE_ON_SURFACE
+    var colorOverride: i32 = 0
+    var maxLines: i32 = 0
+    var align: i32 = NodePool.AL_START
+    var cachedLayout: StaticLayout = null
+    var lastW: i32 = -1
+    var lastColor: i32 = 0
+    var lastDensity: f32 = -1.0f
+    var lastFontScale: f32 = -1.0f
+    var lastText: String = null
+    var lastTypeRole: i32 = -1
+    var lastMaxLines: i32 = -1
+    var lastAlign: i32 = -1
+    var lastMeasureLayout: StaticLayout = null
+    var lastUnfixedOutW: i32 = 0
+    var natWidthValid: bool = false
+    var cachedNatW: i32 = 0
+    var natDensity: f32 = -1.0f
+    var natFontScale: f32 = -1.0f
+    var natTypeRole: i32 = -1
+    var natText: String = null
+    var measurePaint: TextPaint = TextPaint(Paint.ANTI_ALIAS_FLAG)
+    var layoutPaint: TextPaint = TextPaint(Paint.ANTI_ALIAS_FLAG)
+
+    init(text: String, typeRole: i32, colorRole: i32, colorOverride: i32, maxLines: i32, align: i32):
+        self.content = text != null ? text : ""
+        self.typeRole = typeRole
+        self.colorRole = colorRole
+        self.colorOverride = colorOverride
+        self.maxLines = maxLines
+        self.align = align
+
+    fn ensureLayout(ctx: KoraContext, widthPx: i32, resolvedColor: i32) -> StaticLayout:
+        val safeW = widthPx < 1 ? 1 : widthPx
+        val sameGeo = cachedLayout != null && lastW == safeW && lastDensity == ctx.density && lastFontScale == ctx.fontScale && lastTypeRole == typeRole && lastMaxLines == maxLines && lastAlign == align && (lastText == content || (lastText != null && lastText.equals(content)))
+        if sameGeo:
+            if lastColor != resolvedColor:
+                layoutPaint.setColor(resolvedColor)
+                lastColor = resolvedColor
+            return cachedLayout
+        val style = Md3eStyle.resolveTextStyle(ctx, typeRole)
+        ctx.typeScale.applyToPaint(layoutPaint, style, ctx.density, ctx.fontScale)
+        layoutPaint.setColor(resolvedColor)
+        val la = align == NodePool.AL_START ? Layout.Alignment.ALIGN_NORMAL : (align == NodePool.AL_CENTER ? Layout.Alignment.ALIGN_CENTER : Layout.Alignment.ALIGN_OPPOSITE)
+        val layout = TextLayoutCache.buildStyled(content, safeW, layoutPaint, maxLines, la, 1.0f, 0.0f)
+        cachedLayout = layout
+        lastW = safeW
+        lastColor = resolvedColor
+        lastDensity = ctx.density
+        lastFontScale = ctx.fontScale
+        lastTypeRole = typeRole
+        lastMaxLines = maxLines
+        lastAlign = align
+        lastText = content
+        lastMeasureLayout = null
+        return layout
+
+    fn measureNaturalWidth(ctx: KoraContext) -> i32:
+        if natWidthValid && natDensity == ctx.density && natFontScale == ctx.fontScale && natTypeRole == typeRole && (natText == content || (natText != null && natText.equals(content))):
+            return cachedNatW
+        val len = content.length()
+        if len == 0:
+            cachedNatW = 0
+            natWidthValid = true
+            natDensity = ctx.density
+            natFontScale = ctx.fontScale
+            natTypeRole = typeRole
+            natText = content
+            return 0
+        val style = Md3eStyle.resolveTextStyle(ctx, typeRole)
+        ctx.typeScale.applyToPaint(measurePaint, style, ctx.density, ctx.fontScale)
+        var maxW = 0.0f
+        var nl = content.indexOf('\n')
+        if nl < 0:
+            maxW = measurePaint.measureText(content)
+        else:
+            var start = 0
+            while nl >= 0:
+                val lw = measurePaint.measureText(content, start, nl)
+                if lw > maxW:
+                    maxW = lw
+                start = nl + 1
+                nl = content.indexOf('\n', start)
+            if start < len:
+                val lw = measurePaint.measureText(content, start, len)
+                if lw > maxW:
+                    maxW = lw
+        val result = Math.ceil(maxW as f64) as i32
+        cachedNatW = result
+        natWidthValid = true
+        natDensity = ctx.density
+        natFontScale = ctx.fontScale
+        natTypeRole = typeRole
+        natText = content
+        return result
+
+    @kora_measure
+    override fn onMeasure(ctx: KoraContext, nodeId: i32, wBounds: WidthBounds, hBounds: HeightBounds) -> Size2i:
+        val pool = ctx.pool
+        val padX = (pool.padL[nodeId] + pool.padR[nodeId]) as i32
+        val padY = (pool.padT[nodeId] + pool.padB[nodeId]) as i32
+        val natW = measureNaturalWidth(ctx)
+        val availW = wBounds.hasMax() ? ((wBounds.max - padX) > 1 ? (wBounds.max - padX) : 1) : (natW > 1 ? natW : 1)
+        val useW = wBounds.isFixed() ? availW : (natW < availW ? (natW > 1 ? natW : 1) : availW)
+        val color = Md3eStyle.resolveColor(ctx, colorRole, colorOverride)
+        val layout = ensureLayout(ctx, useW, color)
+        var outW = (wBounds.isFixed() || align == NodePool.AL_CENTER || align == NodePool.AL_END) ? useW : layout.getWidth()
+        if !wBounds.isFixed() && align == NodePool.AL_START:
+            if lastMeasureLayout == layout:
+                outW = lastUnfixedOutW
+            else:
+                var lineMax = 0.0f
+                val lc = layout.getLineCount()
+                var li = 0
+                while li < lc:
+                    val lw = layout.getLineWidth(li)
+                    if lw > lineMax:
+                        lineMax = lw
+                    li += 1
+                outW = Math.ceil(lineMax as f64) as i32
+                lastMeasureLayout = layout
+                lastUnfixedOutW = outW
+        val outH = layout.getHeight()
+        return Size2i(wBounds.constrain(outW + padX), hBounds.constrain(outH + padY))
+
+    override fn onLayout(ctx: KoraContext, nodeId: i32, w: i32, h: i32) -> void:
+        return
+
+    @kora_draw
+    override fn onDraw(ctx: KoraContext, nodeId: i32, canvas: Canvas, w: f32, h: f32) -> void:
+        if content == null || content.length() == 0:
+            return
+        val pool = ctx.pool
+        val pl = pool.padL[nodeId]
+        val pt = pool.padT[nodeId]
+        val availW = (w - pl - pool.padR[nodeId]) as i32
+        val baseColor = Md3eStyle.resolveColor(ctx, colorRole, colorOverride)
+        val resolvedColor = pool.hasFlag(nodeId, NodePool.NF_ENABLED) ? baseColor : Md3eStyle.disabledContentColor(baseColor)
+        val layout = ensureLayout(ctx, availW > 1 ? availW : 1, resolvedColor)
+        val sc = canvas.save()
+        canvas.translate(pl, pt)
+        layout.draw(canvas)
+        canvas.restoreToCount(sc)
+
+    override fn onTouch(ctx: KoraContext, nodeId: i32, action: i32, x: f32, y: f32, rawX: f32, rawY: f32) -> bool = false
+    override fn onClick(ctx: KoraContext, nodeId: i32) -> void:
+        return
+    @kora_frame_hot
+    override fn onTick(ctx: KoraContext, nodeId: i32, dtSec: f32) -> bool = false
+    override fn onDetach(ctx: KoraContext, nodeId: i32) -> void:
+        cachedLayout = null
+
+object Text:
+    static fn create(
+        ctx: KoraContext,
+        text: String,
+        typeRole: i32 = Md3eStyle.TYPE_BODY_MEDIUM,
+        colorRole: i32 = Md3eStyle.ROLE_ON_SURFACE,
+        maxLines: i32 = 0,
+        align: i32 = NodePool.AL_START,
+        colorOverride: i32 = 0
+    ) -> i32:
+        val id = ctx.pool.alloc(NodePool.NK_TEXT)
+        val del = TextDelegate(text, typeRole, colorRole, colorOverride, maxLines, align)
+        ctx.pool.setDelegate(id, del)
+        ctx.pool.setA11y(id, typeRole <= Md3eStyle.TYPE_HEADLINE_SMALL || (typeRole >= Md3eStyle.TYPE_DISPLAY_LARGE_EMP && typeRole <= Md3eStyle.TYPE_HEADLINE_SMALL_EMP) ? "heading" : "text", text)
+        ctx.attachToParent(id)
+        return id
+
+    static fn setText(ctx: KoraContext, nodeId: i32, text: String) -> void:
+        val d = ctx.pool.getDelegate(nodeId) as? TextDelegate
+        if d != null:
+            val safe = text != null ? text : ""
+            if d.content == safe || d.content.equals(safe):
+                return
+            d.content = safe
+            d.cachedLayout = null
+            d.lastMeasureLayout = null
+            d.natWidthValid = false
+            ctx.pool.setA11y(nodeId, ctx.pool.getA11yRoleName(nodeId), d.content)
+            ctx.markDirty(nodeId, (NodePool.DF_MEASURE | NodePool.DF_LAYOUT | NodePool.DF_DRAW))
+
+    static fn setColorRole(ctx: KoraContext, nodeId: i32, role: i32) -> void:
+        val d = ctx.pool.getDelegate(nodeId) as? TextDelegate
+        if d != null && (d.colorRole != role || d.colorOverride != 0):
+            d.colorRole = role
+            d.colorOverride = 0
+            ctx.markDirty(nodeId, NodePool.DF_DRAW)
+
+    static fn setColor(ctx: KoraContext, nodeId: i32, colorOverride: i32) -> void:
+        val d = ctx.pool.getDelegate(nodeId) as? TextDelegate
+        if d != null && d.colorOverride != colorOverride:
+            d.colorOverride = colorOverride
+            ctx.markDirty(nodeId, NodePool.DF_DRAW)
+
+    static fn setTypeRole(ctx: KoraContext, nodeId: i32, typeRole: i32) -> void:
+        val d = ctx.pool.getDelegate(nodeId) as? TextDelegate
+        if d != null && d.typeRole != typeRole:
+            d.typeRole = typeRole
+            d.cachedLayout = null
+            d.lastMeasureLayout = null
+            d.natWidthValid = false
+            ctx.markDirty(nodeId, (NodePool.DF_MEASURE | NodePool.DF_LAYOUT | NodePool.DF_DRAW))
+
+    static fn bindSignal(ctx: KoraContext, nodeId: i32, sig: SignalStr) -> void:
+        if sig == null:
+            return
+        sig.bindContext(ctx)
+        Text.setText(ctx, nodeId, sig.get())
+        val ctxRef = ctx
+        val sigRef = sig
+        val nid = nodeId
+        sig.subscribeCallback(|| => {
+            Text.setText(ctxRef, nid, sigRef.get())
+        })
+
+# ---------- RichText ----------
+
+class RichTextDelegate implements NodeDelegate:
+    var spanned: SpannableStringBuilder = null
+    var typeRole: i32 = Md3eStyle.TYPE_BODY_MEDIUM
+    var colorRole: i32 = Md3eStyle.ROLE_ON_SURFACE
+    var colorOverride: i32 = 0
+    var maxLines: i32 = 0
+    var lineSpacingMult: f32 = 1.0f
+    var cachedLayout: StaticLayout = null
+    var lastW: i32 = -1
+    var lastColor: i32 = 0
+    var lastDensity: f32 = -1.0f
+    var lastFontScale: f32 = -1.0f
+    var lastTypeRole: i32 = -1
+    var lastMeasureLayout: StaticLayout = null
+    var lastUnfixedOutW: i32 = 0
+    var downX: f32 = 0.0f
+    var downY: f32 = 0.0f
+    var pointerDown: bool = false
+    var movedPastSlop: bool = false
+    var paint: TextPaint = TextPaint(Paint.ANTI_ALIAS_FLAG)
+
+    init(spanned: SpannableStringBuilder, typeRole: i32, colorRole: i32, colorOverride: i32, maxLines: i32, lineSpacingMult: f32):
+        self.spanned = spanned != null ? spanned : SpannableStringBuilder("")
+        self.typeRole = typeRole
+        self.colorRole = colorRole
+        self.colorOverride = colorOverride
+        self.maxLines = maxLines
+        self.lineSpacingMult = lineSpacingMult > 0.0f ? lineSpacingMult : 1.0f
+
+    fn ensureLayout(ctx: KoraContext, widthPx: i32, resolvedColor: i32) -> StaticLayout:
+        val safeW = widthPx < 1 ? 1 : widthPx
+        if cachedLayout != null && lastW == safeW && lastDensity == ctx.density && lastFontScale == ctx.fontScale && lastTypeRole == typeRole:
+            if lastColor != resolvedColor:
+                paint.setColor(resolvedColor)
+                lastColor = resolvedColor
+            return cachedLayout
+        val style = Md3eStyle.resolveTextStyle(ctx, typeRole)
+        ctx.typeScale.applyToPaint(paint, style, ctx.density, ctx.fontScale)
+        paint.setColor(resolvedColor)
+        val layout = TextLayoutCache.buildStyled(spanned as CharSequence, safeW, paint, maxLines, Layout.Alignment.ALIGN_NORMAL, lineSpacingMult, 0.0f)
+        cachedLayout = layout
+        lastW = safeW
+        lastColor = resolvedColor
+        lastDensity = ctx.density
+        lastFontScale = ctx.fontScale
+        lastTypeRole = typeRole
+        lastMeasureLayout = null
+        return layout
+
+    @kora_measure
+    override fn onMeasure(ctx: KoraContext, nodeId: i32, wBounds: WidthBounds, hBounds: HeightBounds) -> Size2i:
+        val pool = ctx.pool
+        val padX = (pool.padL[nodeId] + pool.padR[nodeId]) as i32
+        val padY = (pool.padT[nodeId] + pool.padB[nodeId]) as i32
+        val availW = wBounds.hasMax() ? ((wBounds.max - padX) > 1 ? (wBounds.max - padX) : 1) : ((360.0f * ctx.density) as i32)
+        val color = Md3eStyle.resolveColor(ctx, colorRole, colorOverride)
+        val layout = ensureLayout(ctx, availW, color)
+        var outW = availW
+        if !wBounds.isFixed():
+            if lastMeasureLayout == layout:
+                outW = lastUnfixedOutW
+            else:
+                var maxLw = 0.0f
+                val lc = layout.getLineCount()
+                var i = 0
+                while i < lc:
+                    val lw = layout.getLineWidth(i)
+                    if lw > maxLw:
+                        maxLw = lw
+                    i += 1
+                outW = Math.ceil(maxLw as f64) as i32
+                lastMeasureLayout = layout
+                lastUnfixedOutW = outW
+        return Size2i(wBounds.constrain(outW + padX), hBounds.constrain(layout.getHeight() + padY))
+
+    override fn onLayout(ctx: KoraContext, nodeId: i32, w: i32, h: i32) -> void:
+        return
+
+    @kora_draw
+    override fn onDraw(ctx: KoraContext, nodeId: i32, canvas: Canvas, w: f32, h: f32) -> void:
+        if spanned == null || spanned.length() == 0:
+            return
+        val pool = ctx.pool
+        val pl = pool.padL[nodeId]
+        val pt = pool.padT[nodeId]
+        val availW = (w - pl - pool.padR[nodeId]) as i32
+        val color = Md3eStyle.resolveColor(ctx, colorRole, colorOverride)
+        val layout = ensureLayout(ctx, availW > 1 ? availW : 1, color)
+        val sc = canvas.save()
+        canvas.translate(pl, pt)
+        layout.draw(canvas)
+        canvas.restoreToCount(sc)
+
+    fn findClickableSpanAt(ctx: KoraContext, nodeId: i32, x: f32, y: f32) -> ClickableSpan:
+        if cachedLayout == null || spanned == null || spanned.length() == 0:
+            return null
+        val pool = ctx.pool
+        val lx = x - pool.padL[nodeId]
+        val ly = (y - pool.padT[nodeId]) as i32
+        val line = cachedLayout.getLineForVertical(ly)
+        val offset = cachedLayout.getOffsetForHorizontal(line, lx)
+        val links = spanned.getSpans(offset, offset, ClickableSpan.class)
+        if links != null && links.length > 0:
+            return links[0] as ClickableSpan
+        return null
+
+    override fn onTouch(ctx: KoraContext, nodeId: i32, action: i32, x: f32, y: f32, rawX: f32, rawY: f32) -> bool:
+        if action == MotionEvent.ACTION_DOWN:
+            downX = x
+            downY = y
+            movedPastSlop = false
+            val span = findClickableSpanAt(ctx, nodeId, x, y)
+            pointerDown = (span != null)
+            return pointerDown
+        elif action == MotionEvent.ACTION_MOVE:
+            if !pointerDown:
+                return false
+            val slop = 8.0f * ctx.density
+            if Md3eStyle.absF(x - downX) > slop || Md3eStyle.absF(y - downY) > slop:
+                movedPastSlop = true
+                pointerDown = false
+                return false
+            return true
+        elif action == MotionEvent.ACTION_CANCEL:
+            pointerDown = false
+            movedPastSlop = false
+            return false
+        elif action == MotionEvent.ACTION_UP:
+            val wasDown = pointerDown && !movedPastSlop
+            pointerDown = false
+            movedPastSlop = false
+            if !wasDown:
+                return false
+            val span = findClickableSpanAt(ctx, nodeId, x, y)
+            if span != null:
+                span.onClick(ctx.hostView)
+                return true
+        return false
+
+    override fn onClick(ctx: KoraContext, nodeId: i32) -> void:
+        return
+    @kora_frame_hot
+    override fn onTick(ctx: KoraContext, nodeId: i32, dtSec: f32) -> bool = false
+    override fn onDetach(ctx: KoraContext, nodeId: i32) -> void:
+        cachedLayout = null
+
+object RichText:
+    static fn create(
+        ctx: KoraContext,
+        builder: RichTextBuilder,
+        typeRole: i32 = Md3eStyle.TYPE_BODY_MEDIUM,
+        colorRole: i32 = Md3eStyle.ROLE_ON_SURFACE,
+        maxLines: i32 = 0,
+        lineSpacingMult: f32 = 1.1f,
+        colorOverride: i32 = 0
+    ) -> i32:
+        val spanned = builder != null ? builder.build() : SpannableStringBuilder("")
+        return RichText.createSpanned(ctx, spanned, typeRole, colorRole, maxLines, lineSpacingMult, colorOverride)
+
+    static fn createSpanned(
+        ctx: KoraContext,
+        spanned: SpannableStringBuilder,
+        typeRole: i32 = Md3eStyle.TYPE_BODY_MEDIUM,
+        colorRole: i32 = Md3eStyle.ROLE_ON_SURFACE,
+        maxLines: i32 = 0,
+        lineSpacingMult: f32 = 1.1f,
+        colorOverride: i32 = 0
+    ) -> i32:
+        val id = ctx.pool.alloc(NodePool.NK_TEXT)
+        val del = RichTextDelegate(spanned, typeRole, colorRole, colorOverride, maxLines, lineSpacingMult)
+        ctx.pool.setDelegate(id, del)
+        ctx.pool.setFlag(id, NodePool.NF_INTERACTIVE, true)
+        ctx.pool.setA11y(id, "text", spanned != null ? spanned.toString() : "")
+        ctx.attachToParent(id)
+        return id
+
+    static fn setContent(ctx: KoraContext, nodeId: i32, spanned: SpannableStringBuilder) -> void:
+        val d = ctx.pool.getDelegate(nodeId) as? RichTextDelegate
+        if d != null:
+            d.spanned = spanned != null ? spanned : SpannableStringBuilder("")
+            d.cachedLayout = null
+            ctx.markDirty(nodeId, (NodePool.DF_MEASURE | NodePool.DF_LAYOUT | NodePool.DF_DRAW))
+
+# ---------- Icon ----------
+
+class IconDelegate implements NodeDelegate:
+    var symbolId: i32 = 0
+    var sizeDp: f32 = 24.0f
+    var filled: bool = false
+    var colorRole: i32 = Md3eStyle.ROLE_ON_SURFACE
+    var colorOverride: i32 = 0
+
+    init(symbolId: i32, sizeDp: f32, filled: bool, colorRole: i32, colorOverride: i32):
+        self.symbolId = symbolId
+        self.sizeDp = sizeDp
+        self.filled = filled
+        self.colorRole = colorRole
+        self.colorOverride = colorOverride
+
+    @kora_measure
+    override fn onMeasure(ctx: KoraContext, nodeId: i32, wBounds: WidthBounds, hBounds: HeightBounds) -> Size2i:
+        val px = Math.ceil((sizeDp * ctx.density) as f64) as i32
+        val pool = ctx.pool
+        val padX = (pool.padL[nodeId] + pool.padR[nodeId]) as i32
+        val padY = (pool.padT[nodeId] + pool.padB[nodeId]) as i32
+        return Size2i(wBounds.constrain(px + padX), hBounds.constrain(px + padY))
+
+    override fn onLayout(ctx: KoraContext, nodeId: i32, w: i32, h: i32) -> void:
+        return
+
+    @kora_draw
+    override fn onDraw(ctx: KoraContext, nodeId: i32, canvas: Canvas, w: f32, h: f32) -> void:
+        val baseColor = Md3eStyle.resolveColor(ctx, colorRole, colorOverride)
+        val tint = ctx.pool.hasFlag(nodeId, NodePool.NF_ENABLED) ? baseColor : Md3eStyle.disabledContentColor(baseColor)
+        val sizePx = sizeDp * ctx.density
+        KoraIcons.draw(canvas, symbolId, filled, w * 0.5f, h * 0.5f, sizePx, tint)
+
+    override fn onTouch(ctx: KoraContext, nodeId: i32, action: i32, x: f32, y: f32, rawX: f32, rawY: f32) -> bool = false
+    override fn onClick(ctx: KoraContext, nodeId: i32) -> void:
+        return
+    @kora_frame_hot
+    override fn onTick(ctx: KoraContext, nodeId: i32, dtSec: f32) -> bool = false
+    override fn onDetach(ctx: KoraContext, nodeId: i32) -> void:
+        return
+
+object Icon:
+    static fn create(
+        ctx: KoraContext,
+        symbolId: i32,
+        sizeDp: f32 = 24.0f,
+        filled: bool = false,
+        colorRole: i32 = Md3eStyle.ROLE_ON_SURFACE,
+        colorOverride: i32 = 0,
+        contentDescription: String = null
+    ) -> i32:
+        val id = ctx.pool.alloc(NodePool.NK_ICON)
+        val del = IconDelegate(symbolId, sizeDp, filled, colorRole, colorOverride)
+        ctx.pool.setDelegate(id, del)
+        if contentDescription != null:
+            ctx.pool.setA11y(id, "image", contentDescription)
+        ctx.attachToParent(id)
+        return id
+
+    static fn setSymbol(ctx: KoraContext, nodeId: i32, symbolId: i32, filled: bool = false) -> void:
+        val d = ctx.pool.getDelegate(nodeId) as? IconDelegate
+        if d != null:
+            d.symbolId = symbolId
+            d.filled = filled
+            ctx.markDirty(nodeId, NodePool.DF_DRAW)
+
+    static fn setColor(ctx: KoraContext, nodeId: i32, colorOverride: i32) -> void:
+        val d = ctx.pool.getDelegate(nodeId) as? IconDelegate
+        if d != null:
+            d.colorOverride = colorOverride
+            ctx.markDirty(nodeId, NodePool.DF_DRAW)
+
+# ---------- Divider ----------
+
+class DividerDelegate implements NodeDelegate:
+    var horizontal: bool = true
+    var thicknessDp: f32 = 1.0f
+    var insetStartDp: f32 = 0.0f
+    var insetEndDp: f32 = 0.0f
+    var colorRole: i32 = Md3eStyle.ROLE_OUTLINE_VARIANT
+    var colorOverride: i32 = 0
+    var paint: Paint = Paint(Paint.ANTI_ALIAS_FLAG)
+
+    init(horizontal: bool, thicknessDp: f32, insetStartDp: f32, insetEndDp: f32, colorRole: i32, colorOverride: i32):
+        self.horizontal = horizontal
+        self.thicknessDp = thicknessDp
+        self.insetStartDp = insetStartDp
+        self.insetEndDp = insetEndDp
+        self.colorRole = colorRole
+        self.colorOverride = colorOverride
+        paint.setStyle(Paint.Style.FILL)
+
+    @kora_measure
+    override fn onMeasure(ctx: KoraContext, nodeId: i32, wBounds: WidthBounds, hBounds: HeightBounds) -> Size2i:
+        val thickPx = Math.max(1, Math.round((thicknessDp * ctx.density) as f64) as i32)
+        if horizontal:
+            val w = wBounds.hasMax() ? wBounds.max : 0
+            return Size2i(wBounds.constrain(w), hBounds.constrain(thickPx))
+        val h = hBounds.hasMax() ? hBounds.max : ((24.0f * ctx.density) as i32)
+        return Size2i(wBounds.constrain(thickPx), hBounds.constrain(h))
+
+    override fn onLayout(ctx: KoraContext, nodeId: i32, w: i32, h: i32) -> void:
+        return
+
+    @kora_draw
+    override fn onDraw(ctx: KoraContext, nodeId: i32, canvas: Canvas, w: f32, h: f32) -> void:
+        val c = Md3eStyle.resolveColor(ctx, colorRole, colorOverride)
+        paint.setColor(c)
+        val d = ctx.density
+        if horizontal:
+            val l = insetStartDp * d
+            val r = w - (insetEndDp * d)
+            if r > l:
+                canvas.drawRect(l, 0.0f, r, h, paint)
+        else:
+            val t = insetStartDp * d
+            val b = h - (insetEndDp * d)
+            if b > t:
+                canvas.drawRect(0.0f, t, w, b, paint)
+
+    override fn onTouch(ctx: KoraContext, nodeId: i32, action: i32, x: f32, y: f32, rawX: f32, rawY: f32) -> bool = false
+    override fn onClick(ctx: KoraContext, nodeId: i32) -> void:
+        return
+    @kora_frame_hot
+    override fn onTick(ctx: KoraContext, nodeId: i32, dtSec: f32) -> bool = false
+    override fn onDetach(ctx: KoraContext, nodeId: i32) -> void:
+        return
+
+object Divider:
+    static fn horizontal(
+        ctx: KoraContext,
+        thicknessDp: f32 = 1.0f,
+        insetStartDp: f32 = 0.0f,
+        insetEndDp: f32 = 0.0f,
+        colorRole: i32 = Md3eStyle.ROLE_OUTLINE_VARIANT,
+        colorOverride: i32 = 0
+    ) -> i32:
+        val id = ctx.pool.alloc(NodePool.NK_DIVIDER)
+        ctx.pool.setSize(id, -2.0f, thicknessDp * ctx.density)
+        ctx.pool.setDelegate(id, DividerDelegate(true, thicknessDp, insetStartDp, insetEndDp, colorRole, colorOverride))
+        ctx.attachToParent(id)
+        return id
+
+    static fn vertical(
+        ctx: KoraContext,
+        thicknessDp: f32 = 1.0f,
+        insetTopDp: f32 = 0.0f,
+        insetBottomDp: f32 = 0.0f,
+        colorRole: i32 = Md3eStyle.ROLE_OUTLINE_VARIANT,
+        colorOverride: i32 = 0
+    ) -> i32:
+        val id = ctx.pool.alloc(NodePool.NK_DIVIDER)
+        ctx.pool.setSize(id, thicknessDp * ctx.density, -2.0f)
+        ctx.pool.setDelegate(id, DividerDelegate(false, thicknessDp, insetTopDp, insetBottomDp, colorRole, colorOverride))
+        ctx.attachToParent(id)
+        return id
+
+# ---------- Badge ----------
+
+class BadgeDelegate implements NodeDelegate:
+    var labelText: String = ""
+    var isDot: bool = true
+    var sizeDp: f32 = 6.0f
+    var colorRole: i32 = Md3eStyle.ROLE_ERROR
+    var onColorRole: i32 = Md3eStyle.ROLE_ON_ERROR
+    var colorOverride: i32 = 0
+    var bgPaint: Paint = Paint(Paint.ANTI_ALIAS_FLAG)
+    var textPaint: Paint = Paint(Paint.ANTI_ALIAS_FLAG)
+    var rect: RectF = RectF()
+
+    init(labelText: String, isDot: bool, sizeDp: f32, colorRole: i32, onColorRole: i32, colorOverride: i32):
+        self.labelText = labelText != null ? labelText : ""
+        self.isDot = isDot
+        self.sizeDp = sizeDp
+        self.colorRole = colorRole
+        self.onColorRole = onColorRole
+        self.colorOverride = colorOverride
+        bgPaint.setStyle(Paint.Style.FILL)
+        textPaint.setTextAlign(Paint.Align.CENTER)
+
+    @kora_measure
+    override fn onMeasure(ctx: KoraContext, nodeId: i32, wBounds: WidthBounds, hBounds: HeightBounds) -> Size2i:
+        val d = ctx.density
+        if isDot:
+            val s = Math.ceil((sizeDp * d) as f64) as i32
+            return Size2i(wBounds.constrain(s), hBounds.constrain(s))
+        ctx.typeScale.applyToPaint(textPaint, ctx.typeScale.labelSmall, d, ctx.fontScale)
+        val fm = textPaint.getFontMetrics()
+        val minH = 16.0f * d
+        val scaledTextH = (fm.descent - fm.ascent) + (2.0f * d)
+        val rawH = scaledTextH > minH ? scaledTextH : minH
+        val h = Math.ceil(rawH as f64) as i32
+        val tw = textPaint.measureText(labelText)
+        val minW = rawH
+        val rawW = tw + (8.0f * d)
+        val w = Math.ceil((rawW > minW ? rawW : minW) as f64) as i32
+        return Size2i(wBounds.constrain(w), hBounds.constrain(h))
+
+    override fn onLayout(ctx: KoraContext, nodeId: i32, w: i32, h: i32) -> void:
+        return
+
+    override fn onDraw(ctx: KoraContext, nodeId: i32, canvas: Canvas, w: f32, h: f32) -> void:
+        val bg = Md3eStyle.resolveColor(ctx, colorRole, colorOverride)
+        bgPaint.setColor(bg)
+        val r = h * 0.5f
+        rect.set(0.0f, 0.0f, w, h)
+        canvas.drawRoundRect(rect, r, r, bgPaint)
+        if !isDot && labelText.length() > 0:
+            ctx.typeScale.applyToPaint(textPaint, ctx.typeScale.labelSmall, ctx.density, ctx.fontScale)
+            textPaint.setColor(Md3eStyle.resolveColor(ctx, onColorRole, 0))
+            val by = Md3eStyle.textBaselineCenter(textPaint, h * 0.5f)
+            canvas.drawText(labelText, w * 0.5f, by, textPaint)
+
+    override fn onTouch(ctx: KoraContext, nodeId: i32, action: i32, x: f32, y: f32, rawX: f32, rawY: f32) -> bool = false
+    override fn onClick(ctx: KoraContext, nodeId: i32) -> void:
+        return
+    @kora_frame_hot
+    override fn onTick(ctx: KoraContext, nodeId: i32, dtSec: f32) -> bool = false
+    override fn onDetach(ctx: KoraContext, nodeId: i32) -> void:
+        return
+
+object Badge:
+    static fn dot(
+        ctx: KoraContext,
+        sizeDp: f32 = 6.0f,
+        colorRole: i32 = Md3eStyle.ROLE_ERROR,
+        colorOverride: i32 = 0
+    ) -> i32:
+        val id = ctx.pool.alloc(NodePool.NK_CUSTOM)
+        ctx.pool.setDelegate(id, BadgeDelegate("", true, sizeDp, colorRole, Md3eStyle.ROLE_ON_ERROR, colorOverride))
+        ctx.attachToParent(id)
+        return id
+
+    static fn count(
+        ctx: KoraContext,
+        value: i32,
+        maxValue: i32 = 99,
+        colorRole: i32 = Md3eStyle.ROLE_ERROR,
+        onColorRole: i32 = Md3eStyle.ROLE_ON_ERROR,
+        colorOverride: i32 = 0
+    ) -> i32:
+        val txt = value > maxValue ? f"{maxValue}+" : f"{value}"
+        val id = ctx.pool.alloc(NodePool.NK_CUSTOM)
+        ctx.pool.setDelegate(id, BadgeDelegate(txt, false, 16.0f, colorRole, onColorRole, colorOverride))
+        ctx.pool.setA11y(id, "text", txt)
+        ctx.attachToParent(id)
+        return id
+
+    static fn label(
+        ctx: KoraContext,
+        text: String,
+        colorRole: i32 = Md3eStyle.ROLE_ERROR,
+        onColorRole: i32 = Md3eStyle.ROLE_ON_ERROR,
+        colorOverride: i32 = 0
+    ) -> i32:
+        val id = ctx.pool.alloc(NodePool.NK_CUSTOM)
+        val safe = text != null ? text : ""
+        ctx.pool.setDelegate(id, BadgeDelegate(safe, false, 16.0f, colorRole, onColorRole, colorOverride))
+        ctx.pool.setA11y(id, "text", safe)
+        ctx.attachToParent(id)
+        return id
+
+    static fn setCount(ctx: KoraContext, nodeId: i32, value: i32, maxValue: i32 = 99) -> void:
+        val d = ctx.pool.getDelegate(nodeId) as? BadgeDelegate
+        if d != null:
+            val nextTxt = value > maxValue ? f"{maxValue}+" : f"{value}"
+            if !d.isDot && (d.labelText == nextTxt || d.labelText.equals(nextTxt)):
+                return
+            d.isDot = false
+            d.labelText = nextTxt
+            ctx.markDirty(nodeId, (NodePool.DF_MEASURE | NodePool.DF_DRAW))
+
+# ---------- BadgedBox ----------
+
+class BadgedBoxDelegate implements NodeDelegate:
+    var anchorId: i32 = -1
+    var badgeId: i32 = -1
+    var offsetXDp: f32 = 0.0f
+    var offsetYDp: f32 = 0.0f
+
+    init(offsetXDp: f32, offsetYDp: f32):
+        self.offsetXDp = offsetXDp
+        self.offsetYDp = offsetYDp
+
+    fn ensureRefs(ctx: KoraContext, nodeId: i32):
+        val pool = ctx.pool
+        if anchorId >= 0 && !pool.isValid(anchorId):
+            anchorId = -1
+        if badgeId >= 0 && !pool.isValid(badgeId):
+            badgeId = -1
+        if anchorId < 0:
+            val first = pool.firstChild[nodeId]
+            if first >= 0 && pool.isValid(first) && first != badgeId:
+                anchorId = first
+        if badgeId < 0 && anchorId >= 0:
+            val second = pool.nextSibling[anchorId]
+            if second >= 0 && pool.isValid(second):
+                badgeId = second
+
+    @kora_measure
+    override fn onMeasure(ctx: KoraContext, nodeId: i32, wBounds: WidthBounds, hBounds: HeightBounds) -> Size2i:
+        ensureRefs(ctx, nodeId)
+        val pool = ctx.pool
+        val d = ctx.density
+        val cwb = WidthBounds.unbounded()
+        val chb = HeightBounds.unbounded()
+        var aw = 0
+        var ah = 0
+        var bw = 0
+        var bh = 0
+        var isDotBadge = false
+        if anchorId >= 0 && pool.hasFlag(anchorId, NodePool.NF_VISIBLE):
+            val aSz = Md3eStyle.measureChild(ctx, anchorId, cwb, chb)
+            aw = aSz.w
+            ah = aSz.h
+        if badgeId >= 0 && pool.hasFlag(badgeId, NodePool.NF_VISIBLE):
+            val bSz = Md3eStyle.measureChild(ctx, badgeId, cwb, chb)
+            bw = bSz.w
+            bh = bSz.h
+            val bd = pool.getDelegate(badgeId) as? BadgeDelegate
+            isDotBadge = (bd != null && bd.isDot)
+        val overlapX = isDotBadge ? (3.0f * d) : (10.0f * d)
+        val topExtra = isDotBadge ? (2.0f * d) : (4.0f * d)
+        val ox = offsetXDp * d
+        val oy = offsetYDp * d
+        val bLeft = (aw as f32) - overlapX + ox
+        val bRight = bLeft + (bw as f32)
+        val outW = Math.ceil((bRight > (aw as f32) ? bRight : (aw as f32)) as f64) as i32
+        val bTop = oy
+        val anchorTop = topExtra - (bTop < 0.0f ? bTop : 0.0f)
+        val outH = Math.ceil((anchorTop + (ah as f32)) as f64) as i32
+        return Size2i(wBounds.constrain(outW), hBounds.constrain(outH))
+
+    override fn onLayout(ctx: KoraContext, nodeId: i32, w: i32, h: i32) -> void:
+        ensureRefs(ctx, nodeId)
+        val pool = ctx.pool
+        val d = ctx.density
+        var aw = 0
+        var ah = 0
+        var isDotBadge = false
+        if anchorId >= 0 && pool.hasFlag(anchorId, NodePool.NF_VISIBLE):
+            aw = pool.measuredW[anchorId]
+            ah = pool.measuredH[anchorId]
+        if badgeId >= 0 && pool.hasFlag(badgeId, NodePool.NF_VISIBLE):
+            val bd = pool.getDelegate(badgeId) as? BadgeDelegate
+            isDotBadge = (bd != null && bd.isDot)
+        val overlapX = isDotBadge ? (3.0f * d) : (10.0f * d)
+        val topExtra = isDotBadge ? (2.0f * d) : (4.0f * d)
+        val ox = offsetXDp * d
+        val oy = offsetYDp * d
+        val anchorTop = topExtra - (oy < 0.0f ? oy : 0.0f)
+        if anchorId >= 0 && pool.hasFlag(anchorId, NodePool.NF_VISIBLE):
+            pool.x[anchorId] = 0.0f
+            pool.y[anchorId] = anchorTop
+            Md3eStyle.layoutChild(ctx, anchorId, aw, ah)
+        if badgeId >= 0 && pool.hasFlag(badgeId, NodePool.NF_VISIBLE):
+            val bw = pool.measuredW[badgeId]
+            val bh = pool.measuredH[badgeId]
+            pool.x[badgeId] = (aw as f32) - overlapX + ox
+            pool.y[badgeId] = oy >= 0.0f ? oy : 0.0f
+            Md3eStyle.layoutChild(ctx, badgeId, bw, bh)
+
+    @kora_draw
+    override fn onDraw(ctx: KoraContext, nodeId: i32, canvas: Canvas, w: f32, h: f32) -> void:
+        return
+
+    override fn onTouch(ctx: KoraContext, nodeId: i32, action: i32, x: f32, y: f32, rawX: f32, rawY: f32) -> bool = false
+    override fn onClick(ctx: KoraContext, nodeId: i32) -> void:
+        return
+    @kora_frame_hot
+    override fn onTick(ctx: KoraContext, nodeId: i32, dtSec: f32) -> bool = false
+    override fn onDetach(ctx: KoraContext, nodeId: i32) -> void:
+        return
+
+object BadgedBox:
+    static fn create(
+        ctx: KoraContext,
+        anchor: Runnable,
+        badge: Runnable,
+        offsetXDp: f32 = 0.0f,
+        offsetYDp: f32 = 0.0f
+    ) -> i32:
+        val id = ctx.pool.alloc(NodePool.NK_BOX)
+        val del = BadgedBoxDelegate(offsetXDp, offsetYDp)
+        ctx.pool.setDelegate(id, del)
+        ctx.attachToParent(id)
+        ctx.pushParent(id)
+        if anchor != null:
+            anchor.run()
+            del.anchorId = ctx.pool.lastChild[id]
+        if badge != null:
+            badge.run()
+            val last = ctx.pool.lastChild[id]
+            if last != del.anchorId:
+                del.badgeId = last
+        ctx.popParent()
+        return id
+
+# ---------- Scrim ----------
+
+class ScrimDelegate implements NodeDelegate:
+    var targetAlpha: f32 = 0.32f
+    var colorOverride: i32 = 0
+    var alphaHandle: i32 = -1
+    var currentAlpha: f32 = 0.32f
+    var paint: Paint = Paint(Paint.ANTI_ALIAS_FLAG)
+
+    init(alpha: f32, colorOverride: i32, startVisible: bool):
+        self.targetAlpha = Md3eStyle.clampF(alpha, 0.0f, 1.0f)
+        self.colorOverride = colorOverride
+        self.currentAlpha = startVisible ? self.targetAlpha : 0.0f
+        paint.setStyle(Paint.Style.FILL)
+
+    fn animateTo(ctx: KoraContext, nodeId: i32, visible: bool):
+        val goal = visible ? targetAlpha : 0.0f
+        val ms = ctx.motionScheme
+        if visible:
+            ctx.pool.setFlag(nodeId, NodePool.NF_VISIBLE, true)
+            ctx.pool.setFlag(nodeId, NodePool.NF_INTERACTIVE, true)
+        alphaHandle = ctx.springs.animate(nodeId, 1, currentAlpha, goal, ms.defaultEffectsStiffness, ms.defaultEffectsDamping)
+        ctx.requestTick(nodeId)
+
+    @kora_measure
+    override fn onMeasure(ctx: KoraContext, nodeId: i32, wBounds: WidthBounds, hBounds: HeightBounds) -> Size2i:
+        val w = wBounds.hasMax() ? wBounds.max : 0
+        val h = hBounds.hasMax() ? hBounds.max : 0
+        return Size2i(wBounds.constrain(w), hBounds.constrain(h))
+
+    override fn onLayout(ctx: KoraContext, nodeId: i32, w: i32, h: i32) -> void:
+        return
+
+    @kora_draw
+    override fn onDraw(ctx: KoraContext, nodeId: i32, canvas: Canvas, w: f32, h: f32) -> void:
+        if alphaHandle >= 0:
+            currentAlpha = Md3eStyle.clampF(ctx.springs.getValue(alphaHandle, currentAlpha), 0.0f, 1.0f)
+        if currentAlpha <= 0.002f:
+            return
+        val base = colorOverride != 0 ? colorOverride : ctx.colors.scrim
+        paint.setColor(ColorArgb.withAlpha(base, currentAlpha))
+        canvas.drawRect(0.0f, 0.0f, w, h, paint)
+
+    override fn onTouch(ctx: KoraContext, nodeId: i32, action: i32, x: f32, y: f32, rawX: f32, rawY: f32) -> bool = currentAlpha > 0.01f
+    override fn onClick(ctx: KoraContext, nodeId: i32) -> void:
+        return
+
+    @kora_frame_hot
+    override fn onTick(ctx: KoraContext, nodeId: i32, dtSec: f32) -> bool:
+        if alphaHandle >= 0:
+            currentAlpha = Md3eStyle.clampF(ctx.springs.getValue(alphaHandle, currentAlpha), 0.0f, 1.0f)
+            if ctx.springs.isSettled(alphaHandle):
+                if currentAlpha <= 0.002f:
+                    ctx.pool.setFlag(nodeId, NodePool.NF_VISIBLE, false)
+                    ctx.pool.setFlag(nodeId, NodePool.NF_INTERACTIVE, false)
+                return false
+            return true
+        return false
+
+    override fn onDetach(ctx: KoraContext, nodeId: i32) -> void:
+        ctx.springs.cancelNode(nodeId)
+
+object Scrim:
+    static fn create(
+        ctx: KoraContext,
+        alpha: f32 = 0.32f,
+        visible: bool = true,
+        colorOverride: i32 = 0,
+        onClick: Runnable = null
+    ) -> i32:
+        val id = ctx.pool.alloc(NodePool.NK_OVERLAY)
+        ctx.pool.setSize(id, -2.0f, -2.0f)
+        ctx.pool.setDelegate(id, ScrimDelegate(alpha, colorOverride, visible))
+        ctx.pool.setFlag(id, NodePool.NF_VISIBLE, visible)
+        ctx.pool.setFlag(id, NodePool.NF_INTERACTIVE, visible)
+        if onClick != null:
+            ctx.pool.setClick(id, onClick)
+        ctx.attachToParent(id)
+        return id
+
+    static fn setVisible(ctx: KoraContext, nodeId: i32, visible: bool) -> void:
+        val d = ctx.pool.getDelegate(nodeId) as? ScrimDelegate
+        if d != null:
+            d.animateTo(ctx, nodeId, visible)
+
+# ---------- DragHandle ----------
+
+class DragHandleDelegate implements NodeDelegate:
+    var widthDp: f32 = 32.0f
+    var heightDp: f32 = 4.0f
+    var vPadDp: f32 = 22.0f
+    var colorRole: i32 = Md3eStyle.ROLE_ON_SURFACE_VARIANT
+    var colorOverride: i32 = 0
+    var vertical: bool = false
+    var pressed: bool = false
+    var scaleHandle: i32 = -1
+    var scaleVal: f32 = 1.0f
+    var paint: Paint = Paint(Paint.ANTI_ALIAS_FLAG)
+    var rect: RectF = RectF()
+
+    init(widthDp: f32, heightDp: f32, vPadDp: f32, colorRole: i32, colorOverride: i32, pressed: bool, vertical: bool = false):
+        self.widthDp = widthDp
+        self.heightDp = heightDp
+        self.vPadDp = vPadDp
+        self.colorRole = colorRole
+        self.colorOverride = colorOverride
+        self.pressed = pressed
+        self.vertical = vertical
+        paint.setStyle(Paint.Style.FILL)
+
+    fn setPressedState(ctx: KoraContext, nodeId: i32, p: bool):
+        if pressed == p:
+            return
+        pressed = p
+        val ms = ctx.motionScheme
+        scaleHandle = ctx.springs.animate(nodeId, 1, scaleVal, p ? 1.18f : 1.0f, ms.fastSpatialStiffness, ms.fastSpatialDamping)
+        ctx.requestTick(nodeId)
+
+    @kora_measure
+    override fn onMeasure(ctx: KoraContext, nodeId: i32, wBounds: WidthBounds, hBounds: HeightBounds) -> Size2i:
+        val d = ctx.density
+        if vertical:
+            val w = Math.ceil(((widthDp + (vPadDp * 2.0f)) * d) as f64) as i32
+            val h = Math.ceil(((heightDp + 16.0f) * d) as f64) as i32
+            return Size2i(wBounds.constrain(w), hBounds.constrain(h))
+        val w = Math.ceil(((widthDp + 16.0f) * d) as f64) as i32
+        val h = Math.ceil(((heightDp + (vPadDp * 2.0f)) * d) as f64) as i32
+        return Size2i(wBounds.constrain(w), hBounds.constrain(h))
+
+    override fn onLayout(ctx: KoraContext, nodeId: i32, w: i32, h: i32) -> void:
+        return
+
+    override fn onDraw(ctx: KoraContext, nodeId: i32, canvas: Canvas, w: f32, h: f32) -> void:
+        if scaleHandle >= 0:
+            scaleVal = ctx.springs.getValue(scaleHandle, scaleVal)
+        val d = ctx.density
+        val thickScale = 1.0f + ((scaleVal - 1.0f) * 0.667f)
+        val pw = vertical ? (widthDp * d * thickScale) : (widthDp * d * scaleVal)
+        val ph = vertical ? (heightDp * d * scaleVal) : (heightDp * d * thickScale)
+        val cx = w * 0.5f
+        val cy = h * 0.5f
+        val c = Md3eStyle.resolveColor(ctx, colorRole, colorOverride)
+        paint.setColor(ColorArgb.withAlpha(c, pressed ? 0.80f : 0.60f))
+        rect.set(cx - (pw * 0.5f), cy - (ph * 0.5f), cx + (pw * 0.5f), cy + (ph * 0.5f))
+        val r = (vertical ? pw : ph) * 0.5f
+        canvas.drawRoundRect(rect, r, r, paint)
+
+    override fn onTouch(ctx: KoraContext, nodeId: i32, action: i32, x: f32, y: f32, rawX: f32, rawY: f32) -> bool:
+        if action == MotionEvent.ACTION_DOWN:
+            setPressedState(ctx, nodeId, true)
+            return true
+        elif action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL:
+            setPressedState(ctx, nodeId, false)
+            return true
+        return false
+
+    override fn onClick(ctx: KoraContext, nodeId: i32) -> void:
+        return
+
+    @kora_frame_hot
+    override fn onTick(ctx: KoraContext, nodeId: i32, dtSec: f32) -> bool:
+        if scaleHandle >= 0:
+            scaleVal = ctx.springs.getValue(scaleHandle, scaleVal)
+            if ctx.springs.isSettled(scaleHandle):
+                scaleHandle = -1
+                return false
+            return true
+        return false
+
+    override fn onDetach(ctx: KoraContext, nodeId: i32) -> void:
+        ctx.springs.cancelNode(nodeId)
+
+object DragHandle:
+    static fn create(
+        ctx: KoraContext,
+        widthDp: f32 = 32.0f,
+        heightDp: f32 = 4.0f,
+        vPadDp: f32 = 22.0f,
+        colorRole: i32 = Md3eStyle.ROLE_ON_SURFACE_VARIANT,
+        colorOverride: i32 = 0
+    ) -> i32:
+        val id = ctx.pool.alloc(NodePool.NK_CUSTOM)
+        ctx.pool.setDelegate(id, DragHandleDelegate(widthDp, heightDp, vPadDp, colorRole, colorOverride, false))
+        ctx.pool.setFlag(id, NodePool.NF_INTERACTIVE, true)
+        ctx.pool.setA11y(id, "button", "Drag handle")
+        ctx.attachToParent(id)
+        return id
+
+    static fn setPressed(ctx: KoraContext, nodeId: i32, pressed: bool) -> void:
+        val d = ctx.pool.getDelegate(nodeId) as? DragHandleDelegate
+        if d != null:
+            d.setPressedState(ctx, nodeId, pressed)
+
+object VerticalDragHandle:
+    static fn create(
+        ctx: KoraContext,
+        widthDp: f32 = 4.0f,
+        heightDp: f32 = 32.0f,
+        hPadDp: f32 = 22.0f,
+        colorRole: i32 = Md3eStyle.ROLE_ON_SURFACE_VARIANT,
+        colorOverride: i32 = 0
+    ) -> i32:
+        val id = ctx.pool.alloc(NodePool.NK_CUSTOM)
+        ctx.pool.setDelegate(id, DragHandleDelegate(widthDp, heightDp, hPadDp, colorRole, colorOverride, false, true))
+        ctx.pool.setFlag(id, NodePool.NF_INTERACTIVE, true)
+        ctx.pool.setA11y(id, "button", "Drag handle")
+        ctx.attachToParent(id)
+        return id
+
+    static fn setPressed(ctx: KoraContext, nodeId: i32, pressed: bool) -> void:
+        val d = ctx.pool.getDelegate(nodeId) as? DragHandleDelegate
+        if d != null:
+            d.setPressedState(ctx, nodeId, pressed)

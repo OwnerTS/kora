@@ -1,0 +1,319 @@
+package kora.tokens
+
+import:
+    android.graphics:
+        Paint, Typeface
+        fonts: Font, FontFamily
+    java:
+        io.File
+        lang.Math
+
+class TextStyleDef:
+    var sizeSp: f32 = 14.0f
+    var lineHeightSp: f32 = 20.0f
+    var letterSpacingEm: f32 = 0.0f
+    var weight: i32 = 400
+    var roundAxis: f32 = 0.0f
+    var emphasized: bool = false
+    var familyName: String = "sans-serif"
+    var fontFeatureSettings: String = null
+    var cachedVars: String = null
+    var cachedVarsW: i32 = -1
+    var cachedVarsR: i32 = -1
+
+    init(sizeSp: f32, lineHeightSp: f32, letterSpacingEm: f32, weight: i32, roundAxis: f32, emphasized: bool, familyName: String):
+        self.sizeSp = sizeSp
+        self.lineHeightSp = lineHeightSp
+        self.letterSpacingEm = letterSpacingEm
+        self.weight = weight
+        self.roundAxis = roundAxis
+        self.emphasized = emphasized
+        self.familyName = familyName
+        self.fontFeatureSettings = null
+
+    init(sizeSp: f32, lineHeightSp: f32, letterSpacingEm: f32, weight: i32, roundAxis: f32, emphasized: bool, familyName: String, fontFeatureSettings: String):
+        self.sizeSp = sizeSp
+        self.lineHeightSp = lineHeightSp
+        self.letterSpacingEm = letterSpacingEm
+        self.weight = weight
+        self.roundAxis = roundAxis
+        self.emphasized = emphasized
+        self.familyName = familyName
+        self.fontFeatureSettings = fontFeatureSettings
+
+    fn withWeight(newWeight: i32) -> TextStyleDef:
+        return TextStyleDef(sizeSp, lineHeightSp, letterSpacingEm, newWeight, roundAxis, emphasized, familyName, fontFeatureSettings)
+
+    fn withRoundAxis(newRound: f32) -> TextStyleDef:
+        return TextStyleDef(sizeSp, lineHeightSp, letterSpacingEm, weight, newRound, emphasized, familyName, fontFeatureSettings)
+
+    fn withFamily(newFamily: String) -> TextStyleDef:
+        return TextStyleDef(sizeSp, lineHeightSp, letterSpacingEm, weight, roundAxis, emphasized, newFamily, fontFeatureSettings)
+
+    fn withFontFeatureSettings(features: String) -> TextStyleDef:
+        return TextStyleDef(sizeSp, lineHeightSp, letterSpacingEm, weight, roundAxis, emphasized, familyName, features)
+
+    fn tabular() -> TextStyleDef:
+        return withFontFeatureSettings("tnum")
+
+    fn fontVariationSettings() -> String:
+        if roundAxis > 0.0f:
+            val rInt = Math.round(roundAxis as f64) as i32
+            if cachedVars == null || cachedVarsW != weight || cachedVarsR != rInt:
+                cachedVars = f"'wght' {weight}, 'ROND' {rInt}"
+                cachedVarsW = weight
+                cachedVarsR = rInt
+            return cachedVars
+        if cachedVars == null || cachedVarsW != weight || cachedVarsR != 0:
+            cachedVars = f"'wght' {weight}"
+            cachedVarsW = weight
+            cachedVarsR = 0
+        return cachedVars
+
+class TypeScale:
+    var displayLarge: TextStyleDef
+    var displayMedium: TextStyleDef
+    var displaySmall: TextStyleDef
+    var headlineLarge: TextStyleDef
+    var headlineMedium: TextStyleDef
+    var headlineSmall: TextStyleDef
+    var titleLarge: TextStyleDef
+    var titleMedium: TextStyleDef
+    var titleSmall: TextStyleDef
+    var bodyLarge: TextStyleDef
+    var bodyMedium: TextStyleDef
+    var bodySmall: TextStyleDef
+    var labelLarge: TextStyleDef
+    var labelMedium: TextStyleDef
+    var labelSmall: TextStyleDef
+    var displayLargeEmphasized: TextStyleDef
+    var displayMediumEmphasized: TextStyleDef
+    var displaySmallEmphasized: TextStyleDef
+    var headlineLargeEmphasized: TextStyleDef
+    var headlineMediumEmphasized: TextStyleDef
+    var headlineSmallEmphasized: TextStyleDef
+    var titleLargeEmphasized: TextStyleDef
+    var titleMediumEmphasized: TextStyleDef
+    var titleSmallEmphasized: TextStyleDef
+    var bodyLargeEmphasized: TextStyleDef
+    var bodyMediumEmphasized: TextStyleDef
+    var bodySmallEmphasized: TextStyleDef
+    var labelLargeEmphasized: TextStyleDef
+    var labelMediumEmphasized: TextStyleDef
+    var labelSmallEmphasized: TextStyleDef
+
+    init():
+        # Expressive MD3e + 2026 Wrapped Google Sans Flex scale:
+        # Display/Headline use rounded optical cuts (ROND 100), emphasized titles/labels use ROND 50,
+        # body and compact labels keep crisp geometric ROND 0 for maximum legibility.
+        displayLarge = TextStyleDef(57.0f, 64.0f, -0.25f / 57.0f, 400, 100.0f, false, "sans-serif")
+        displayMedium = TextStyleDef(45.0f, 52.0f, 0.0f, 400, 100.0f, false, "sans-serif")
+        displaySmall = TextStyleDef(36.0f, 44.0f, 0.0f, 400, 100.0f, false, "sans-serif")
+        headlineLarge = TextStyleDef(32.0f, 40.0f, 0.0f, 400, 100.0f, false, "sans-serif")
+        headlineMedium = TextStyleDef(28.0f, 36.0f, 0.0f, 400, 100.0f, false, "sans-serif")
+        headlineSmall = TextStyleDef(24.0f, 32.0f, 0.0f, 400, 100.0f, false, "sans-serif")
+        titleLarge = TextStyleDef(22.0f, 28.0f, 0.0f, 400, 50.0f, false, "sans-serif")
+        titleMedium = TextStyleDef(16.0f, 24.0f, 0.15f / 16.0f, 500, 0.0f, false, "sans-serif")
+        titleSmall = TextStyleDef(14.0f, 20.0f, 0.1f / 14.0f, 500, 0.0f, false, "sans-serif")
+        bodyLarge = TextStyleDef(16.0f, 24.0f, 0.5f / 16.0f, 400, 0.0f, false, "sans-serif")
+        bodyMedium = TextStyleDef(14.0f, 20.0f, 0.25f / 14.0f, 400, 0.0f, false, "sans-serif")
+        bodySmall = TextStyleDef(12.0f, 16.0f, 0.4f / 12.0f, 400, 0.0f, false, "sans-serif")
+        labelLarge = TextStyleDef(14.0f, 20.0f, 0.1f / 14.0f, 500, 0.0f, false, "sans-serif")
+        labelMedium = TextStyleDef(12.0f, 16.0f, 0.5f / 12.0f, 500, 0.0f, false, "sans-serif")
+        labelSmall = TextStyleDef(11.0f, 16.0f, 0.5f / 11.0f, 500, 0.0f, false, "sans-serif")
+        # Emphasized MD3e scale (exact TypeScaleTokens.kt weights & tracking + expressive ROND)
+        displayLargeEmphasized = TextStyleDef(57.0f, 64.0f, -0.25f / 57.0f, 500, 100.0f, true, "sans-serif")
+        displayMediumEmphasized = TextStyleDef(45.0f, 52.0f, 0.0f, 500, 100.0f, true, "sans-serif")
+        displaySmallEmphasized = TextStyleDef(36.0f, 44.0f, 0.0f, 500, 100.0f, true, "sans-serif")
+        headlineLargeEmphasized = TextStyleDef(32.0f, 40.0f, 0.0f, 500, 100.0f, true, "sans-serif")
+        headlineMediumEmphasized = TextStyleDef(28.0f, 36.0f, 0.0f, 500, 100.0f, true, "sans-serif")
+        headlineSmallEmphasized = TextStyleDef(24.0f, 32.0f, 0.0f, 500, 100.0f, true, "sans-serif")
+        titleLargeEmphasized = TextStyleDef(22.0f, 28.0f, 0.0f, 500, 100.0f, true, "sans-serif")
+        titleMediumEmphasized = TextStyleDef(16.0f, 24.0f, 0.15f / 16.0f, 700, 50.0f, true, "sans-serif")
+        titleSmallEmphasized = TextStyleDef(14.0f, 20.0f, 0.1f / 14.0f, 700, 50.0f, true, "sans-serif")
+        bodyLargeEmphasized = TextStyleDef(16.0f, 24.0f, 0.5f / 16.0f, 500, 0.0f, true, "sans-serif")
+        bodyMediumEmphasized = TextStyleDef(14.0f, 20.0f, 0.25f / 14.0f, 500, 0.0f, true, "sans-serif")
+        bodySmallEmphasized = TextStyleDef(12.0f, 16.0f, 0.4f / 12.0f, 500, 0.0f, true, "sans-serif")
+        labelLargeEmphasized = TextStyleDef(14.0f, 20.0f, 0.1f / 14.0f, 700, 50.0f, true, "sans-serif")
+        labelMediumEmphasized = TextStyleDef(12.0f, 16.0f, 0.5f / 12.0f, 700, 50.0f, true, "sans-serif")
+        labelSmallEmphasized = TextStyleDef(11.0f, 16.0f, 0.5f / 11.0f, 700, 0.0f, true, "sans-serif")
+
+    # Shared immutable variable-font files + Typeface cache (zero Context references).
+    static var sharedGsfFile: File = null
+    static var sharedGsCyrFile: File = null
+    static var sharedGsfExists: bool = false
+    static var sharedGsCyrExists: bool = false
+    static var varTfCache: [Typeface] = null
+    static var fallbackTfCache: [Typeface] = null
+    static var sharedDefault: TypeScale = null
+
+    static fn hasSharedVariableFonts() -> bool = sharedGsfExists
+
+    static fn setSharedVariableFontFiles(gsfFile: File, gsCyrFile: File) -> void:
+        sharedGsfFile = gsfFile
+        sharedGsCyrFile = gsCyrFile
+        sharedGsfExists = (gsfFile != null && gsfFile.exists())
+        sharedGsCyrExists = (gsCyrFile != null && gsCyrFile.exists())
+        varTfCache = [Typeface; 36]
+
+    fn setVariableFontFiles(gsfFile: File, gsCyrFile: File) -> void:
+        setSharedVariableFontFiles(gsfFile, gsCyrFile)
+
+    static fn weightBucket(weight: i32) -> i32:
+        if weight <= 449:
+            return 0
+        if weight <= 549:
+            return 1
+        if weight <= 649:
+            return 2
+        return 3
+
+    static fn roundBucket(roundAxis: f32) -> i32:
+        if roundAxis < 25.0f:
+            return 0
+        if roundAxis < 75.0f:
+            return 1
+        return 2
+
+    static fn opszBucket(sizeSp: f32) -> i32:
+        if sizeSp < 18.0f:
+            return 0
+        if sizeSp < 32.0f:
+            return 1
+        return 2
+
+    static fn weightValFor(idx: i32) -> i32:
+        when idx:
+            0 -> return 400
+            1 -> return 500
+            2 -> return 600
+            else -> return 700
+
+    static fn roundValFor(idx: i32) -> i32:
+        when idx:
+            0 -> return 0
+            1 -> return 50
+            else -> return 100
+
+    static fn opszValFor(idx: i32) -> i32:
+        when idx:
+            0 -> return 14
+            1 -> return 22
+            else -> return 40
+
+    static fn buildVariableTypeface(wVal: i32, rVal: i32, oVal: i32) -> Typeface:
+        val gsf = sharedGsfFile
+        if gsf == null || !sharedGsfExists:
+            return null
+        val gsfVars = f"'wght' {wVal}, 'ROND' {rVal}, 'opsz' {oVal}"
+        try:
+            val primaryFont = Font.Builder(gsf).setWeight(wVal).setFontVariationSettings(gsfVars).build()
+            val primaryFam = FontFamily.Builder(primaryFont).build()
+            val b = Typeface.CustomFallbackBuilder(primaryFam)
+            val cyr = sharedGsCyrFile
+            if cyr != null && sharedGsCyrExists:
+                try:
+                    val cyrFont = Font.Builder(cyr).setWeight(wVal).setFontVariationSettings(f"'wght' {wVal}").build()
+                    val cyrFam = FontFamily.Builder(cyrFont).build()
+                    b.addCustomFallback(cyrFam)
+                catch eCyr:
+                    val _c = 0
+            b.setSystemFallback("sans-serif")
+            return b.build()
+        catch e:
+            try:
+                return Typeface.Builder(gsf).setFontVariationSettings(gsfVars).build()
+            catch e2:
+                try:
+                    return Typeface.createFromFile(gsf)
+                catch e3:
+                    return null
+
+    static fn isDefaultSans(familyName: String) -> bool:
+        return familyName == null || familyName == "sans-serif" || familyName.length() == 0 || familyName.equals("sans-serif")
+
+    static fn resolveTypeface(weight: i32, roundAxis: f32, sizeSp: f32, familyName: String) -> Typeface:
+        val wIdx = weightBucket(weight)
+        val wVal = weightValFor(wIdx)
+        val defSans = isDefaultSans(familyName)
+        if defSans && sharedGsfExists:
+            if varTfCache == null:
+                varTfCache = [Typeface; 36]
+            val rIdx = roundBucket(roundAxis)
+            val oIdx = opszBucket(sizeSp)
+            val slot = (wIdx * 9) + (rIdx * 3) + oIdx
+            val cached = varTfCache[slot]
+            if cached != null:
+                return cached
+            val built = buildVariableTypeface(wVal, roundValFor(rIdx), opszValFor(oIdx))
+            if built != null:
+                varTfCache[slot] = built
+                return built
+        if defSans:
+            if fallbackTfCache == null:
+                fallbackTfCache = [Typeface; 4]
+            val fc = fallbackTfCache[wIdx]
+            if fc != null:
+                return fc
+            val base = Typeface.create("sans-serif", Typeface.NORMAL)
+            val weighted = Typeface.create(base, wVal, false)
+            fallbackTfCache[wIdx] = weighted
+            return weighted
+        val base = Typeface.create(familyName, Typeface.NORMAL)
+        val clampedW = weight < 100 ? 100 : (weight > 1000 ? 1000 : weight)
+        return Typeface.create(base, clampedW, false)
+
+    fn typefaceFor(weight: i32, roundAxis: f32 = 0.0f, sizeSp: f32 = 16.0f) -> Typeface:
+        return TypeScale.resolveTypeface(weight, roundAxis, sizeSp, "sans-serif")
+
+    static fn defaultScale() -> TypeScale = TypeScale()
+
+    fn applyToPaint(paint: Paint, style: TextStyleDef, density: f32, fontScale: f32) -> void:
+        if paint == null || style == null:
+            return
+        val targetSize = style.sizeSp * density * fontScale
+        if paint.getTextSize() != targetSize:
+            paint.setTextSize(targetSize)
+        if paint.getLetterSpacing() != style.letterSpacingEm:
+            paint.setLetterSpacing(style.letterSpacingEm)
+        val fam = style.familyName != null ? style.familyName : "sans-serif"
+        val defSans = TypeScale.isDefaultSans(fam)
+        val clampedW = style.weight < 100 ? 100 : (style.weight > 1000 ? 1000 : style.weight)
+        val tf = TypeScale.resolveTypeface(clampedW, style.roundAxis, style.sizeSp, fam)
+        if paint.getTypeface() != tf:
+            paint.setTypeface(tf)
+        # Skip redundant variation/feature mutations so Skia glyph caches & HarfBuzz shaping stay warm.
+        if defSans && TypeScale.sharedGsfExists:
+            if paint.getFontVariationSettings() != null:
+                try:
+                    paint.setFontVariationSettings(null)
+                catch e:
+                    val _v = 0
+        else:
+            val wantVars = style.fontVariationSettings()
+            val curVars = paint.getFontVariationSettings()
+            if curVars != wantVars && (curVars == null || !curVars.equals(wantVars)):
+                try:
+                    paint.setFontVariationSettings(wantVars)
+                catch e:
+                    if curVars != null:
+                        paint.setFontVariationSettings(null)
+        val wantFeats = style.fontFeatureSettings
+        val curFeats = paint.getFontFeatureSettings()
+        if wantFeats == null:
+            if curFeats != null:
+                try:
+                    paint.setFontFeatureSettings(null)
+                catch e:
+                    val _f = 0
+        elif curFeats != wantFeats && (curFeats == null || !curFeats.equals(wantFeats)):
+            try:
+                paint.setFontFeatureSettings(wantFeats)
+            catch e:
+                if curFeats != null:
+                    paint.setFontFeatureSettings(null)
+
+    static fn applyStyleToPaint(paint: Paint, style: TextStyleDef, density: f32, fontScale: f32) -> void:
+        if sharedDefault == null:
+            sharedDefault = TypeScale()
+        sharedDefault.applyToPaint(paint, style, density, fontScale)

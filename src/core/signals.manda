@@ -1,0 +1,421 @@
+package kora.core
+
+import:
+    java.util.ArrayList
+    std.col
+
+# Fine-grained zero-GC signals binding straight to (nodeId, dirtyMask) in NodePool.
+# Coalesced through KoraContext.requestFrame() to avoid redundant rebuilds.
+
+@kora_state
+class SignalI32:
+    var value: i32 = 0
+    var version: i32 = 0
+    var boundCtx: KoraContext = null
+    var subNodes: IntList = IntList(4)
+    var subMasks: IntList = IntList(4)
+    var callbacks: ArrayList = ArrayList()
+
+    init(initial: i32 = 0):
+        value = initial
+
+    fn bindContext(ctx: KoraContext):
+        boundCtx = ctx
+
+    fn get() -> i32 = value
+
+    fn set(v: i32):
+        if value == v:
+            return
+        value = v
+        version = version + 1
+        notifySubscribers()
+
+    fn subscribe(nodeId: i32, dirtyMask: i32):
+        if boundCtx == null:
+            boundCtx = KoraContext.active()
+        val n = subNodes.len()
+        for i in 0..n:
+            if subNodes.get(i) == nodeId:
+                subMasks.set(i, (subMasks.get(i) | dirtyMask))
+                return
+        subNodes.add(nodeId)
+        subMasks.add(dirtyMask)
+
+    fn subscribeCallback(cb: Runnable):
+        if cb != null:
+            callbacks.add(cb)
+
+    fn notifySubscribers():
+        val ctx = boundCtx
+        val n = subNodes.len()
+        if ctx != null && !ctx.isDisposed:
+            for i in 0..n:
+                ctx.markDirty(subNodes.get(i), subMasks.get(i))
+            if n > 0:
+                ctx.requestFrame()
+        val cn = callbacks.size()
+        for j in 0..cn:
+            val r = callbacks.get(j) as Runnable
+            if r != null:
+                r.run()
+
+    fn clearSubscriptions():
+        subNodes.clear()
+        subMasks.clear()
+        callbacks.clear()
+
+@kora_state
+class SignalF32:
+    var value: f32 = 0.0f
+    var version: i32 = 0
+    var boundCtx: KoraContext = null
+    var subNodes: IntList = IntList(4)
+    var subMasks: IntList = IntList(4)
+    var callbacks: ArrayList = ArrayList()
+
+    init(initial: f32 = 0.0f):
+        value = initial
+
+    fn bindContext(ctx: KoraContext):
+        boundCtx = ctx
+
+    fn get() -> f32 = value
+
+    fn set(v: f32):
+        if value == v:
+            return
+        value = v
+        version = version + 1
+        notifySubscribers()
+
+    fn subscribe(nodeId: i32, dirtyMask: i32):
+        if boundCtx == null:
+            boundCtx = KoraContext.active()
+        val n = subNodes.len()
+        for i in 0..n:
+            if subNodes.get(i) == nodeId:
+                subMasks.set(i, (subMasks.get(i) | dirtyMask))
+                return
+        subNodes.add(nodeId)
+        subMasks.add(dirtyMask)
+
+    fn subscribeCallback(cb: Runnable):
+        if cb != null:
+            callbacks.add(cb)
+
+    fn notifySubscribers():
+        val ctx = boundCtx
+        val n = subNodes.len()
+        if ctx != null && !ctx.isDisposed:
+            for i in 0..n:
+                ctx.markDirty(subNodes.get(i), subMasks.get(i))
+            if n > 0:
+                ctx.requestFrame()
+        val cn = callbacks.size()
+        for j in 0..cn:
+            val r = callbacks.get(j) as Runnable
+            if r != null:
+                r.run()
+
+    fn clearSubscriptions():
+        subNodes.clear()
+        subMasks.clear()
+        callbacks.clear()
+
+@kora_state
+class SignalBool:
+    var value: bool = false
+    var version: i32 = 0
+    var boundCtx: KoraContext = null
+    var subNodes: IntList = IntList(4)
+    var subMasks: IntList = IntList(4)
+    var callbacks: ArrayList = ArrayList()
+
+    init(initial: bool = false):
+        value = initial
+
+    fn bindContext(ctx: KoraContext):
+        boundCtx = ctx
+
+    fn get() -> bool = value
+
+    fn set(v: bool):
+        if value == v:
+            return
+        value = v
+        version = version + 1
+        notifySubscribers()
+
+    fn toggle():
+        set(!value)
+
+    fn subscribe(nodeId: i32, dirtyMask: i32):
+        if boundCtx == null:
+            boundCtx = KoraContext.active()
+        val n = subNodes.len()
+        for i in 0..n:
+            if subNodes.get(i) == nodeId:
+                subMasks.set(i, (subMasks.get(i) | dirtyMask))
+                return
+        subNodes.add(nodeId)
+        subMasks.add(dirtyMask)
+
+    fn subscribeCallback(cb: Runnable):
+        if cb != null:
+            callbacks.add(cb)
+
+    fn notifySubscribers():
+        val ctx = boundCtx
+        val n = subNodes.len()
+        if ctx != null && !ctx.isDisposed:
+            for i in 0..n:
+                ctx.markDirty(subNodes.get(i), subMasks.get(i))
+            if n > 0:
+                ctx.requestFrame()
+        val cn = callbacks.size()
+        for j in 0..cn:
+            val r = callbacks.get(j) as Runnable
+            if r != null:
+                r.run()
+
+    fn clearSubscriptions():
+        subNodes.clear()
+        subMasks.clear()
+        callbacks.clear()
+
+@kora_state
+class SignalStr:
+    var value: String = ""
+    var version: i32 = 0
+    var boundCtx: KoraContext = null
+    var subNodes: IntList = IntList(4)
+    var subMasks: IntList = IntList(4)
+    var callbacks: ArrayList = ArrayList()
+
+    init(initial: String = ""):
+        value = initial != null ? initial : ""
+
+    fn bindContext(ctx: KoraContext):
+        boundCtx = ctx
+
+    fn get() -> String = value
+
+    fn set(v: String):
+        val nextVal = v != null ? v : ""
+        if value != null && value.equals(nextVal):
+            return
+        value = nextVal
+        version = version + 1
+        notifySubscribers()
+
+    fn subscribe(nodeId: i32, dirtyMask: i32):
+        if boundCtx == null:
+            boundCtx = KoraContext.active()
+        val n = subNodes.len()
+        for i in 0..n:
+            if subNodes.get(i) == nodeId:
+                subMasks.set(i, (subMasks.get(i) | dirtyMask))
+                return
+        subNodes.add(nodeId)
+        subMasks.add(dirtyMask)
+
+    fn subscribeCallback(cb: Runnable):
+        if cb != null:
+            callbacks.add(cb)
+
+    fn notifySubscribers():
+        val ctx = boundCtx
+        val n = subNodes.len()
+        if ctx != null && !ctx.isDisposed:
+            for i in 0..n:
+                ctx.markDirty(subNodes.get(i), subMasks.get(i))
+            if n > 0:
+                ctx.requestFrame()
+        val cn = callbacks.size()
+        for j in 0..cn:
+            val r = callbacks.get(j) as Runnable
+            if r != null:
+                r.run()
+
+    fn clearSubscriptions():
+        subNodes.clear()
+        subMasks.clear()
+        callbacks.clear()
+
+@kora_state
+class SignalObj:
+    var value: Object = null
+    var version: i32 = 0
+    var boundCtx: KoraContext = null
+    var subNodes: IntList = IntList(4)
+    var subMasks: IntList = IntList(4)
+    var callbacks: ArrayList = ArrayList()
+
+    init(initial: Object = null):
+        value = initial
+
+    fn bindContext(ctx: KoraContext):
+        boundCtx = ctx
+
+    fn get() -> Object = value
+
+    fn set(v: Object):
+        if value == v:
+            return
+        value = v
+        version = version + 1
+        notifySubscribers()
+
+    fn subscribe(nodeId: i32, dirtyMask: i32):
+        if boundCtx == null:
+            boundCtx = KoraContext.active()
+        val n = subNodes.len()
+        for i in 0..n:
+            if subNodes.get(i) == nodeId:
+                subMasks.set(i, (subMasks.get(i) | dirtyMask))
+                return
+        subNodes.add(nodeId)
+        subMasks.add(dirtyMask)
+
+    fn subscribeCallback(cb: Runnable):
+        if cb != null:
+            callbacks.add(cb)
+
+    fn notifySubscribers():
+        val ctx = boundCtx
+        val n = subNodes.len()
+        if ctx != null && !ctx.isDisposed:
+            for i in 0..n:
+                ctx.markDirty(subNodes.get(i), subMasks.get(i))
+            if n > 0:
+                ctx.requestFrame()
+        val cn = callbacks.size()
+        for j in 0..cn:
+            val r = callbacks.get(j) as Runnable
+            if r != null:
+                r.run()
+
+    fn clearSubscriptions():
+        subNodes.clear()
+        subMasks.clear()
+        callbacks.clear()
+
+interface FloatComputer:
+    fn compute() -> f32
+
+interface IntComputer:
+    fn compute() -> i32
+
+# Version-stamped push-pull computed signals
+@kora_state
+class ComputedF32:
+    var computer: FloatComputer = null
+    var cached: f32 = 0.0f
+    var dirty: bool = true
+    var version: i32 = 0
+    var boundCtx: KoraContext = null
+    var subNodes: IntList = IntList(4)
+    var subMasks: IntList = IntList(4)
+    var callbacks: ArrayList = ArrayList()
+
+    init(fnObj: FloatComputer):
+        computer = fnObj
+
+    fn bindContext(ctx: KoraContext):
+        boundCtx = ctx
+
+    fn invalidate():
+        dirty = true
+        val ctx = boundCtx
+        val n = subNodes.len()
+        if ctx != null && !ctx.isDisposed:
+            for i in 0..n:
+                ctx.markDirty(subNodes.get(i), subMasks.get(i))
+            if n > 0:
+                ctx.requestFrame()
+        val cn = callbacks.size()
+        for j in 0..cn:
+            val r = callbacks.get(j) as Runnable
+            if r != null:
+                r.run()
+
+    fn get() -> f32:
+        if dirty && computer != null:
+            val nextVal = computer.compute()
+            dirty = false
+            if nextVal != cached:
+                cached = nextVal
+                version = version + 1
+        return cached
+
+    fn subscribe(nodeId: i32, dirtyMask: i32):
+        if boundCtx == null:
+            boundCtx = KoraContext.active()
+        subNodes.add(nodeId)
+        subMasks.add(dirtyMask)
+
+    fn subscribeCallback(cb: Runnable):
+        if cb != null:
+            callbacks.add(cb)
+
+    fn clearSubscriptions():
+        subNodes.clear()
+        subMasks.clear()
+        callbacks.clear()
+
+@kora_state
+class ComputedI32:
+    var computer: IntComputer = null
+    var cached: i32 = 0
+    var dirty: bool = true
+    var version: i32 = 0
+    var boundCtx: KoraContext = null
+    var subNodes: IntList = IntList(4)
+    var subMasks: IntList = IntList(4)
+    var callbacks: ArrayList = ArrayList()
+
+    init(fnObj: IntComputer):
+        computer = fnObj
+
+    fn bindContext(ctx: KoraContext):
+        boundCtx = ctx
+
+    fn invalidate():
+        dirty = true
+        val ctx = boundCtx
+        val n = subNodes.len()
+        if ctx != null && !ctx.isDisposed:
+            for i in 0..n:
+                ctx.markDirty(subNodes.get(i), subMasks.get(i))
+            if n > 0:
+                ctx.requestFrame()
+        val cn = callbacks.size()
+        for j in 0..cn:
+            val r = callbacks.get(j) as Runnable
+            if r != null:
+                r.run()
+
+    fn get() -> i32:
+        if dirty && computer != null:
+            val nextVal = computer.compute()
+            dirty = false
+            if nextVal != cached:
+                cached = nextVal
+                version = version + 1
+        return cached
+
+    fn subscribe(nodeId: i32, dirtyMask: i32):
+        if boundCtx == null:
+            boundCtx = KoraContext.active()
+        subNodes.add(nodeId)
+        subMasks.add(dirtyMask)
+
+    fn subscribeCallback(cb: Runnable):
+        if cb != null:
+            callbacks.add(cb)
+
+    fn clearSubscriptions():
+        subNodes.clear()
+        subMasks.clear()
+        callbacks.clear()

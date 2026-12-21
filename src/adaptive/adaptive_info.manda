@@ -1,0 +1,157 @@
+package kora.adaptive
+
+import:
+    android:
+        content.Context
+        graphics.Rect
+        view.WindowManager
+    kora.core.KoraContext
+
+# Foldable posture metadata (hinge orientation and separating bounds in window pixels).
+class Posture:
+    var isTabletop: bool = false
+    var isBook: bool = false
+    var hasVerticalHinge: bool = false
+    var hasHorizontalHinge: bool = false
+    var hingeBoundsPx: Rect = null
+
+    init(
+        isTabletop: bool = false,
+        isBook: bool = false,
+        hasVerticalHinge: bool = false,
+        hasHorizontalHinge: bool = false,
+        hingeBoundsPx: Rect = null
+    ):
+        self.isTabletop = isTabletop
+        self.isBook = isBook
+        self.hasVerticalHinge = hasVerticalHinge
+        self.hasHorizontalHinge = hasHorizontalHinge
+        if hingeBoundsPx != null:
+            self.hingeBoundsPx = Rect(hingeBoundsPx)
+
+    static fn flat() -> Posture = Posture(false, false, false, false, null)
+
+    static fn book(hingeBoundsPx: Rect, isHalfOpened: bool = true) -> Posture:
+        return Posture(false, isHalfOpened, true, false, hingeBoundsPx)
+
+    static fn tabletop(hingeBoundsPx: Rect, isHalfOpened: bool = true) -> Posture:
+        return Posture(isHalfOpened, false, false, true, hingeBoundsPx)
+
+    static fn fromHinge(hingeBoundsPx: Rect, isHalfOpened: bool, viewportWidthPx: i32, viewportHeightPx: i32) -> Posture:
+        if hingeBoundsPx == null:
+            return Posture.flat()
+        val hw = hingeBoundsPx.width()
+        val hh = hingeBoundsPx.height()
+        val isVertical = hh >= hw
+        if isVertical:
+            val valid = viewportWidthPx <= 0 || (hingeBoundsPx.left > 0 && hingeBoundsPx.right < viewportWidthPx)
+            return Posture(false, isHalfOpened && valid, valid, false, hingeBoundsPx)
+        val validH = viewportHeightPx <= 0 || (hingeBoundsPx.top > 0 && hingeBoundsPx.bottom < viewportHeightPx)
+        return Posture(isHalfOpened && validH, false, false, validH, hingeBoundsPx)
+
+    fn hasHinge() -> bool = hasVerticalHinge || hasHorizontalHinge
+
+    fn hasSeparatingHinge() -> bool = (isBook && hasVerticalHinge) || (isTabletop && hasHorizontalHinge)
+
+    fn hingeWidthPx() -> i32:
+        if hingeBoundsPx == null:
+            return 0
+        val w = hingeBoundsPx.width()
+        return w > 0 ? w : 0
+
+    fn hingeHeightPx() -> i32:
+        if hingeBoundsPx == null:
+            return 0
+        val h = hingeBoundsPx.height()
+        return h > 0 ? h : 0
+
+    fn label() -> String:
+        if isTabletop:
+            return "Posture(Tabletop)"
+        if isBook:
+            return "Posture(Book)"
+        if hasVerticalHinge:
+            return "Posture(VerticalHinge)"
+        if hasHorizontalHinge:
+            return "Posture(HorizontalHinge)"
+        return "Posture(Flat)"
+
+    override fn toString() -> String = label()
+
+# Combined viewport size class and device posture snapshot.
+class WindowAdaptiveInfo:
+    var sizeClass: WindowSizeClass = null
+    var posture: Posture = null
+    var widthPx: i32 = 0
+    var heightPx: i32 = 0
+
+    init(sizeClass: WindowSizeClass, posture: Posture = null, widthPx: i32 = 0, heightPx: i32 = 0):
+        self.sizeClass = sizeClass != null ? sizeClass : WindowSizeClass.calculateFromDp(0.0f, 0.0f)
+        self.posture = posture != null ? posture : Posture.flat()
+        self.widthPx = widthPx > 0 ? widthPx : 0
+        self.heightPx = heightPx > 0 ? heightPx : 0
+
+    static fn fromMetrics(ctx: KoraContext, wPx: i32, hPx: i32) -> WindowAdaptiveInfo:
+        val sc = WindowSizeClass.calculateFromPx(ctx, wPx, hPx)
+        return WindowAdaptiveInfo(sc, Posture.flat(), wPx, hPx)
+
+    static fn fromMetricsWithPosture(ctx: KoraContext, wPx: i32, hPx: i32, posture: Posture) -> WindowAdaptiveInfo:
+        val sc = WindowSizeClass.calculateFromPx(ctx, wPx, hPx)
+        return WindowAdaptiveInfo(sc, posture, wPx, hPx)
+
+    static fn fromDp(wDp: f32, hDp: f32, posture: Posture = null) -> WindowAdaptiveInfo:
+        val sc = WindowSizeClass.calculateFromDp(wDp, hDp)
+        return WindowAdaptiveInfo(sc, posture, 0, 0)
+
+    static fn fromContext(ctx: KoraContext) -> WindowAdaptiveInfo:
+        if ctx == null:
+            return WindowAdaptiveInfo.fromMetrics(null, 0, 0)
+        var wPx = 0
+        var hPx = 0
+        if ctx.hostView != null:
+            val hw = ctx.hostView.getWidth()
+            val hh = ctx.hostView.getHeight()
+            if hw > 0 && hh > 0:
+                wPx = hw
+                hPx = hh
+        if (wPx <= 0 || hPx <= 0) && ctx.androidContext != null:
+            val androidCtx = ctx.androidContext
+            val res = androidCtx.getResources()
+            if res != null:
+                val dm = res.getDisplayMetrics()
+                if dm != null:
+                    wPx = dm.widthPixels
+                    hPx = dm.heightPixels
+            if api >= 31:
+                try:
+                    val wm = androidCtx.getSystemService(Context.WINDOW_SERVICE) as WindowManager
+                    if wm != null:
+                        val metrics = wm.getCurrentWindowMetrics()
+                        if metrics != null:
+                            val b = metrics.getBounds()
+                            if b != null && b.width() > 0 && b.height() > 0:
+                                wPx = b.width()
+                                hPx = b.height()
+                catch e:
+                    wPx = wPx
+        return WindowAdaptiveInfo.fromMetrics(ctx, wPx, hPx)
+
+    fn isCompactWidth() -> bool = sizeClass.widthClass == WindowSizeClass.WIDTH_COMPACT
+
+    fn isMediumOrWider() -> bool = sizeClass.isAtLeastWidth(WindowSizeClass.WIDTH_MEDIUM)
+
+    fn isExpandedOrWider() -> bool = sizeClass.isAtLeastWidth(WindowSizeClass.WIDTH_EXPANDED)
+
+    fn isLargeOrWider() -> bool = sizeClass.isAtLeastWidth(WindowSizeClass.WIDTH_LARGE)
+
+    fn isExtraLargeWidth() -> bool = sizeClass.isAtLeastWidth(WindowSizeClass.WIDTH_EXTRA_LARGE)
+
+    fn isSinglePane() -> bool = sizeClass.widthClass == WindowSizeClass.WIDTH_COMPACT && !posture.hasVerticalHinge
+
+    fn isTriplePane() -> bool = sizeClass.isAtLeastWidth(WindowSizeClass.WIDTH_LARGE)
+
+    fn isDualPane() -> bool = !isSinglePane() && !isTriplePane()
+
+    fn label() -> String = f"WindowAdaptiveInfo({sizeClass.label()}, {posture.label()})"
+
+    override fn toString() -> String = label()

@@ -1,0 +1,2202 @@
+package kora.md3e
+
+import:
+    android:
+        content.Context
+        graphics:
+            BlendMode, BlendModeColorFilter, Canvas, LinearGradient, Paint, Path, RectF, Shader
+            drawable.ColorDrawable
+        os: Build, SystemClock
+        text:
+            Editable, InputFilter, InputType, TextWatcher
+            method: PasswordTransformationMethod, SingleLineTransformationMethod
+        util.TypedValue
+        view:
+            Gravity, KeyEvent, MotionEvent, VelocityTracker, View, ViewConfiguration, ViewParent
+            inputmethod: EditorInfo, InputMethodManager
+        widget: EditText, TextView
+    java.lang: CharSequence, Math
+    kora:
+        core: BoundsConst, ErrorBoundary, HeightBounds, KoraContext, KoraHostView, NodeDelegate, NodePool, SignalI32, SignalStr, Size2i, WidthBounds
+        gfx: KoraIcons, RippleState, Symbol
+        motion: DecayMath, SpringMath
+        tokens: ColorArgb, ScrollFieldTokenVals, TextFieldTokenVals, TextStyleDef
+
+# ==============================================================================
+# ScrollField (2026 MD3e Wrapped Wheel Picker)
+# Authentic wheel picker with highlighted center pill, cylindrical perspective
+# scaling/alpha, VelocityTracker + DecayMath fling + spring snap, finite/looping
+# modulo math, tap-neighbor snap, double-tap direct EditText input island, and
+# 3 sizes (Small / Medium / Large) derived from ScrollFieldTokenVals.
+# ==============================================================================
+
+@kora_state
+class ScrollFieldState:
+    var items: [String]
+    var selectedIndex: i32 = 0
+    var scrollPos: f32 = 0.0f
+    var velocity: f32 = 0.0f
+    var looping: bool = true
+    var sizeVariant: i32 = 1
+    var inputMode: bool = false
+    var enabled: bool = true
+    var onSelected: Runnable = null
+    var signal: SignalI32 = null
+    var nodeId: i32 = -1
+    var ctxRef: KoraContext = null
+    var delegateRef: ScrollFieldDelegate = null
+    var syncingSignal: bool = false
+
+    init(items: [String], initialIndex: i32 = 0, looping: bool = true, sizeVariant: i32 = 1):
+        self.items = (items != null && items.length > 0) ? items : ["00"]
+        self.looping = looping
+        self.sizeVariant = sizeVariant < 0 ? 0 : (sizeVariant > 2 ? 2 : sizeVariant)
+        val clamped = wrapIndex(initialIndex)
+        self.selectedIndex = clamped
+        self.scrollPos = clamped as f32
+
+    fn count() -> i32 = items != null ? items.length : 0
+
+    fn wrapIndex(idx: i32) -> i32:
+        val n = count()
+        if n <= 0:
+            return 0
+        if looping:
+            var m = idx % n
+            if m < 0:
+                m = m + n
+            return m
+        if idx < 0:
+            return 0
+        if idx >= n:
+            return n - 1
+        return idx
+
+    fn wrapPos(pos: f32) -> f32:
+        val n = count()
+        if n <= 0:
+            return 0.0f
+        if looping:
+            val nf = n as f32
+            var p = pos % nf
+            if p < 0.0f:
+                p = p + nf
+            return p
+        val maxP = (n - 1) as f32
+        return pos < 0.0f ? 0.0f : (pos > maxP ? maxP : pos)
+
+    fn selectedValue() -> String:
+        val n = count()
+        if n <= 0:
+            return ""
+        return items[wrapIndex(selectedIndex)]
+
+    fn itemAt(idx: i32) -> String:
+        val n = count()
+        if n <= 0:
+            return ""
+        return items[wrapIndex(idx)]
+
+    fn setItems(newItems: [String]):
+        items = (newItems != null && newItems.length > 0) ? newItems : ["00"]
+        selectedIndex = wrapIndex(selectedIndex)
+        scrollPos = selectedIndex as f32
+        velocity = 0.0f
+        if delegateRef != null:
+            delegateRef.lastReportedIdx = -1
+            if delegateRef.editView != null:
+                delegateRef.editView.setInputType(delegateRef.computeInputType())
+        if ctxRef != null && nodeId >= 0:
+            ctxRef.markDirty(nodeId, (NodePool.DF_DRAW | NodePool.DF_LAYER))
+
+    fn bindSignal(sig: SignalI32):
+        signal = sig
+        if sig != null:
+            val selfRef = self
+            val idx = wrapIndex(sig.get())
+            selectedIndex = idx
+            scrollPos = idx as f32
+            sig.subscribeCallback(|| => selfRef.onSignalUpdate())
+
+    fn onSignalUpdate():
+        if !syncingSignal && signal != null:
+            scrollTo(signal.get(), true)
+
+    fn setOnSelected(cb: Runnable):
+        onSelected = cb
+
+    fn notifySelection(newIdx: i32):
+        val wrapped = wrapIndex(newIdx)
+        val changed = wrapped != selectedIndex
+        selectedIndex = wrapped
+        if signal != null && signal.get() != wrapped:
+            syncingSignal = true
+            signal.set(wrapped)
+            syncingSignal = false
+        if changed && onSelected != null:
+            ErrorBoundary.runSafe(ctxRef, "scroll_field_select", onSelected)
+
+    fn scrollTo(index: i32, animate: bool = true):
+        val n = count()
+        if n <= 0:
+            return
+        val targetIdx = wrapIndex(index)
+        if delegateRef != null && ctxRef != null && nodeId >= 0:
+            if animate:
+                var targetPos = targetIdx as f32
+                if looping:
+                    val curWrapped = wrapPos(scrollPos)
+                    var diff = targetPos - curWrapped
+                    val half = (n as f32) * 0.5f
+                    if diff > half:
+                        diff = diff - (n as f32)
+                    elif diff < -half:
+                        diff = diff + (n as f32)
+                    targetPos = scrollPos + diff
+                delegateRef.startSnapTo(ctxRef, nodeId, targetPos, 0.0f)
+            else:
+                scrollPos = targetIdx as f32
+                velocity = 0.0f
+                delegateRef.cancelMotion()
+                notifySelection(targetIdx)
+                ctxRef.markDirty(nodeId, (NodePool.DF_DRAW | NodePool.DF_LAYER))
+        else:
+            scrollPos = targetIdx as f32
+            velocity = 0.0f
+            notifySelection(targetIdx)
+
+    fn stepBy(delta: i32, animate: bool = true):
+        val target = selectedIndex + delta
+        if looping:
+            val n = count()
+            if n <= 0:
+                return
+            val nextPos = (Math.round(scrollPos as f64) as i32) + delta
+            if delegateRef != null && ctxRef != null && nodeId >= 0 && animate:
+                delegateRef.startSnapTo(ctxRef, nodeId, nextPos as f32, 0.0f)
+            else:
+                scrollTo(target, animate)
+        else:
+            scrollTo(target, animate)
+
+    fn setInputMode(on: bool):
+        if inputMode == on:
+            return
+        inputMode = on
+        if delegateRef != null && ctxRef != null && nodeId >= 0:
+            delegateRef.syncInputMode(ctxRef, nodeId, on)
+
+    fn findMatch(raw: String) -> i32:
+        if raw == null:
+            return -1
+        val q = raw.trim().toLowerCase()
+        if q.length() == 0:
+            return -1
+        val n = count()
+        var i = 0
+        while i < n:
+            val cand = items[i]
+            if cand != null && cand.toLowerCase().equals(q):
+                return i
+            i = i + 1
+        # Try matching integer value (e.g. "5" -> "05", including signed negatives)
+        var qNum = 0
+        var qParsed = false
+        try:
+            qNum = Integer.parseInt(q)
+            qParsed = true
+        catch e:
+            qParsed = false
+        if qParsed:
+            i = 0
+            while i < n:
+                val cand = items[i]
+                if cand != null:
+                    try:
+                        val cNum = Integer.parseInt(cand.trim())
+                        if cNum == qNum:
+                            return i
+                    catch e:
+                        pass
+                i = i + 1
+        # Prefix fallback
+        i = 0
+        while i < n:
+            val cand = items[i]
+            if cand != null && cand.toLowerCase().startsWith(q):
+                return i
+            i = i + 1
+        return -1
+
+class ScrollFieldEditAction implements TextView.OnEditorActionListener:
+    var owner: ScrollFieldDelegate
+
+    init(owner: ScrollFieldDelegate):
+        self.owner = owner
+
+    override fn onEditorAction(v: TextView, actionId: i32, event: KeyEvent) -> bool:
+        val isEnterKey = event != null && (event.getKeyCode() == KeyEvent.KEYCODE_ENTER || event.getKeyCode() == KeyEvent.KEYCODE_NUMPAD_ENTER)
+        if actionId == EditorInfo.IME_ACTION_DONE || actionId == EditorInfo.IME_ACTION_GO || actionId == EditorInfo.IME_ACTION_NEXT || actionId == EditorInfo.IME_ACTION_SEND || actionId == EditorInfo.IME_ACTION_SEARCH || actionId == EditorInfo.IME_NULL || isEnterKey:
+            owner.commitDirectInput()
+            return true
+        return false
+
+class ScrollFieldKeyListener implements View.OnKeyListener:
+    var owner: ScrollFieldDelegate
+
+    init(owner: ScrollFieldDelegate):
+        self.owner = owner
+
+    override fn onKey(v: View, keyCode: i32, event: KeyEvent) -> bool:
+        if event == null || event.getAction() != KeyEvent.ACTION_DOWN:
+            return false
+        if keyCode == KeyEvent.KEYCODE_DPAD_UP:
+            owner.state.stepBy(-1, true)
+            return true
+        elif keyCode == KeyEvent.KEYCODE_DPAD_DOWN:
+            owner.state.stepBy(1, true)
+            return true
+        elif keyCode == KeyEvent.KEYCODE_ENTER || keyCode == KeyEvent.KEYCODE_NUMPAD_ENTER:
+            owner.commitDirectInput()
+            return true
+        elif keyCode == KeyEvent.KEYCODE_ESCAPE:
+            owner.cancelDirectInput()
+            return true
+        return false
+
+class ScrollFieldFocusListener implements View.OnFocusChangeListener:
+    var owner: ScrollFieldDelegate
+
+    init(owner: ScrollFieldDelegate):
+        self.owner = owner
+
+    override fn onFocusChange(v: View, hasFocus: bool):
+        if !hasFocus && owner.state.inputMode:
+            owner.commitDirectInput()
+
+class ScrollFieldDelegate implements NodeDelegate:
+    var state: ScrollFieldState
+    var label: String
+    var unit: String
+    var widthDp: f32
+    var hostNodeId: i32 = -1
+    var nodeId: i32 = -1
+    var ctxRef: KoraContext = null
+
+    var editView: EditText = null
+    var editAttached: bool = false
+    var editPending: bool = false
+    var committing: bool = false
+    var inputModeOpenedMs: i64 = 0
+
+    # Gesture & physics state
+    var dragging: bool = false
+    var hasDragged: bool = false
+    var wasMovingOnDown: bool = false
+    var downX: f32 = 0.0f
+    var downY: f32 = 0.0f
+    var downRawX: f32 = 0.0f
+    var downRawY: f32 = 0.0f
+    var lastRawY: f32 = 0.0f
+    var downTimeMs: i64 = 0
+    var lastTapTimeMs: i64 = 0
+    var lastTapX: f32 = 0.0f
+    var lastTapY: f32 = 0.0f
+    var touchSlop: f32 = 24.0f
+    var doubleTapSlop: f32 = 72.0f
+    var doubleTapTimeoutMs: i64 = 300
+    var minFlingVel: f32 = 200.0f
+    var maxFlingVel: f32 = 8000.0f
+    var vcInit: bool = false
+    var vt: VelocityTracker = null
+
+    # Fling & spring state
+    var flinging: bool = false
+    var flingStartMs: i64 = 0
+    var flingDurMs: i64 = 0
+    var flingInitVelItems: f32 = 0.0f
+    var flingStartPos: f32 = 0.0f
+    var flingTargetPos: f32 = 0.0f
+    var snapping: bool = false
+    var snapTargetPos: f32 = 0.0f
+    var lastReportedIdx: i32 = -1
+    var lastItemHeightPx: f32 = 52.0f
+
+    # Drawing resources
+    var bgPaint: Paint = Paint(Paint.ANTI_ALIAS_FLAG)
+    var pillPaint: Paint = Paint(Paint.ANTI_ALIAS_FLAG)
+    var borderPaint: Paint = Paint(Paint.ANTI_ALIAS_FLAG)
+    var textPaint: Paint = Paint(Paint.ANTI_ALIAS_FLAG)
+    var labelPaint: Paint = Paint(Paint.ANTI_ALIAS_FLAG)
+    var unitPaint: Paint = Paint(Paint.ANTI_ALIAS_FLAG)
+    var fadePaint: Paint = Paint(Paint.ANTI_ALIAS_FLAG)
+    var drawRect: RectF = RectF()
+    var clipPath: Path = Path()
+    var ripple: RippleState = RippleState(true)
+    var lastFadeColor: i32 = 0
+    var lastFadeH: f32 = -1.0f
+    var topFade: LinearGradient = null
+    var botFade: LinearGradient = null
+    var topFadeColors: [i32] = [i32; 3]
+    var botFadeColors: [i32] = [i32; 3]
+    var topFadeStops: [f32] = [f32; 3]
+    var botFadeStops: [f32] = [f32; 3]
+
+    init(state: ScrollFieldState, label: String, unit: String, widthDp: f32, hostNodeId: i32):
+        self.state = state
+        self.label = label != null ? label : ""
+        self.unit = unit != null ? unit : ""
+        self.widthDp = widthDp > 0.0f ? widthDp : 96.0f
+        self.hostNodeId = hostNodeId
+        self.lastReportedIdx = state.selectedIndex
+        borderPaint.setStyle(Paint.Style.STROKE)
+        textPaint.setTextAlign(Paint.Align.CENTER)
+        textPaint.setFontFeatureSettings("tnum")
+        labelPaint.setTextAlign(Paint.Align.CENTER)
+        unitPaint.setTextAlign(Paint.Align.RIGHT)
+        topFadeStops[0] = 0.0f
+        topFadeStops[1] = 0.42f
+        topFadeStops[2] = 1.0f
+        botFadeStops[0] = 0.0f
+        botFadeStops[1] = 0.58f
+        botFadeStops[2] = 1.0f
+
+    fn itemHeightDp() -> f32:
+        if state.sizeVariant == 0:
+            return 40.0f
+        if state.sizeVariant == 2:
+            return 70.0f
+        return ScrollFieldTokenVals.ItemHeight
+
+    fn wheelHeightDp() -> f32:
+        if state.sizeVariant == 0:
+            return 104.0f
+        if state.sizeVariant == 2:
+            return 156.0f
+        return ScrollFieldTokenVals.ScrollFieldHeight
+
+    fn labelAreaDp() -> f32:
+        return label.length() > 0 ? 22.0f : 0.0f
+
+    fn selectedStyle(ctx: KoraContext) -> TextStyleDef:
+        if state.sizeVariant == 0:
+            return ctx.typeScale.headlineSmallEmphasized
+        if state.sizeVariant == 2:
+            return ctx.typeScale.displayMediumEmphasized
+        return ctx.typeScale.displaySmallEmphasized
+
+    fn neighborStyle(ctx: KoraContext) -> TextStyleDef:
+        if state.sizeVariant == 0:
+            return ctx.typeScale.titleLarge
+        if state.sizeVariant == 2:
+            return ctx.typeScale.displaySmall
+        return ctx.typeScale.headlineMedium
+
+    fn cancelMotion():
+        flinging = false
+        snapping = false
+        state.velocity = 0.0f
+
+    fn startSnapTo(ctx: KoraContext, nid: i32, targetPos: f32, initVelItems: f32):
+        flinging = false
+        snapping = true
+        snapTargetPos = state.looping ? targetPos : (targetPos < 0.0f ? 0.0f : (targetPos > ((state.count() - 1) as f32) ? ((state.count() - 1) as f32) : targetPos))
+        state.velocity = initVelItems
+        if ctx != null:
+            ctx.requestTick(nid)
+
+    fn releaseVelocityTracker():
+        if vt != null:
+            vt.recycle()
+            vt = null
+
+    fn ensureViewConfig(ctx: KoraContext):
+        if vcInit || ctx == null:
+            return
+        touchSlop = ctx.dp(8.0f)
+        doubleTapSlop = ctx.dp(24.0f)
+        minFlingVel = ctx.dp(180.0f)
+        maxFlingVel = ctx.dp(6000.0f)
+        if ctx.androidContext != null:
+            val vc = ViewConfiguration.get(ctx.androidContext)
+            if vc != null:
+                val slop = vc.getScaledTouchSlop() as f32
+                if slop > 0.0f:
+                    touchSlop = slop
+                val dtSlop = vc.getScaledDoubleTapSlop() as f32
+                if dtSlop > 0.0f:
+                    doubleTapSlop = dtSlop
+                val minV = vc.getScaledMinimumFlingVelocity() as f32
+                if minV > 0.0f:
+                    minFlingVel = minV > ctx.dp(140.0f) ? minV : ctx.dp(140.0f)
+                val maxV = vc.getScaledMaximumFlingVelocity() as f32
+                if maxV > 0.0f:
+                    maxFlingVel = maxV
+            val dtMs = ViewConfiguration.getDoubleTapTimeout() as i64
+            if dtMs > 0:
+                doubleTapTimeoutMs = dtMs
+            vcInit = true
+
+    static fn clampFiniteVel(v: f32, maxAbs: f32) -> f32:
+        if v != v || maxAbs <= 0.0f:
+            return 0.0f
+        if v < -maxAbs:
+            return -maxAbs
+        if v > maxAbs:
+            return maxAbs
+        return v
+
+    static fn tintEditCursor(ed: EditText, color: i32):
+        if Build.VERSION.SDK_INT >= 29 && ed != null:
+            try:
+                val filter = BlendModeColorFilter(color, BlendMode.SRC_IN)
+                val cur = ed.getTextCursorDrawable()
+                if cur != null:
+                    cur.setColorFilter(filter)
+                val hMid = ed.getTextSelectHandle()
+                if hMid != null:
+                    hMid.setColorFilter(filter)
+                val hLeft = ed.getTextSelectHandleLeft()
+                if hLeft != null:
+                    hLeft.setColorFilter(filter)
+                val hRight = ed.getTextSelectHandleRight()
+                if hRight != null:
+                    hRight.setColorFilter(filter)
+            catch e:
+                pass
+
+    fn computeInputType() -> i32:
+        val n = state.count()
+        if n <= 0:
+            return InputType.TYPE_CLASS_TEXT
+        var hasNegative = false
+        var i = 0
+        while i < n:
+            val raw = state.items[i]
+            if raw == null:
+                return InputType.TYPE_CLASS_TEXT
+            val s = raw.trim()
+            val len = s.length()
+            if len == 0:
+                return InputType.TYPE_CLASS_TEXT
+            var j = 0
+            while j < len:
+                val ch = s.charAt(j)
+                if j == 0 && ch == '-' && len > 1:
+                    hasNegative = true
+                elif ch < '0' || ch > '9':
+                    return InputType.TYPE_CLASS_TEXT
+                j = j + 1
+            i = i + 1
+        return hasNegative ? (InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_FLAG_SIGNED) : InputType.TYPE_CLASS_NUMBER
+
+    fn applyEditStyle(ctx: KoraContext):
+        val ed = editView
+        if ed == null || ctx == null:
+            return
+        val selStyle = selectedStyle(ctx)
+        val unitPadRight = unit.length() > 0 ? (ctx.dp(24.0f) as i32) : 0
+        ed.setBackground(ColorDrawable(0))
+        ed.setIncludeFontPadding(false)
+        ed.setGravity(Gravity.CENTER)
+        ed.setSingleLine(true)
+        ed.setMinWidth(0)
+        ed.setMinimumWidth(0)
+        ed.setMinHeight(0)
+        ed.setMinimumHeight(0)
+        ed.setPadding(0, 0, unitPadRight, 0)
+        ed.setFocusable(true)
+        ed.setFocusableInTouchMode(true)
+        ed.setSelectAllOnFocus(true)
+        ed.setCursorVisible(true)
+        ed.setImeOptions((EditorInfo.IME_ACTION_DONE | EditorInfo.IME_FLAG_NO_EXTRACT_UI))
+        ed.setInputType(computeInputType())
+        ed.setTextSize(TypedValue.COMPLEX_UNIT_PX, selStyle.sizeSp * ctx.density * ctx.fontScale)
+        ed.setTypeface(ctx.typeScale.typefaceFor(selStyle.weight, selStyle.roundAxis, selStyle.sizeSp))
+        ed.setLetterSpacing(selStyle.letterSpacingEm)
+        ed.setFontFeatureSettings("tnum")
+        ed.setTextColor(ctx.colors.onPrimaryContainer)
+        ed.setHintTextColor(ColorArgb.withAlpha(ctx.colors.onPrimaryContainer, 0.5f))
+        ed.setHighlightColor(ColorArgb.withAlpha(ctx.colors.primary, 0.28f))
+        ScrollFieldDelegate.tintEditCursor(ed, ctx.colors.primary)
+
+    fn ensureEditView(ctx: KoraContext):
+        if editView != null || ctx == null || ctx.androidContext == null:
+            return
+        val ed = EditText(ctx.androidContext)
+        ed.setOnEditorActionListener(ScrollFieldEditAction(self))
+        ed.setOnKeyListener(ScrollFieldKeyListener(self))
+        ed.setOnFocusChangeListener(ScrollFieldFocusListener(self))
+        editView = ed
+        applyEditStyle(ctx)
+
+    fn attachEditIsland(ctx: KoraContext):
+        if editAttached || editPending || ctx == null:
+            return
+        val hv = ctx.hostView as? KoraHostView
+        if hv == null:
+            return
+        ensureEditView(ctx)
+        if editView == null:
+            return
+        editPending = true
+        val selfRef = self
+        val hostViewRef = hv
+        hv.post(|| => selfRef.finishAttachEdit(hostViewRef))
+
+    fn finishAttachEdit(hostViewRef: KoraHostView):
+        editPending = false
+        if ctxRef == null || ctxRef.isDisposed || !state.inputMode:
+            return
+        if editView != null && !editAttached:
+            editAttached = true
+            applyEditStyle(ctxRef)
+            val curTxt = state.selectedValue()
+            editView.setText(curTxt)
+            val len = curTxt != null ? curTxt.length() : 0
+            if len > 0:
+                try:
+                    editView.setSelection(0, len)
+                catch e:
+                    pass
+            hostViewRef.addIslandView(hostNodeId, editView)
+            val selfRef = self
+            editView.post(|| => selfRef.focusEditAndShowIme(4))
+
+    fn focusEditAndShowIme(retriesLeft: i32):
+        if ctxRef == null || ctxRef.isDisposed || !state.inputMode || editView == null || !editAttached:
+            return
+        if !editView.isAttachedToWindow() || editView.getWidth() <= 0:
+            if retriesLeft > 0:
+                val selfRef = self
+                editView.postDelayed(|| => selfRef.focusEditAndShowIme(retriesLeft - 1), 40)
+            return
+        editView.requestFocus()
+        val editable = editView.getText()
+        if editable != null && editable.length() > 0:
+            try:
+                editView.setSelection(0, editable.length())
+            catch e:
+                pass
+        val imm = ctxRef.androidContext != null ? (ctxRef.androidContext.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager) : null
+        if imm != null:
+            val shown = imm.showSoftInput(editView, InputMethodManager.SHOW_IMPLICIT)
+            if !shown && retriesLeft > 0:
+                val selfRef = self
+                editView.postDelayed(|| => selfRef.focusEditAndShowIme(retriesLeft - 1), 40)
+
+    fn detachEditIsland(ctx: KoraContext):
+        if ctx != null && editView != null && editAttached:
+            editView.clearFocus()
+            val tok = editView.getWindowToken()
+            if tok != null:
+                val imm = ctx.androidContext != null ? (ctx.androidContext.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager) : null
+                if imm != null:
+                    imm.hideSoftInputFromWindow(tok, 0)
+            val hv = ctx.hostView as? KoraHostView
+            if hv != null:
+                hv.removeIslandView(hostNodeId)
+        editAttached = false
+        editPending = false
+
+    fn syncInputMode(ctx: KoraContext, nid: i32, on: bool):
+        if on:
+            cancelMotion()
+            inputModeOpenedMs = SystemClock.uptimeMillis()
+            if ctx != null:
+                ctx.pool.setFlag(hostNodeId, NodePool.NF_VISIBLE, true)
+                attachEditIsland(ctx)
+                ctx.markDirty(nid, (NodePool.DF_LAYOUT | NodePool.DF_DRAW | NodePool.DF_LAYER))
+        else:
+            detachEditIsland(ctx)
+            if ctx != null:
+                ctx.pool.setFlag(hostNodeId, NodePool.NF_VISIBLE, false)
+                ctx.markDirty(nid, (NodePool.DF_DRAW | NodePool.DF_LAYER))
+
+    fn commitDirectInput():
+        if committing:
+            return
+        committing = true
+        defer committing = false
+        if editView != null:
+            val typed = editView.getText() != null ? editView.getText().toString() : ""
+            val matched = state.findMatch(typed)
+            if matched >= 0:
+                state.scrollTo(matched, false)
+                lastReportedIdx = state.selectedIndex
+        state.setInputMode(false)
+
+    fn cancelDirectInput():
+        if committing:
+            return
+        committing = true
+        defer committing = false
+        state.setInputMode(false)
+
+    @kora_measure
+    override fn onMeasure(ctx: KoraContext, nid: i32, wBounds: WidthBounds, hBounds: HeightBounds) -> Size2i:
+        nodeId = nid
+        ctxRef = ctx
+        state.nodeId = nid
+        state.ctxRef = ctx
+        state.delegateRef = self
+        ensureViewConfig(ctx)
+        val wPx = ctx.dp(widthDp) as i32
+        val hPx = ctx.dp(wheelHeightDp() + labelAreaDp()) as i32
+        return Size2i(wBounds.constrain(wPx), hBounds.constrain(hPx))
+
+    override fn onLayout(ctx: KoraContext, nid: i32, w: i32, h: i32) -> void:
+        val labelH = ctx.dp(labelAreaDp())
+        val wheelH = (h as f32) - labelH
+        val itemH = ctx.dp(itemHeightDp())
+        lastItemHeightPx = itemH > 1.0f ? itemH : 52.0f
+        val pillH = lastItemHeightPx * 0.94f
+        val pillY = labelH + ((wheelH - pillH) * 0.5f)
+        val padX = ctx.dp(6.0f)
+        val pool = ctx.pool
+        pool.x[hostNodeId] = padX
+        pool.y[hostNodeId] = pillY
+        val iw = ((w as f32) - (padX * 2.0f)) as i32
+        val ih = pillH as i32
+        pool.w[hostNodeId] = iw > 0 ? (iw as f32) : 0.0f
+        pool.h[hostNodeId] = ih > 0 ? (ih as f32) : 0.0f
+        pool.measuredW[hostNodeId] = iw > 0 ? iw : 0
+        pool.measuredH[hostNodeId] = ih > 0 ? ih : 0
+        if state.inputMode && !editAttached && !editPending:
+            attachEditIsland(ctx)
+
+    fn ensureFadeShaders(containerColor: i32, fadeH: f32):
+        if containerColor == lastFadeColor && fadeH == lastFadeH && topFade != null && botFade != null:
+            return
+        lastFadeColor = containerColor
+        lastFadeH = fadeH
+        val midAlpha = ColorArgb.withAlpha(containerColor, 0.56f)
+        val transparent = ColorArgb.withAlpha(containerColor, 0.0f)
+        topFadeColors[0] = containerColor
+        topFadeColors[1] = midAlpha
+        topFadeColors[2] = transparent
+        botFadeColors[0] = transparent
+        botFadeColors[1] = midAlpha
+        botFadeColors[2] = containerColor
+        topFade = LinearGradient(0.0f, 0.0f, 0.0f, fadeH, topFadeColors, topFadeStops, Shader.TileMode.CLAMP)
+        botFade = LinearGradient(0.0f, 0.0f, 0.0f, fadeH, botFadeColors, botFadeStops, Shader.TileMode.CLAMP)
+
+    override fn onDraw(ctx: KoraContext, nid: i32, canvas: Canvas, w: f32, h: f32) -> void:
+        val colors = ctx.colors
+        val d = ctx.density
+        val fs = ctx.fontScale
+        val labelH = ctx.dp(labelAreaDp())
+        val wheelH = h - labelH
+        val wheelCy = labelH + (wheelH * 0.5f)
+        val itemH = ctx.dp(itemHeightDp())
+        lastItemHeightPx = itemH > 1.0f ? itemH : 52.0f
+        val cornerR = ctx.dp(ScrollFieldTokenVals.Shape)
+        val pillCornerR = ctx.dp(state.sizeVariant == 0 ? 12.0f : (state.sizeVariant == 2 ? 20.0f : 16.0f))
+        val enabled = state.enabled
+
+        # Optional label above wheel
+        if label.length() > 0:
+            ctx.typeScale.applyToPaint(labelPaint, ctx.typeScale.labelMedium, d, fs)
+            labelPaint.setColor(enabled ? colors.onSurfaceVariant : ColorArgb.withAlpha(colors.onSurface, 0.38f))
+            val lfm = labelPaint.getFontMetrics()
+            val ly = (labelH * 0.5f) - ((lfm.ascent + lfm.descent) * 0.5f)
+            canvas.drawText(label, w * 0.5f, ly, labelPaint)
+
+        # Post-2026-Wrapped borderless tonal surface band (layer alpha avoids double-composited fade masks when disabled)
+        val baseContainer = colors.surfaceContainerLow
+        val layerSave = !enabled ? canvas.saveLayerAlpha(0.0f, labelH, w, h, 158) : -1
+        drawRect.set(0.0f, labelH, w, h)
+        bgPaint.setColor(baseContainer)
+        canvas.drawRoundRect(drawRect, cornerR, cornerR, bgPaint)
+
+        # Smooth rounded selection pill (primaryContainer when typing, secondaryContainer otherwise)
+        val pillInsetX = ctx.dp(6.0f)
+        val pillHalfH = lastItemHeightPx * 0.47f
+        val pillColor = state.inputMode ? colors.primaryContainer : (enabled ? colors.secondaryContainer : ColorArgb.withAlpha(colors.onSurface, 0.12f))
+        drawRect.set(pillInsetX, wheelCy - pillHalfH, w - pillInsetX, wheelCy + pillHalfH)
+        pillPaint.setColor(pillColor)
+        canvas.drawRoundRect(drawRect, pillCornerR, pillCornerR, pillPaint)
+
+        # Clip wheel items inside rounded container
+        clipPath.reset()
+        drawRect.set(0.0f, labelH, w, h)
+        clipPath.addRoundRect(drawRect, cornerR, cornerR, Path.Direction.CW)
+        val saveCnt = canvas.save()
+        canvas.clipPath(clipPath)
+
+        # Ripple inside wheel
+        ripple.draw(canvas, w, h, d, colors.onSurface, clipPath)
+
+        # Render neighbor items with soft perspective fade & crisp centered tabular numerals
+        if !state.inputMode:
+            val n = state.count()
+            val selColor = enabled ? colors.onSecondaryContainer : colors.onSurface
+            val unselColor = enabled ? colors.onSurfaceVariant : colors.onSurface
+            val selStyle = selectedStyle(ctx)
+            val neiStyle = neighborStyle(ctx)
+            val selSizePx = selStyle.sizeSp * d * fs
+            val neiSizePx = neiStyle.sizeSp * d * fs
+            val centerIdx = Math.round(state.scrollPos as f64) as i32
+            val maxAvailTextW = w - ctx.dp(unit.length() > 0 ? 40.0f : 20.0f)
+            val radiusSlots = 2
+
+            var offsetSlot = -radiusSlots
+            while offsetSlot <= radiusSlots:
+                val rawIdx = centerIdx + offsetSlot
+                var valid = true
+                if !state.looping && (rawIdx < 0 || rawIdx >= n):
+                    valid = false
+                if valid && n > 0:
+                    val dist = (rawIdx as f32) - state.scrollPos
+                    val absDist = dist < 0.0f ? -dist : dist
+                    if absDist <= 2.3f:
+                        val angleRad = (dist * 0.56f) as f64
+                        val sinA = Math.sin(angleRad) as f32
+                        val cosA = Math.cos(angleRad) as f32
+                        val itemY = wheelCy + (sinA * lastItemHeightPx * 1.46f)
+                        val selFrac = absDist >= 1.0f ? 0.0f : (1.0f - absDist)
+                        # Scale == 1.0f at center (exact 1:1 match with direct-typing EditText island)
+                        val scale = 0.76f + (0.24f * (cosA > 0.0f ? cosA : 0.0f))
+                        val itemAlpha = absDist <= 1.0f ? (1.0f - (absDist * 0.52f)) : (0.48f - ((absDist - 1.0f) * 0.36f))
+                        val clampedA = itemAlpha < 0.0f ? 0.0f : (itemAlpha > 1.0f ? 1.0f : itemAlpha)
+
+                        val textColor = ColorArgb.lerpColor(unselColor, selColor, selFrac)
+                        val finalColor = ColorArgb.withAlpha(textColor, clampedA * (enabled ? 1.0f : 0.61f))
+                        val txt = state.itemAt(rawIdx)
+                        val baseStyle = selFrac > 0.5f ? selStyle : neiStyle
+                        ctx.typeScale.applyToPaint(textPaint, baseStyle, d, fs)
+                        textPaint.setFontFeatureSettings("tnum")
+                        var targetPx = (neiSizePx + ((selSizePx - neiSizePx) * selFrac)) * scale
+                        textPaint.setTextSize(targetPx)
+                        val measured = textPaint.measureText(txt)
+                        if measured > maxAvailTextW && maxAvailTextW > 12.0f && measured > 0.0f:
+                            targetPx = targetPx * (maxAvailTextW / measured)
+                            textPaint.setTextSize(targetPx)
+                        textPaint.setColor(finalColor)
+                        val fm = textPaint.getFontMetrics()
+                        val textCx = unit.length() > 0 ? ((w - ctx.dp(24.0f)) * 0.5f) : (w * 0.5f)
+                        val baseline = itemY - ((fm.ascent + fm.descent) * 0.5f)
+                        canvas.drawText(txt, textCx, baseline, textPaint)
+                offsetSlot = offsetSlot + 1
+
+        # Smooth 3-stop top & bottom gradient fade masks so neighbors melt softly into the tonal band
+        val rawFadeH = wheelH * 0.28f
+        val minFadeH = ctx.dp(20.0f)
+        val maxFadeH = ctx.dp(36.0f)
+        val fadeH = rawFadeH < minFadeH ? minFadeH : (rawFadeH > maxFadeH ? maxFadeH : rawFadeH)
+        if wheelH > fadeH * 1.8f:
+            ensureFadeShaders(baseContainer, fadeH)
+            val sTop = canvas.save()
+            canvas.translate(0.0f, labelH)
+            fadePaint.setShader(topFade)
+            canvas.drawRect(0.0f, 0.0f, w, fadeH, fadePaint)
+            canvas.restoreToCount(sTop)
+
+            val sBot = canvas.save()
+            canvas.translate(0.0f, h - fadeH)
+            fadePaint.setShader(botFade)
+            canvas.drawRect(0.0f, 0.0f, w, fadeH, fadePaint)
+            canvas.restoreToCount(sBot)
+            val noSh: Shader = null
+            fadePaint.setShader(noSh)
+
+        canvas.restoreToCount(saveCnt)
+        if layerSave >= 0:
+            canvas.restoreToCount(layerSave)
+
+        # Focused pill ring when direct typing is active (drawn crisp outside fade masks)
+        if state.inputMode:
+            val sw = ctx.dp(2.0f)
+            val halfSw = sw * 0.5f
+            borderPaint.setStrokeWidth(sw)
+            borderPaint.setColor(colors.primary)
+            drawRect.set(pillInsetX + halfSw, (wheelCy - pillHalfH) + halfSw, (w - pillInsetX) - halfSw, (wheelCy + pillHalfH) - halfSw)
+            val innerPillR = pillCornerR > halfSw ? (pillCornerR - halfSw) : 0.0f
+            canvas.drawRoundRect(drawRect, innerPillR, innerPillR, borderPaint)
+
+        # Optional unit label anchored inside the right side of the active center pill
+        if unit.length() > 0:
+            ctx.typeScale.applyToPaint(unitPaint, ctx.typeScale.labelMedium, d, fs)
+            val unitBase = state.inputMode ? colors.onPrimaryContainer : colors.onSecondaryContainer
+            unitPaint.setColor(enabled ? ColorArgb.withAlpha(unitBase, 0.82f) : ColorArgb.withAlpha(colors.onSurface, 0.38f))
+            val ufm = unitPaint.getFontMetrics()
+            canvas.drawText(unit, w - ctx.dp(12.0f), wheelCy - ((ufm.ascent + ufm.descent) * 0.5f), unitPaint)
+
+    override fn onTouch(ctx: KoraContext, nid: i32, action: i32, x: f32, y: f32, rawX: f32, rawY: f32) -> bool:
+        if !state.enabled:
+            return false
+        ensureViewConfig(ctx)
+        val nowMs = SystemClock.uptimeMillis()
+        if state.inputMode:
+            val safeItemH = lastItemHeightPx > 1.0f ? lastItemHeightPx : 52.0f
+            val labelH = ctx.dp(labelAreaDp())
+            val wheelCy = labelH + (((ctx.pool.h[nid]) - labelH) * 0.5f)
+            val halfPill = safeItemH * 0.48f
+            if action == MotionEvent.ACTION_DOWN:
+                downX = x
+                downY = y
+                hasDragged = false
+                return true
+            elif action == MotionEvent.ACTION_MOVE:
+                val dy = y - downY
+                if (dy < 0.0f ? -dy : dy) > touchSlop:
+                    hasDragged = true
+                    commitDirectInput()
+                    return false
+                return true
+            elif action == MotionEvent.ACTION_UP:
+                val tapOffset = y - wheelCy
+                val onPill = tapOffset >= -halfPill && tapOffset <= halfPill
+                if !onPill || (nowMs - inputModeOpenedMs) > 350:
+                    commitDirectInput()
+                return true
+            return false
+        val hv = ctx.hostView
+        if action == MotionEvent.ACTION_DOWN:
+            wasMovingOnDown = flinging || snapping
+            cancelMotion()
+            downX = x
+            downY = y
+            downRawX = rawX
+            downRawY = rawY
+            lastRawY = rawY
+            downTimeMs = nowMs
+            dragging = true
+            hasDragged = false
+            releaseVelocityTracker()
+            vt = VelocityTracker.obtain()
+            val ev = MotionEvent.obtain(downTimeMs, nowMs, MotionEvent.ACTION_DOWN, rawX, rawY, 0)
+            if ev != null:
+                vt.addMovement(ev)
+                ev.recycle()
+            ripple.press(x, y)
+            ctx.requestTick(nid)
+            return true
+        elif action == MotionEvent.ACTION_MOVE:
+            if !dragging:
+                return false
+            if vt != null:
+                val ev = MotionEvent.obtain(downTimeMs, nowMs, MotionEvent.ACTION_MOVE, rawX, rawY, 0)
+                if ev != null:
+                    vt.addMovement(ev)
+                    ev.recycle()
+            val totalDx = rawX - downRawX
+            val totalDy = rawY - downRawY
+            val absDx = totalDx < 0.0f ? -totalDx : totalDx
+            val absDy = totalDy < 0.0f ? -totalDy : totalDy
+            if !hasDragged:
+                if absDx > touchSlop && absDx > absDy:
+                    dragging = false
+                    ripple.release()
+                    releaseVelocityTracker()
+                    if hv != null:
+                        val p: ViewParent = hv.getParent()
+                        if p != null:
+                            p.requestDisallowInterceptTouchEvent(false)
+                    return false
+                if absDy <= touchSlop:
+                    return false
+                if !state.looping:
+                    val maxP = (state.count() - 1) as f32
+                    if (state.scrollPos <= 0.0f && totalDy > 0.0f) || (state.scrollPos >= maxP && totalDy < 0.0f):
+                        dragging = false
+                        ripple.release()
+                        releaseVelocityTracker()
+                        if hv != null:
+                            val p: ViewParent = hv.getParent()
+                            if p != null:
+                                p.requestDisallowInterceptTouchEvent(false)
+                        return false
+                hasDragged = true
+                lastRawY = downRawY + (totalDy > 0.0f ? touchSlop : -touchSlop)
+                ripple.release()
+                if hv != null:
+                    val p: ViewParent = hv.getParent()
+                    if p != null:
+                        p.requestDisallowInterceptTouchEvent(true)
+            if hasDragged:
+                val dy = rawY - lastRawY
+                val safeItemH = lastItemHeightPx > 1.0f ? lastItemHeightPx : 52.0f
+                val deltaItems = -dy / safeItemH
+                var nextPos = state.scrollPos + deltaItems
+                if !state.looping:
+                    val maxP = (state.count() - 1) as f32
+                    if nextPos < 0.0f && deltaItems < 0.0f:
+                        nextPos = state.scrollPos + (deltaItems * 0.35f)
+                        if nextPos < -0.65f:
+                            nextPos = -0.65f
+                    elif nextPos > maxP && deltaItems > 0.0f:
+                        nextPos = state.scrollPos + (deltaItems * 0.35f)
+                        if nextPos > maxP + 0.65f:
+                            nextPos = maxP + 0.65f
+                    elif nextPos < -0.65f:
+                        nextPos = -0.65f
+                    elif nextPos > maxP + 0.65f:
+                        nextPos = maxP + 0.65f
+                state.scrollPos = nextPos
+                val curIdx = state.wrapIndex(Math.round(nextPos as f64) as i32)
+                if curIdx != lastReportedIdx:
+                    lastReportedIdx = curIdx
+                    state.notifySelection(curIdx)
+                ctx.markDirty(nid, (NodePool.DF_DRAW | NodePool.DF_LAYER))
+            lastRawY = rawY
+            return true
+        elif action == MotionEvent.ACTION_UP:
+            if !dragging:
+                return false
+            dragging = false
+            ripple.release()
+            var velPxY = 0.0f
+            if vt != null:
+                val ev = MotionEvent.obtain(downTimeMs, nowMs, MotionEvent.ACTION_UP, rawX, rawY, 0)
+                if ev != null:
+                    vt.addMovement(ev)
+                    ev.recycle()
+                vt.computeCurrentVelocity(1000, maxFlingVel)
+                velPxY = ScrollFieldDelegate.clampFiniteVel(vt.getYVelocity(), maxFlingVel)
+                releaseVelocityTracker()
+            if hv != null:
+                val p: ViewParent = hv.getParent()
+                if p != null:
+                    p.requestDisallowInterceptTouchEvent(false)
+            val safeItemH = lastItemHeightPx > 1.0f ? lastItemHeightPx : 52.0f
+            if hasDragged:
+                val absVel = velPxY < 0.0f ? -velPxY : velPxY
+                val flingThreshold = minFlingVel > ctx.dp(180.0f) ? minFlingVel : ctx.dp(180.0f)
+                if absVel > flingThreshold:
+                    val flingInitVelPx = -velPxY
+                    flingStartPos = state.scrollPos
+                    flingStartMs = nowMs
+                    var durMs = DecayMath.flingDurationMs(flingInitVelPx, 0.022f, ctx.density)
+                    if durMs < 140:
+                        durMs = 140
+                    elif durMs > 850:
+                        durMs = 850
+                    val distPx = DecayMath.flingDistance(flingInitVelPx, 0.022f, ctx.density)
+                    var targetItems = flingStartPos + (distPx / safeItemH)
+                    val maxJump = 12.0f
+                    if targetItems > flingStartPos + maxJump:
+                        targetItems = flingStartPos + maxJump
+                    elif targetItems < flingStartPos - maxJump:
+                        targetItems = flingStartPos - maxJump
+                    targetItems = Math.round(targetItems as f64) as f32
+                    if !state.looping:
+                        val maxP = (state.count() - 1) as f32
+                        targetItems = targetItems < 0.0f ? 0.0f : (targetItems > maxP ? maxP : targetItems)
+                    flingDurMs = durMs
+                    flingTargetPos = targetItems
+                    flingInitVelItems = ScrollFieldDelegate.clampFiniteVel(flingInitVelPx / safeItemH, 30.0f)
+                    flinging = true
+                    snapping = false
+                    ctx.requestTick(nid)
+                else:
+                    val nearest = Math.round(state.scrollPos as f64) as f32
+                    startSnapTo(ctx, nid, nearest, ScrollFieldDelegate.clampFiniteVel(-velPxY / safeItemH, 20.0f))
+            elif wasMovingOnDown:
+                # Catch-on-tap: stop cleanly and snap to nearest without stepping an extra item
+                wasMovingOnDown = false
+                val nearest = Math.round(state.scrollPos as f64) as f32
+                startSnapTo(ctx, nid, nearest, 0.0f)
+            else:
+                # Tap neighbor -> snap; Double-tap active center -> toggle direct typing input mode
+                val labelH = ctx.dp(labelAreaDp())
+                val wheelCy = labelH + (((ctx.pool.h[nid]) - labelH) * 0.5f)
+                val tapOffset = y - wheelCy
+                val halfPill = safeItemH * 0.48f
+                if tapOffset < -halfPill:
+                    lastTapTimeMs = 0
+                    val stepsUp = tapOffset < -(safeItemH * 1.4f) ? -2 : -1
+                    state.stepBy(stepsUp, true)
+                elif tapOffset > halfPill:
+                    lastTapTimeMs = 0
+                    val stepsDown = tapOffset > (safeItemH * 1.4f) ? 2 : 1
+                    state.stepBy(stepsDown, true)
+                else:
+                    if state.count() > 0:
+                        val dtTap = nowMs - lastTapTimeMs
+                        val dxTap = x - lastTapX
+                        val dyTap = y - lastTapY
+                        val withinTimeout = lastTapTimeMs > 0 && dtTap >= 0 && dtTap <= doubleTapTimeoutMs
+                        val withinSlop = ((dxTap * dxTap) + (dyTap * dyTap)) <= (doubleTapSlop * doubleTapSlop)
+                        if withinTimeout && withinSlop:
+                            state.setInputMode(true)
+                            lastTapTimeMs = 0
+                        else:
+                            lastTapTimeMs = nowMs
+                            lastTapX = x
+                            lastTapY = y
+                    else:
+                        lastTapTimeMs = 0
+            wasMovingOnDown = false
+            return true
+        elif action == MotionEvent.ACTION_CANCEL:
+            dragging = false
+            hasDragged = false
+            wasMovingOnDown = false
+            ripple.cancel()
+            releaseVelocityTracker()
+            if hv != null:
+                val p: ViewParent = hv.getParent()
+                if p != null:
+                    p.requestDisallowInterceptTouchEvent(false)
+            val nearest = Math.round(state.scrollPos as f64) as f32
+            val diff = state.scrollPos - nearest
+            if (diff < 0.0f ? -diff : diff) > 0.001f:
+                startSnapTo(ctx, nid, nearest, 0.0f)
+            return true
+        return false
+
+    override fn onClick(ctx: KoraContext, nid: i32) -> void:
+        return
+
+    @kora_frame_hot
+    override fn onTick(ctx: KoraContext, nid: i32, dtSec: f32) -> bool:
+        val rippleChanged = ripple.step(dtSec)
+        var keep = rippleChanged
+        val nowMs = SystemClock.uptimeMillis()
+
+        if flinging:
+            val elapsed = nowMs - flingStartMs
+            val durF = flingDurMs > 0 ? (flingDurMs as f32) : 1.0f
+            val frac = elapsed <= 0 ? 0.0f : (elapsed >= flingDurMs ? 1.0f : ((elapsed as f32) / durF))
+            val sample = DecayMath.sampleSpline(frac)
+            val totalDelta = flingTargetPos - flingStartPos
+            val nextPos = flingStartPos + (totalDelta * sample.distanceCoef)
+            val curVel = (sample.velocityCoef * totalDelta) / (durF * 0.001f)
+            state.scrollPos = nextPos
+            state.velocity = ScrollFieldDelegate.clampFiniteVel(curVel, 30.0f)
+            if elapsed >= flingDurMs:
+                flinging = false
+                if state.looping:
+                    state.scrollPos = state.wrapPos(flingTargetPos)
+                    state.velocity = 0.0f
+                    val settledIdx = state.wrapIndex(Math.round(state.scrollPos as f64) as i32)
+                    lastReportedIdx = settledIdx
+                    state.notifySelection(settledIdx)
+                else:
+                    val maxP = (state.count() - 1) as f32
+                    val clampedT = flingTargetPos < 0.0f ? 0.0f : (flingTargetPos > maxP ? maxP : flingTargetPos)
+                    startSnapTo(ctx, nid, clampedT, 0.0f)
+                    keep = true
+            else:
+                keep = true
+            val curIdx = state.wrapIndex(Math.round(state.scrollPos as f64) as i32)
+            if curIdx != lastReportedIdx:
+                lastReportedIdx = curIdx
+                state.notifySelection(curIdx)
+
+        if snapping:
+            val ms = ctx.motionScheme
+            val stiff = ms != null ? ms.fastSpatialStiffness : ScrollFieldTokenVals.OvershootStiffness
+            val rawDamp = ms != null ? ms.fastSpatialDamping : 0.72f
+            val damp = rawDamp < 0.68f ? 0.68f : rawDamp
+            val next = SpringMath.stepSeconds(state.scrollPos, state.velocity, snapTargetPos, stiff, damp, dtSec)
+            if SpringMath.isAtRest(next.value, next.velocity, snapTargetPos, 0.004f, 0.02f):
+                state.scrollPos = state.wrapPos(snapTargetPos)
+                state.velocity = 0.0f
+                snapping = false
+                val settledIdx = state.wrapIndex(Math.round(state.scrollPos as f64) as i32)
+                lastReportedIdx = settledIdx
+                state.notifySelection(settledIdx)
+            else:
+                state.scrollPos = next.value
+                state.velocity = next.velocity
+                val curIdx = state.wrapIndex(Math.round(next.value as f64) as i32)
+                if curIdx != lastReportedIdx:
+                    lastReportedIdx = curIdx
+                    state.notifySelection(curIdx)
+                keep = true
+
+        if rippleChanged || flinging || snapping || keep:
+            ctx.markDirty(nid, (NodePool.DF_DRAW | NodePool.DF_LAYER))
+        return keep
+
+    override fn onDetach(ctx: KoraContext, nid: i32) -> void:
+        cancelMotion()
+        ripple.cancel()
+        releaseVelocityTracker()
+        detachEditIsland(ctx)
+        if state != null && state.delegateRef == self:
+            state.delegateRef = null
+            state.ctxRef = null
+            state.nodeId = -1
+        topFade = null
+        botFade = null
+        lastFadeH = -1.0f
+        editView = null
+        ctxRef = null
+
+object ScrollField:
+    static const SIZE_SMALL: i32 = 0
+    static const SIZE_MEDIUM: i32 = 1
+    static const SIZE_LARGE: i32 = 2
+
+    static fn numericItems(startVal: i32, endInclusive: i32, padTwoDigits: bool = true) -> [String]:
+        val count = endInclusive - startVal + 1
+        val safeN = count > 0 ? count : 1
+        val arr = [String; safeN]
+        var i = 0
+        while i < safeN:
+            val v = startVal + i
+            arr[i] = (padTwoDigits && v >= 0 && v < 10) ? f"0{v}" : f"{v}"
+            i = i + 1
+        return arr
+
+    static fn create(
+        ctx: KoraContext,
+        state: ScrollFieldState,
+        label: String = "",
+        unit: String = "",
+        widthDp: f32 = 96.0f
+    ) -> i32:
+        val safeState = state != null ? state : ScrollFieldState(numericItems(0, 59, true), 0, true, SIZE_MEDIUM)
+        val pool = ctx.pool
+        val id = pool.alloc(NodePool.NK_CUSTOM)
+        val hostChild = pool.alloc(NodePool.NK_HOST_VIEW)
+        pool.setFlag(hostChild, NodePool.NF_VISIBLE, false)
+        pool.appendChild(id, hostChild)
+        pool.setFlag(id, (NodePool.NF_INTERACTIVE | NodePool.NF_SCROLLABLE | NodePool.NF_CLICKABLE | NodePool.NF_FOCUSABLE | NodePool.NF_CLIP), true)
+        pool.setSize(id, ctx.dp(widthDp), BoundsConst.SIZE_WRAP)
+        val d = ScrollFieldDelegate(safeState, label, unit, widthDp, hostChild)
+        d.nodeId = id
+        d.ctxRef = ctx
+        safeState.nodeId = id
+        safeState.ctxRef = ctx
+        safeState.delegateRef = d
+        pool.setDelegate(id, d)
+        pool.setPayload(id, safeState)
+        pool.setA11y(id, "slider", label.length() > 0 ? label : "Scroll field")
+        ctx.attachToParent(id)
+        return id
+
+# ==============================================================================
+# TextField / OutlinedTextField / SecureTextField
+# Real native transparent EditText mounted inside HostViewSlot so IME, Gboard,
+# selection handles, cursor, autofill, and clipboard work 100% natively!
+# Kora paints all MD3e chrome: filled/outlined container, notched label cutout,
+# spring-animated floating label, animated focus indicator, leading/trailing
+# Material Symbols Rounded icons, clear/visibility toggles, error & counter.
+# ==============================================================================
+
+@kora_state
+class TextFieldState:
+    var text: SignalStr
+    var label: String = ""
+    var placeholder: String = ""
+    var supportingText: String = ""
+    var prefixText: String = ""
+    var suffixText: String = ""
+    var isError: bool = false
+    var enabled: bool = true
+    var readOnly: bool = false
+    var singleLine: bool = true
+    var maxLength: i32 = 0
+    var leadingIcon: i32 = -1
+    var trailingIcon: i32 = -1
+    var showClearButton: bool = false
+    var isSecure: bool = false
+    var passwordVisible: bool = false
+    var inputType: i32 = 0
+    var imeAction: i32 = 0
+    var onTrailingClick: Runnable = null
+    var onSubmit: Runnable = null
+    var focused: bool = false
+    var delegateRef: KoraTextFieldDelegate = null
+    var nodeId: i32 = -1
+    var ctxRef: KoraContext = null
+
+    init(initialText: String = "", label: String = "", placeholder: String = ""):
+        self.text = SignalStr(initialText != null ? initialText : "")
+        self.label = label != null ? label : ""
+        self.placeholder = placeholder != null ? placeholder : ""
+
+    fn getValue() -> String = text.get()
+
+    fn setValue(v: String):
+        text.set(v != null ? v : "")
+
+    fn setError(errorMsg: String):
+        val nextMsg = errorMsg != null ? errorMsg : ""
+        val hadSupport = supportingText.length() > 0 || maxLength > 0
+        if isError && supportingText.equals(nextMsg):
+            return
+        isError = true
+        supportingText = nextMsg
+        val hasSupport = supportingText.length() > 0 || maxLength > 0
+        if delegateRef != null && ctxRef != null && nodeId >= 0:
+            val mask = hadSupport != hasSupport ? (NodePool.DF_MEASURE | NodePool.DF_LAYOUT | NodePool.DF_DRAW | NodePool.DF_LAYER) : (NodePool.DF_DRAW | NodePool.DF_LAYER)
+            delegateRef.applyEditProps()
+            ctxRef.markDirty(nodeId, mask)
+
+    fn clearError(normalSupporting: String = ""):
+        val nextMsg = normalSupporting != null ? normalSupporting : ""
+        val hadSupport = supportingText.length() > 0 || maxLength > 0
+        if !isError && supportingText.equals(nextMsg):
+            return
+        isError = false
+        supportingText = nextMsg
+        val hasSupport = supportingText.length() > 0 || maxLength > 0
+        if delegateRef != null && ctxRef != null && nodeId >= 0:
+            val mask = hadSupport != hasSupport ? (NodePool.DF_MEASURE | NodePool.DF_LAYOUT | NodePool.DF_DRAW | NodePool.DF_LAYER) : (NodePool.DF_DRAW | NodePool.DF_LAYER)
+            delegateRef.applyEditProps()
+            ctxRef.markDirty(nodeId, mask)
+
+    fn setEnabled(on: bool):
+        enabled = on
+        if delegateRef != null:
+            delegateRef.applyEditProps()
+        if ctxRef != null && nodeId >= 0:
+            ctxRef.pool.setFlag(nodeId, NodePool.NF_ENABLED, on)
+            ctxRef.markDirty(nodeId, (NodePool.DF_DRAW | NodePool.DF_LAYER))
+
+    fn togglePasswordVisibility():
+        passwordVisible = !passwordVisible
+        if delegateRef != null:
+            delegateRef.applyPasswordMode()
+        if ctxRef != null && nodeId >= 0:
+            ctxRef.markDirty(nodeId, (NodePool.DF_DRAW | NodePool.DF_LAYER))
+
+    fn focus():
+        if delegateRef != null:
+            delegateRef.requestInputFocus()
+
+    fn clearFocus():
+        if delegateRef != null:
+            delegateRef.clearInputFocus()
+
+class FieldTextWatcher implements TextWatcher:
+    var owner: KoraTextFieldDelegate
+
+    init(owner: KoraTextFieldDelegate):
+        self.owner = owner
+
+    override fn beforeTextChanged(s: CharSequence, start: i32, count: i32, after: i32) -> void:
+        return
+
+    override fn onTextChanged(s: CharSequence, start: i32, before: i32, count: i32) -> void:
+        return
+
+    override fn afterTextChanged(s: Editable) -> void:
+        owner.onNativeTextChanged(s != null ? s.toString() : "")
+
+class FieldFocusWatcher implements View.OnFocusChangeListener:
+    var owner: KoraTextFieldDelegate
+
+    init(owner: KoraTextFieldDelegate):
+        self.owner = owner
+
+    override fn onFocusChange(v: View, hasFocus: bool) -> void:
+        owner.onNativeFocusChanged(hasFocus)
+
+class FieldSubmitListener implements TextView.OnEditorActionListener:
+    var owner: KoraTextFieldDelegate
+
+    init(owner: KoraTextFieldDelegate):
+        self.owner = owner
+
+    override fn onEditorAction(v: TextView, actionId: i32, event: KeyEvent) -> bool:
+        if owner.state.onSubmit != null:
+            ErrorBoundary.runSafe(owner.ctxRef, "textfield_submit", owner.state.onSubmit)
+            return true
+        if actionId == EditorInfo.IME_ACTION_DONE:
+            owner.clearInputFocus()
+            return true
+        return false
+
+class KoraTextFieldDelegate implements NodeDelegate:
+    var state: TextFieldState
+    var outlined: bool
+    var tonal: bool = false
+    var cornerDpOverride: f32 = -1.0f
+    var topCornerDp: f32 = -1.0f
+    var botCornerDp: f32 = -1.0f
+    var widthDp: f32
+    var hostNodeId: i32
+    var nodeId: i32 = -1
+    var ctxRef: KoraContext = null
+
+    var editView: EditText = null
+    var attached: bool = false
+    var attachPending: bool = false
+    var pendingFocusOnAttach: bool = false
+    var syncingFromSignal: bool = false
+    var syncingToSignal: bool = false
+    var cachedW: f32 = 0.0f
+    var cachedFieldH: f32 = 0.0f
+    var cachedTopOffset: f32 = 0.0f
+    var touchSlop: f32 = 24.0f
+    var vcInit: bool = false
+    var downX: f32 = 0.0f
+    var downY: f32 = 0.0f
+    var downOnTrailing: bool = false
+    var downMoved: bool = false
+
+    # Cached native EditText & diff state (avoids redundant relayout/redraw on keystrokes)
+    var propsInitialized: bool = false
+    var lastEnabled: bool = true
+    var lastCanFocus: bool = true
+    var lastTextCol: i32 = 0
+    var lastHintCol: i32 = 0
+    var lastHighlightCol: i32 = 0
+    var lastCursorCol: i32 = 0
+    var lastTextSizePx: f32 = -1.0f
+    var lastLetterSpacing: f32 = -99.0f
+    var lastHint: String = ""
+    var lastHasText: bool = false
+    var lastTrailIcon: i32 = -999
+    var lastHasSupport: bool = false
+    var lastLineCount: i32 = 1
+    var cachedCounterLen: i32 = -1
+    var cachedCounterMax: i32 = -1
+    var cachedCounterStr: String = ""
+
+    # Spring-animated visual progress values
+    var labelProg: f32 = 0.0f
+    var labelVel: f32 = 0.0f
+    var labelTarget: f32 = 0.0f
+    var focusProg: f32 = 0.0f
+    var focusVel: f32 = 0.0f
+    var focusTarget: f32 = 0.0f
+    var lastColorSignature: i32 = 0
+
+    # Drawing paints
+    var bgPaint: Paint = Paint(Paint.ANTI_ALIAS_FLAG)
+    var borderPaint: Paint = Paint(Paint.ANTI_ALIAS_FLAG)
+    var indicatorPaint: Paint = Paint(Paint.ANTI_ALIAS_FLAG)
+    var labelPaint: Paint = Paint(Paint.ANTI_ALIAS_FLAG)
+    var supportPaint: Paint = Paint(Paint.ANTI_ALIAS_FLAG)
+    var affixPaint: Paint = Paint(Paint.ANTI_ALIAS_FLAG)
+    var drawRect: RectF = RectF()
+    var radiiArr: [f32] = [f32; 8]
+    var bgPath: Path = Path()
+    var trailingRipple: RippleState = RippleState(true)
+
+    init(state: TextFieldState, outlined: bool, widthDp: f32, hostNodeId: i32, tonal: bool = false, cornerDpOverride: f32 = -1.0f, topCornerDp: f32 = -1.0f, botCornerDp: f32 = -1.0f):
+        self.state = state
+        self.outlined = outlined
+        self.tonal = tonal
+        self.cornerDpOverride = cornerDpOverride
+        self.topCornerDp = topCornerDp
+        self.botCornerDp = botCornerDp
+        self.widthDp = widthDp
+        self.hostNodeId = hostNodeId
+        val hasText = state.getValue().length() > 0
+        self.labelTarget = hasText ? 1.0f : 0.0f
+        self.labelProg = self.labelTarget
+        self.lastHasText = hasText
+        self.lastHasSupport = state.supportingText.length() > 0 || state.maxLength > 0
+        self.lastTrailIcon = effectiveTrailingIcon()
+        borderPaint.setStyle(Paint.Style.STROKE)
+        indicatorPaint.setStyle(Paint.Style.FILL)
+
+    fn ensureViewConfig(ctx: KoraContext):
+        if vcInit || ctx == null:
+            return
+        touchSlop = ctx.dp(8.0f)
+        if ctx.androidContext != null:
+            val vc = ViewConfiguration.get(ctx.androidContext)
+            if vc != null:
+                val slop = vc.getScaledTouchSlop() as f32
+                if slop > 0.0f:
+                    touchSlop = slop
+            vcInit = true
+
+    static fn safeSetSelection(ed: EditText, index: i32):
+        if ed == null:
+            return
+        val editable = ed.getText()
+        val len = editable != null ? editable.length() : 0
+        val clamped = index < 0 ? 0 : (index > len ? len : index)
+        try:
+            ed.setSelection(clamped)
+        catch e:
+            pass
+
+    static fn safeSetSelectionRange(ed: EditText, start: i32, end: i32):
+        if ed == null:
+            return
+        val editable = ed.getText()
+        val len = editable != null ? editable.length() : 0
+        val s = start < 0 ? 0 : (start > len ? len : start)
+        val e = end < s ? s : (end > len ? len : end)
+        try:
+            ed.setSelection(s, e)
+        catch ex:
+            pass
+
+    fn shouldFloat() -> bool:
+        return state.focused || state.getValue().length() > 0 || state.prefixText.length() > 0
+
+    fn updateTargets() -> bool:
+        val nextLabel = shouldFloat() ? 1.0f : 0.0f
+        val nextFocus = state.focused ? 1.0f : 0.0f
+        val changed = nextLabel != labelTarget || nextFocus != focusTarget
+        labelTarget = nextLabel
+        focusTarget = nextFocus
+        if changed && ctxRef != null && nodeId >= 0:
+            ctxRef.requestTick(nodeId)
+        return changed
+
+    fn effectiveTrailingIcon() -> i32:
+        if state.isSecure:
+            return state.passwordVisible ? Symbol.VISIBILITY_OFF : Symbol.VISIBILITY
+        if state.trailingIcon >= 0:
+            return state.trailingIcon
+        if state.showClearButton && state.getValue().length() > 0:
+            return Symbol.CLOSE
+        if state.isError:
+            return Symbol.ERROR
+        return -1
+
+    fn hasTrailingAction() -> bool:
+        return state.isSecure || (state.showClearButton && state.getValue().length() > 0) || state.onTrailingClick != null
+
+    fn createNativeEditText(ctx: KoraContext):
+        if editView != null || ctx == null || ctx.androidContext == null:
+            return
+        val ed = EditText(ctx.androidContext)
+        ed.setBackground(ColorDrawable(0))
+        ed.setIncludeFontPadding(false)
+        ed.setPadding(0, 0, 0, 0)
+        ed.setGravity(state.singleLine ? (Gravity.CENTER_VERTICAL | Gravity.START) : (Gravity.TOP | Gravity.START))
+        ed.setSingleLine(state.singleLine)
+        if !state.singleLine:
+            ed.setMaxLines(4)
+        val baseIme = state.imeAction != 0 ? state.imeAction : (state.singleLine ? EditorInfo.IME_ACTION_DONE : EditorInfo.IME_ACTION_NONE)
+        ed.setImeOptions((baseIme | EditorInfo.IME_FLAG_NO_EXTRACT_UI))
+        var itype = state.inputType
+        if itype == 0:
+            if state.isSecure:
+                itype = (InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD)
+            elif state.singleLine:
+                itype = InputType.TYPE_CLASS_TEXT
+            else:
+                itype = (InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE)
+        ed.setInputType(itype)
+        if state.maxLength > 0:
+            val filters = [InputFilter; 1]
+            filters[0] = InputFilter.LengthFilter(state.maxLength)
+            ed.setFilters(filters)
+        val initTxt = state.getValue()
+        ed.setText(initTxt)
+        if initTxt.length() > 0:
+            KoraTextFieldDelegate.safeSetSelection(ed, initTxt.length())
+        ed.addTextChangedListener(FieldTextWatcher(self))
+        ed.setOnFocusChangeListener(FieldFocusWatcher(self))
+        ed.setOnEditorActionListener(FieldSubmitListener(self))
+        propsInitialized = false
+        editView = ed
+        applyEditProps()
+        applyPasswordMode()
+
+    fn applyEditProps():
+        val ed = editView
+        val ctx = ctxRef
+        if ed == null || ctx == null:
+            return
+        val colors = ctx.colors
+        val d = ctx.density
+        val fs = ctx.fontScale
+        val canFocus = state.enabled && !state.readOnly
+        val textCol = state.enabled ? colors.onSurface : ColorArgb.withAlpha(colors.onSurface, 0.38f)
+        val hintCol = state.enabled ? colors.onSurfaceVariant : ColorArgb.withAlpha(colors.onSurfaceVariant, 0.38f)
+        val hlCol = ColorArgb.withAlpha(colors.primary, 0.28f)
+        val curCol = state.isError ? colors.error : colors.primary
+        val bodyLarge = ctx.typeScale.bodyLarge
+        val targetSizePx = bodyLarge.sizeSp * d * fs
+        val showHint = state.placeholder.length() > 0 && (state.label.length() == 0 || state.focused)
+        val targetHint = showHint ? state.placeholder : ""
+
+        if !propsInitialized || lastEnabled != state.enabled:
+            ed.setEnabled(state.enabled)
+            lastEnabled = state.enabled
+        if !propsInitialized || lastCanFocus != canFocus:
+            ed.setFocusable(canFocus)
+            ed.setFocusableInTouchMode(canFocus)
+            ed.setCursorVisible(canFocus)
+            lastCanFocus = canFocus
+        if !propsInitialized || lastTextCol != textCol:
+            ed.setTextColor(textCol)
+            lastTextCol = textCol
+        if !propsInitialized || lastHintCol != hintCol:
+            ed.setHintTextColor(hintCol)
+            lastHintCol = hintCol
+        if !propsInitialized || lastHighlightCol != hlCol:
+            ed.setHighlightColor(hlCol)
+            lastHighlightCol = hlCol
+        if !propsInitialized || lastCursorCol != curCol:
+            ScrollFieldDelegate.tintEditCursor(ed, curCol)
+            lastCursorCol = curCol
+        if !propsInitialized || lastTextSizePx != targetSizePx:
+            ed.setTextSize(TypedValue.COMPLEX_UNIT_PX, targetSizePx)
+            ed.setTypeface(ctx.typeScale.typefaceFor(bodyLarge.weight, bodyLarge.roundAxis, bodyLarge.sizeSp))
+            lastTextSizePx = targetSizePx
+        if !propsInitialized || lastLetterSpacing != bodyLarge.letterSpacingEm:
+            ed.setLetterSpacing(bodyLarge.letterSpacingEm)
+            lastLetterSpacing = bodyLarge.letterSpacingEm
+        if !propsInitialized || !lastHint.equals(targetHint):
+            ed.setHint(targetHint)
+            lastHint = targetHint
+        propsInitialized = true
+
+    fn applyPasswordMode():
+        val ed = editView
+        if ed == null:
+            return
+        val selStart = ed.getSelectionStart()
+        val selEnd = ed.getSelectionEnd()
+        if state.isSecure:
+            if state.passwordVisible:
+                ed.setTransformationMethod(SingleLineTransformationMethod.getInstance())
+            else:
+                ed.setTransformationMethod(PasswordTransformationMethod.getInstance())
+        if selStart >= 0 && selEnd >= selStart:
+            KoraTextFieldDelegate.safeSetSelectionRange(ed, selStart, selEnd)
+
+    fn ensureAttached(ctx: KoraContext):
+        if attached || attachPending || ctx == null:
+            return
+        val hv = ctx.hostView as? KoraHostView
+        if hv == null:
+            return
+        createNativeEditText(ctx)
+        if editView == null:
+            return
+        attachPending = true
+        val selfRef = self
+        val hostRef = hv
+        hv.post(|| => selfRef.finishAttachField(hostRef))
+
+    fn finishAttachField(hostRef: KoraHostView):
+        attachPending = false
+        if ctxRef == null || ctxRef.isDisposed || attached:
+            return
+        if editView != null:
+            attached = true
+            hostRef.addIslandView(hostNodeId, editView)
+            applyEditProps()
+            ctxRef.markDirty(nodeId, (NodePool.DF_LAYOUT | NodePool.DF_DRAW))
+            if pendingFocusOnAttach:
+                pendingFocusOnAttach = false
+                val selfRef = self
+                editView.post(|| => selfRef.focusEditNow())
+
+    fn focusEditNow():
+        if ctxRef == null || ctxRef.isDisposed || !state.enabled || editView == null || !attached:
+            return
+        val wasFocused = editView.hasFocus()
+        editView.requestFocus()
+        if !wasFocused:
+            val editable = editView.getText()
+            val len = editable != null ? editable.length() : 0
+            KoraTextFieldDelegate.safeSetSelection(editView, len)
+        if !state.readOnly && ctxRef.androidContext != null:
+            val imm = ctxRef.androidContext.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
+            if imm != null:
+                if !imm.showSoftInput(editView, InputMethodManager.SHOW_IMPLICIT):
+                    val selfRef = self
+                    val edRef = editView
+                    editView.postDelayed(|| => selfRef.retryShowIme(edRef, 3), 40)
+
+    fn retryShowIme(edRef: EditText, retriesLeft: i32):
+        if edRef == null || edRef != editView || ctxRef == null || ctxRef.isDisposed || !state.enabled || state.readOnly:
+            return
+        if edRef.isAttachedToWindow() && ctxRef.androidContext != null:
+            val imm = ctxRef.androidContext.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
+            if imm != null:
+                if !imm.showSoftInput(edRef, InputMethodManager.SHOW_IMPLICIT) && retriesLeft > 0:
+                    val selfRef = self
+                    edRef.postDelayed(|| => selfRef.retryShowIme(edRef, retriesLeft - 1), 40)
+        elif retriesLeft > 0:
+            val selfRef = self
+            edRef.postDelayed(|| => selfRef.retryShowIme(edRef, retriesLeft - 1), 40)
+
+    fn onNativeTextChanged(newVal: String):
+        if syncingFromSignal:
+            return
+        val safeVal = newVal != null ? newVal : ""
+        val curVal = state.text.get()
+        if !curVal.equals(safeVal):
+            syncingToSignal = true
+            state.text.set(safeVal)
+            syncingToSignal = false
+        val hasText = safeVal.length() > 0
+        val textFlipped = hasText != lastHasText
+        lastHasText = hasText
+        val curTrail = effectiveTrailingIcon()
+        val trailChanged = curTrail != lastTrailIcon
+        lastTrailIcon = curTrail
+        val curSupport = state.supportingText.length() > 0 || state.maxLength > 0
+        val supportChanged = curSupport != lastHasSupport
+        lastHasSupport = curSupport
+        val targetsChanged = updateTargets()
+        var linesChanged = false
+        if !state.singleLine && editView != null:
+            val lc = editView.getLineCount()
+            if lc > 0 && lc != lastLineCount:
+                lastLineCount = lc
+                linesChanged = true
+        if ctxRef != null && nodeId >= 0:
+            if supportChanged || linesChanged:
+                ctxRef.markDirty(nodeId, (NodePool.DF_MEASURE | NodePool.DF_LAYOUT | NodePool.DF_DRAW | NodePool.DF_LAYER))
+            elif trailChanged:
+                ctxRef.markDirty(nodeId, (NodePool.DF_LAYOUT | NodePool.DF_DRAW | NodePool.DF_LAYER))
+            elif textFlipped || targetsChanged || state.maxLength > 0:
+                ctxRef.markDirty(nodeId, (NodePool.DF_DRAW | NodePool.DF_LAYER))
+
+    fn onSignalChanged():
+        if syncingToSignal:
+            return
+        val next = state.getValue()
+        if editView != null:
+            val cur = editView.getText() != null ? editView.getText().toString() : ""
+            if !cur.equals(next):
+                syncingFromSignal = true
+                editView.setText(next)
+                KoraTextFieldDelegate.safeSetSelection(editView, next.length())
+                syncingFromSignal = false
+        val hasText = next.length() > 0
+        val textFlipped = hasText != lastHasText
+        lastHasText = hasText
+        val curTrail = effectiveTrailingIcon()
+        val trailChanged = curTrail != lastTrailIcon
+        lastTrailIcon = curTrail
+        val curSupport = state.supportingText.length() > 0 || state.maxLength > 0
+        val supportChanged = curSupport != lastHasSupport
+        lastHasSupport = curSupport
+        val targetsChanged = updateTargets()
+        if ctxRef != null && nodeId >= 0:
+            if supportChanged:
+                ctxRef.markDirty(nodeId, (NodePool.DF_MEASURE | NodePool.DF_LAYOUT | NodePool.DF_DRAW | NodePool.DF_LAYER))
+            elif trailChanged:
+                ctxRef.markDirty(nodeId, (NodePool.DF_LAYOUT | NodePool.DF_DRAW | NodePool.DF_LAYER))
+            elif textFlipped || targetsChanged || state.maxLength > 0:
+                ctxRef.markDirty(nodeId, (NodePool.DF_DRAW | NodePool.DF_LAYER))
+
+    fn onNativeFocusChanged(hasFocus: bool):
+        if state.focused == hasFocus:
+            return
+        state.focused = hasFocus
+        applyEditProps()
+        updateTargets()
+        if ctxRef != null && nodeId >= 0:
+            ctxRef.pool.setFlag(nodeId, NodePool.NF_FOCUSED, hasFocus)
+            ctxRef.markDirty(nodeId, (NodePool.DF_DRAW | NodePool.DF_LAYER))
+
+    fn requestInputFocus():
+        if !state.enabled:
+            return
+        if !attached:
+            pendingFocusOnAttach = true
+            if ctxRef != null:
+                ensureAttached(ctxRef)
+            return
+        focusEditNow()
+
+    fn clearInputFocus():
+        pendingFocusOnAttach = false
+        if editView != null:
+            editView.clearFocus()
+            val tok = editView.getWindowToken()
+            if tok != null && ctxRef != null && ctxRef.androidContext != null:
+                val imm = ctxRef.androidContext.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
+                if imm != null:
+                    imm.hideSoftInputFromWindow(tok, 0)
+
+    @kora_measure
+    override fn onMeasure(ctx: KoraContext, nid: i32, wBounds: WidthBounds, hBounds: HeightBounds) -> Size2i:
+        nodeId = nid
+        ctxRef = ctx
+        state.nodeId = nid
+        state.ctxRef = ctx
+        state.delegateRef = self
+        ensureViewConfig(ctx)
+        val fieldH = ctx.dp(state.singleLine ? 56.0f : 96.0f)
+        val topOut = (outlined && state.label.length() > 0) ? ctx.dp(8.0f) : 0.0f
+        val hasSupport = state.supportingText.length() > 0 || state.maxLength > 0
+        lastHasSupport = hasSupport
+        val supportH = hasSupport ? ctx.dp(20.0f) : 0.0f
+        var desiredW = wBounds.hasMax() ? wBounds.max : (ctx.dp(280.0f) as i32)
+        if widthDp >= 0.0f:
+            desiredW = ctx.dp(widthDp) as i32
+        val desiredH = (topOut + fieldH + supportH) as i32
+        return Size2i(wBounds.constrain(desiredW), hBounds.constrain(desiredH))
+
+    override fn onLayout(ctx: KoraContext, nid: i32, w: i32, h: i32) -> void:
+        cachedW = w as f32
+        val topOut = (outlined && state.label.length() > 0) ? ctx.dp(8.0f) : 0.0f
+        val fieldH = ctx.dp(state.singleLine ? 56.0f : 96.0f)
+        cachedTopOffset = topOut
+        cachedFieldH = fieldH
+
+        val leadW = state.leadingIcon >= 0 ? ctx.dp(52.0f) : ctx.dp(16.0f)
+        val trailIcon = effectiveTrailingIcon()
+        lastTrailIcon = trailIcon
+        val trailW = trailIcon >= 0 ? ctx.dp(48.0f) : ctx.dp(16.0f)
+        var prefixExtra = 0.0f
+        var suffixExtra = 0.0f
+        if state.prefixText.length() > 0 || state.suffixText.length() > 0:
+            ctx.typeScale.applyToPaint(affixPaint, ctx.typeScale.bodyLarge, ctx.density, ctx.fontScale)
+            if state.prefixText.length() > 0:
+                prefixExtra = affixPaint.measureText(state.prefixText) + ctx.dp(4.0f)
+            if state.suffixText.length() > 0:
+                suffixExtra = affixPaint.measureText(state.suffixText) + ctx.dp(4.0f)
+
+        val editX = leadW + prefixExtra
+        val editW = ((w as f32) - editX - trailW - suffixExtra)
+        val safeW = editW > 8.0f ? editW : 8.0f
+
+        var editY = topOut + ctx.dp(8.0f)
+        var editH = fieldH - ctx.dp(16.0f)
+        if !outlined && state.label.length() > 0:
+            editY = topOut + ctx.dp(22.0f)
+            editH = fieldH - ctx.dp(state.singleLine ? 28.0f : 32.0f)
+        elif !state.singleLine:
+            editY = topOut + ctx.dp(12.0f)
+            editH = fieldH - ctx.dp(24.0f)
+
+        val pool = ctx.pool
+        pool.x[hostNodeId] = editX
+        pool.y[hostNodeId] = editY
+        pool.w[hostNodeId] = safeW
+        pool.h[hostNodeId] = editH > 12.0f ? editH : 12.0f
+        pool.measuredW[hostNodeId] = safeW as i32
+        pool.measuredH[hostNodeId] = (editH > 12.0f ? editH : 12.0f) as i32
+
+        if !attached && !attachPending:
+            ensureAttached(ctx)
+
+    override fn onDraw(ctx: KoraContext, nid: i32, canvas: Canvas, w: f32, h: f32) -> void:
+        val colors = ctx.colors
+        val d = ctx.density
+        val fs = ctx.fontScale
+        val topOut = cachedTopOffset
+        val fieldH = cachedFieldH > 0.0f ? cachedFieldH : ctx.dp(56.0f)
+        val boxBottom = topOut + fieldH
+        val enabled = state.enabled
+
+        # Re-tint native EditText automatically whenever theme, error state, or scale changes
+        val sigHash = ((((colors.onSurface ^ colors.primary) ^ colors.error) ^ colors.onSurfaceVariant) ^ (state.isError ? 0x1010101 : 0)) ^ ((fs * 100.0f) as i32)
+        if sigHash != lastColorSignature:
+            lastColorSignature = sigHash
+            if editView != null:
+                applyEditProps()
+
+        # Resolve semantic MD3e colors
+        val disabledAlpha = TextFieldTokenVals.FilledDisabledInputOpacity
+        val activeColor = state.isError ? colors.error : (state.focused ? colors.primary : colors.onSurfaceVariant)
+        val labelColorRest = state.isError ? colors.error : colors.onSurfaceVariant
+        val labelColorFloat = state.isError ? colors.error : (state.focused ? colors.primary : colors.onSurfaceVariant)
+        val labelColor = enabled ? ColorArgb.lerpColor(labelColorRest, labelColorFloat, focusProg) : ColorArgb.withAlpha(colors.onSurface, disabledAlpha)
+        val iconColor = enabled ? colors.onSurfaceVariant : ColorArgb.withAlpha(colors.onSurface, disabledAlpha)
+        val trailColor = enabled ? (state.isError ? colors.error : colors.onSurfaceVariant) : ColorArgb.withAlpha(colors.onSurface, disabledAlpha)
+        val supportColor = enabled ? (state.isError ? colors.error : colors.onSurfaceVariant) : ColorArgb.withAlpha(colors.onSurface, disabledAlpha)
+
+        # Compute label cutout geometry for OutlinedTextField
+        val hasLabel = state.label.length() > 0
+        var cutoutLeft = 0.0f
+        var cutoutRight = 0.0f
+        val startX = state.leadingIcon >= 0 ? ctx.dp(52.0f) : ctx.dp(16.0f)
+        val strokeRest = ctx.dp(TextFieldTokenVals.OutlinedOutlineWidth)
+        val strokeFocus = ctx.dp(TextFieldTokenVals.OutlinedFocusOutlineWidth)
+        val strokeW = strokeRest + ((strokeFocus - strokeRest) * focusProg)
+        val smallLabelSize = ctx.typeScale.bodySmall.sizeSp * d * fs
+        val largeLabelSize = ctx.typeScale.bodyLarge.sizeSp * d * fs
+        val curLabelSize = largeLabelSize + ((smallLabelSize - largeLabelSize) * labelProg)
+        if outlined && hasLabel && labelProg > 0.02f:
+            ctx.typeScale.applyToPaint(labelPaint, ctx.typeScale.bodySmall, d, fs)
+            val floatedW = labelPaint.measureText(state.label)
+            val padCut = ctx.dp(4.0f) + (strokeW * 0.5f)
+            val halfCut = ((floatedW * 0.5f) + padCut) * labelProg
+            val cutCx = ctx.dp(16.0f) + (floatedW * 0.5f)
+            cutoutLeft = cutCx - halfCut
+            cutoutRight = cutCx + halfCut
+
+        # Draw container & border / active indicator
+        if outlined:
+            val cornerR = cornerDpOverride >= 0.0f ? ctx.dp(cornerDpOverride) : ctx.dp(TextFieldTokenVals.OutlinedContainerShape)
+            val borderCol = enabled ? (state.isError ? colors.error : ColorArgb.lerpColor(colors.outline, colors.primary, focusProg)) : ColorArgb.withAlpha(colors.onSurface, TextFieldTokenVals.OutlinedDisabledOutlineOpacity)
+
+            val saveBorder = canvas.save()
+            if hasLabel && labelProg > 0.02f && cutoutRight > cutoutLeft:
+                canvas.clipOutRect(cutoutLeft, topOut - strokeFocus, cutoutRight, topOut + strokeFocus + ctx.dp(2.0f))
+            val half = strokeW * 0.5f
+            drawRect.set(half, topOut + half, w - half, boxBottom - half)
+            borderPaint.setStrokeWidth(strokeW)
+            borderPaint.setColor(borderCol)
+            canvas.drawRoundRect(drawRect, cornerR, cornerR, borderPaint)
+            canvas.restoreToCount(saveBorder)
+        elif tonal:
+            val maxR = fieldH * 0.5f
+            val baseR = cornerDpOverride >= 0.0f ? Math.min(maxR, ctx.dp(cornerDpOverride)) : Math.min(maxR, ctx.dp(24.0f))
+            val rTop = topCornerDp >= 0.0f ? Math.min(maxR, ctx.dp(topCornerDp)) : baseR
+            val rBot = botCornerDp >= 0.0f ? Math.min(maxR, ctx.dp(botCornerDp)) : baseR
+            val fillCol = enabled ? (focusProg > 0.02f ? ColorArgb.lerpColor(colors.surfaceContainerHigh, colors.surfaceContainerHighest, focusProg) : colors.surfaceContainerHigh) : ColorArgb.withAlpha(colors.onSurface, TextFieldTokenVals.FilledDisabledContainerOpacity)
+            bgPath.reset()
+            radiiArr[0] = rTop
+            radiiArr[1] = rTop
+            radiiArr[2] = rTop
+            radiiArr[3] = rTop
+            radiiArr[4] = rBot
+            radiiArr[5] = rBot
+            radiiArr[6] = rBot
+            radiiArr[7] = rBot
+            drawRect.set(0.0f, topOut, w, boxBottom)
+            bgPath.addRoundRect(drawRect, radiiArr, Path.Direction.CW)
+            bgPaint.setColor(fillCol)
+            canvas.drawPath(bgPath, bgPaint)
+            if enabled && (focusProg > 0.02f || state.isError):
+                val sw = ctx.dp((state.isError && focusProg <= 0.02f) ? 1.5f : 2.0f)
+                val half = sw * 0.5f
+                val ringCol = state.isError ? (focusProg > 0.02f ? colors.error : ColorArgb.withAlpha(colors.error, 0.85f)) : ColorArgb.withAlpha(colors.primary, focusProg)
+                borderPaint.setStrokeWidth(sw)
+                borderPaint.setColor(ringCol)
+                bgPath.reset()
+                val irTop = rTop > half ? (rTop - half) : 0.0f
+                val irBot = rBot > half ? (rBot - half) : 0.0f
+                radiiArr[0] = irTop
+                radiiArr[1] = irTop
+                radiiArr[2] = irTop
+                radiiArr[3] = irTop
+                radiiArr[4] = irBot
+                radiiArr[5] = irBot
+                radiiArr[6] = irBot
+                radiiArr[7] = irBot
+                drawRect.set(half, topOut + half, w - half, boxBottom - half)
+                bgPath.addRoundRect(drawRect, radiiArr, Path.Direction.CW)
+                canvas.drawPath(bgPath, borderPaint)
+        else:
+            val cornerR = cornerDpOverride >= 0.0f ? ctx.dp(cornerDpOverride) : ctx.dp(TextFieldTokenVals.FilledContainerShape)
+            val fillCol = enabled ? colors.surfaceContainerHighest : ColorArgb.withAlpha(colors.onSurface, TextFieldTokenVals.FilledDisabledContainerOpacity)
+            bgPath.reset()
+            radiiArr[0] = cornerR
+            radiiArr[1] = cornerR
+            radiiArr[2] = cornerR
+            radiiArr[3] = cornerR
+            radiiArr[4] = 0.0f
+            radiiArr[5] = 0.0f
+            radiiArr[6] = 0.0f
+            radiiArr[7] = 0.0f
+            drawRect.set(0.0f, topOut, w, boxBottom)
+            bgPath.addRoundRect(drawRect, radiiArr, Path.Direction.CW)
+            bgPaint.setColor(fillCol)
+            canvas.drawPath(bgPath, bgPaint)
+
+            # Resting 1dp bottom indicator + animated center-out focus indicator (2dp)
+            val indRestH = ctx.dp(TextFieldTokenVals.FilledActiveIndicatorHeight)
+            val restIndCol = enabled ? (state.isError ? colors.error : colors.onSurfaceVariant) : ColorArgb.withAlpha(colors.onSurface, TextFieldTokenVals.FilledDisabledActiveIndicatorOpacity)
+            indicatorPaint.setColor(restIndCol)
+            canvas.drawRect(0.0f, boxBottom - indRestH, w, boxBottom, indicatorPaint)
+            if focusProg > 0.01f && enabled:
+                val indFocusH = ctx.dp(TextFieldTokenVals.FilledFocusActiveIndicatorHeight)
+                val halfSpan = (w * 0.5f) * focusProg
+                val cx = w * 0.5f
+                indicatorPaint.setColor(activeColor)
+                canvas.drawRect(cx - halfSpan, boxBottom - indFocusH, cx + halfSpan, boxBottom, indicatorPaint)
+
+        # Floating label
+        if hasLabel:
+            ctx.typeScale.applyToPaint(labelPaint, labelProg > 0.5f ? ctx.typeScale.bodySmall : ctx.typeScale.bodyLarge, d, fs)
+            labelPaint.setTextSize(curLabelSize)
+            labelPaint.setColor(labelColor)
+            val fm = labelPaint.getFontMetrics()
+            val restCy = topOut + (fieldH * 0.5f)
+            val floatCy = outlined ? topOut : (topOut + ctx.dp(15.0f))
+            val curCy = restCy + ((floatCy - restCy) * labelProg)
+            val floatX = outlined ? ctx.dp(16.0f) : startX
+            val curX = startX + ((floatX - startX) * labelProg)
+            canvas.drawText(state.label, curX, curCy - ((fm.ascent + fm.descent) * 0.5f), labelPaint)
+
+        # Prefix & suffix text (visible when floated or non-empty)
+        val affixEditY = (!outlined && hasLabel) ? (topOut + ctx.dp(22.0f)) : (topOut + ctx.dp(state.singleLine ? 8.0f : 12.0f))
+        val affixCy = (!outlined && hasLabel) ? (topOut + ctx.dp(36.0f)) : (topOut + (fieldH * 0.5f))
+        if state.prefixText.length() > 0 && labelProg > 0.4f:
+            ctx.typeScale.applyToPaint(affixPaint, ctx.typeScale.bodyLarge, d, fs)
+            affixPaint.setColor(ColorArgb.withAlpha(colors.onSurfaceVariant, labelProg * (enabled ? 1.0f : 0.38f)))
+            val pfm = affixPaint.getFontMetrics()
+            val ay = state.singleLine ? (affixCy - ((pfm.ascent + pfm.descent) * 0.5f)) : (affixEditY - pfm.ascent)
+            canvas.drawText(state.prefixText, startX, ay, affixPaint)
+
+        val trailIcon = effectiveTrailingIcon()
+        if state.suffixText.length() > 0 && labelProg > 0.4f:
+            ctx.typeScale.applyToPaint(affixPaint, ctx.typeScale.bodyLarge, d, fs)
+            affixPaint.setColor(ColorArgb.withAlpha(colors.onSurfaceVariant, labelProg * (enabled ? 1.0f : 0.38f)))
+            val sfm = affixPaint.getFontMetrics()
+            val sw = affixPaint.measureText(state.suffixText)
+            val trailPad = trailIcon >= 0 ? ctx.dp(48.0f) : ctx.dp(16.0f)
+            val ay = state.singleLine ? (affixCy - ((sfm.ascent + sfm.descent) * 0.5f)) : (affixEditY - sfm.ascent)
+            canvas.drawText(state.suffixText, w - trailPad - sw, ay, affixPaint)
+
+        # Leading icon
+        val iconSizePx = ctx.dp(24.0f)
+        val iconCy = topOut + (fieldH * 0.5f)
+        if state.leadingIcon >= 0:
+            KoraIcons.draw(canvas, state.leadingIcon, false, ctx.dp(24.0f), iconCy, iconSizePx, iconColor)
+
+        # Trailing icon + circular ripple feedback
+        if trailIcon >= 0:
+            val trailCx = w - ctx.dp(24.0f)
+            if trailingRipple.active:
+                val sc = canvas.save()
+                canvas.translate(trailCx - ctx.dp(20.0f), iconCy - ctx.dp(20.0f))
+                trailingRipple.drawRoundRect(canvas, ctx.dp(40.0f), ctx.dp(40.0f), ctx.dp(20.0f), d, colors.onSurface)
+                canvas.restoreToCount(sc)
+            KoraIcons.draw(canvas, trailIcon, state.isError && !state.isSecure, trailCx, iconCy, iconSizePx, trailColor)
+
+        # Supporting text & character counter
+        val supportTop = boxBottom + ctx.dp(4.0f)
+        if state.supportingText.length() > 0 || state.maxLength > 0:
+            ctx.typeScale.applyToPaint(supportPaint, ctx.typeScale.bodySmall, d, fs)
+            supportPaint.setColor(supportColor)
+            val fm = supportPaint.getFontMetrics()
+            val sy = supportTop + ctx.dp(7.0f) - ((fm.ascent + fm.descent) * 0.5f)
+            if state.supportingText.length() > 0:
+                supportPaint.setTextAlign(Paint.Align.LEFT)
+                canvas.drawText(state.supportingText, ctx.dp(16.0f), sy, supportPaint)
+            if state.maxLength > 0:
+                val curLen = state.getValue().length()
+                if curLen != cachedCounterLen || state.maxLength != cachedCounterMax:
+                    cachedCounterLen = curLen
+                    cachedCounterMax = state.maxLength
+                    cachedCounterStr = f"{curLen}/{state.maxLength}"
+                supportPaint.setTextAlign(Paint.Align.RIGHT)
+                canvas.drawText(cachedCounterStr, w - ctx.dp(16.0f), sy, supportPaint)
+
+    override fn onTouch(ctx: KoraContext, nid: i32, action: i32, x: f32, y: f32, rawX: f32, rawY: f32) -> bool:
+        if !state.enabled:
+            return false
+        ensureViewConfig(ctx)
+        val fieldW = ctx.pool.w[nid] > 0.0f ? ctx.pool.w[nid] : cachedW
+        val fieldH = cachedFieldH > 0.0f ? cachedFieldH : ctx.dp(state.singleLine ? 56.0f : 96.0f)
+        val topOut = cachedTopOffset
+        val trailIcon = effectiveTrailingIcon()
+        val trailHit = trailIcon >= 0 && hasTrailingAction() && x >= (fieldW - ctx.dp(52.0f)) && x <= fieldW && y >= (topOut - ctx.dp(4.0f)) && y <= (topOut + fieldH + ctx.dp(4.0f))
+        if action == MotionEvent.ACTION_DOWN:
+            downX = x
+            downY = y
+            downMoved = false
+            downOnTrailing = trailHit
+            if trailHit:
+                trailingRipple.press(ctx.dp(20.0f), ctx.dp(20.0f))
+                ctx.requestTick(nid)
+            return true
+        elif action == MotionEvent.ACTION_MOVE:
+            val dx = x - downX
+            val dy = y - downY
+            if !downMoved && ((dx * dx) + (dy * dy)) > (touchSlop * touchSlop):
+                downMoved = true
+                if trailingRipple.active:
+                    trailingRipple.release()
+                    ctx.requestTick(nid)
+            return !downMoved
+        elif action == MotionEvent.ACTION_UP:
+            if trailingRipple.active:
+                trailingRipple.release()
+                ctx.requestTick(nid)
+            val wasMoved = downMoved
+            val startedTrail = downOnTrailing
+            downMoved = false
+            downOnTrailing = false
+            if !wasMoved:
+                if startedTrail && trailHit:
+                    if state.isSecure:
+                        state.togglePasswordVisibility()
+                    elif state.onTrailingClick != null:
+                        ErrorBoundary.runSafe(ctx, "textfield_trailing", state.onTrailingClick)
+                    elif state.showClearButton && state.getValue().length() > 0:
+                        state.setValue("")
+                        if state.focused && editView != null:
+                            KoraTextFieldDelegate.safeSetSelection(editView, 0)
+                            focusEditNow()
+                    return true
+                if y <= (topOut + fieldH + ctx.dp(4.0f)):
+                    requestInputFocus()
+                    return true
+            return !wasMoved
+        elif action == MotionEvent.ACTION_CANCEL:
+            downMoved = false
+            downOnTrailing = false
+            trailingRipple.cancel()
+            ctx.requestTick(nid)
+            return true
+        return false
+
+    override fn onClick(ctx: KoraContext, nid: i32) -> void:
+        return
+
+    @kora_frame_hot
+    override fn onTick(ctx: KoraContext, nid: i32, dtSec: f32) -> bool:
+        val ms = ctx.motionScheme
+        val spStiff = ms != null ? ms.fastSpatialStiffness : 800.0f
+        val spDamp = ms != null ? ms.fastSpatialDamping : 0.75f
+        val efStiff = ms != null ? ms.fastEffectsStiffness : 3800.0f
+        val efDamp = ms != null ? ms.fastEffectsDamping : 1.0f
+
+        val rippleAlive = trailingRipple.step(dtSec)
+        var keep = rippleAlive
+        var changed = rippleAlive
+
+        if !SpringMath.isAtRest(labelProg, labelVel, labelTarget, 0.002f, 0.01f):
+            val nl = SpringMath.stepSeconds(labelProg, labelVel, labelTarget, spStiff, spDamp, dtSec)
+            labelProg = nl.value
+            labelVel = nl.velocity
+            changed = true
+            if SpringMath.isAtRest(labelProg, labelVel, labelTarget, 0.002f, 0.01f):
+                labelProg = labelTarget
+                labelVel = 0.0f
+            else:
+                keep = true
+        elif labelProg != labelTarget || labelVel != 0.0f:
+            labelProg = labelTarget
+            labelVel = 0.0f
+            changed = true
+
+        if !SpringMath.isAtRest(focusProg, focusVel, focusTarget, 0.002f, 0.01f):
+            val nf = SpringMath.stepSeconds(focusProg, focusVel, focusTarget, efStiff, efDamp, dtSec)
+            focusProg = nf.value
+            focusVel = nf.velocity
+            changed = true
+            if SpringMath.isAtRest(focusProg, focusVel, focusTarget, 0.002f, 0.01f):
+                focusProg = focusTarget
+                focusVel = 0.0f
+            else:
+                keep = true
+        elif focusProg != focusTarget || focusVel != 0.0f:
+            focusProg = focusTarget
+            focusVel = 0.0f
+            changed = true
+
+        if changed:
+            ctx.markDirty(nid, (NodePool.DF_DRAW | NodePool.DF_LAYER))
+        return keep
+
+    override fn onDetach(ctx: KoraContext, nid: i32) -> void:
+        pendingFocusOnAttach = false
+        trailingRipple.cancel()
+        if ctx != null && attached:
+            if editView != null:
+                editView.clearFocus()
+                val tok = editView.getWindowToken()
+                if tok != null && ctx.androidContext != null:
+                    val imm = ctx.androidContext.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
+                    if imm != null:
+                        imm.hideSoftInputFromWindow(tok, 0)
+            val hv = ctx.hostView as? KoraHostView
+            if hv != null:
+                hv.removeIslandView(hostNodeId)
+        attached = false
+        attachPending = false
+        propsInitialized = false
+        editView = null
+        ctxRef = null
+
+object TextFieldInternal:
+    static fn build(ctx: KoraContext, state: TextFieldState, outlined: bool, widthDp: f32, tonal: bool = false, cornerDp: f32 = -1.0f, topCornerDp: f32 = -1.0f, botCornerDp: f32 = -1.0f) -> i32:
+        val safeState = state != null ? state : TextFieldState("", "", "")
+        val pool = ctx.pool
+        val id = pool.alloc(NodePool.NK_CUSTOM)
+        val hostChild = pool.alloc(NodePool.NK_HOST_VIEW)
+        pool.appendChild(id, hostChild)
+        pool.setFlag(id, (NodePool.NF_INTERACTIVE | NodePool.NF_CLICKABLE | NodePool.NF_FOCUSABLE), true)
+        pool.setFlag(id, NodePool.NF_ENABLED, safeState.enabled)
+        pool.setSize(id, widthDp >= 0.0f ? ctx.dp(widthDp) : BoundsConst.SIZE_FILL, BoundsConst.SIZE_WRAP)
+        val d = KoraTextFieldDelegate(safeState, outlined, widthDp, hostChild, tonal, cornerDp, topCornerDp, botCornerDp)
+        d.nodeId = id
+        d.ctxRef = ctx
+        safeState.nodeId = id
+        safeState.ctxRef = ctx
+        safeState.delegateRef = d
+        safeState.text.subscribeCallback(|| => d.onSignalChanged())
+        pool.setDelegate(id, d)
+        pool.setPayload(id, safeState)
+        pool.setA11y(id, "edittext", safeState.label.length() > 0 ? safeState.label : "Text field")
+        ctx.attachToParent(id)
+        return id
+
+object TextField:
+    static fn create(ctx: KoraContext, state: TextFieldState, widthDp: f32 = -2.0f) -> i32:
+        return TextFieldInternal.build(ctx, state, false, widthDp)
+
+    static fn simple(
+        ctx: KoraContext,
+        signal: SignalStr,
+        label: String,
+        placeholder: String = "",
+        leadingIcon: i32 = -1,
+        supportingText: String = "",
+        widthDp: f32 = -2.0f
+    ) -> i32:
+        val st = TextFieldState("", label, placeholder)
+        if signal != null:
+            st.text = signal
+        st.leadingIcon = leadingIcon
+        st.supportingText = supportingText
+        return TextFieldInternal.build(ctx, st, false, widthDp)
+
+    static fn tonal(ctx: KoraContext, state: TextFieldState, widthDp: f32 = -2.0f, cornerDp: f32 = 24.0f) -> i32:
+        return TextFieldInternal.build(ctx, state, false, widthDp, true, cornerDp)
+
+    static fn tonalConnected(ctx: KoraContext, state: TextFieldState, index: i32, count: i32, widthDp: f32 = -2.0f, outerDp: f32 = 20.0f, innerDp: f32 = 6.0f) -> i32:
+        if count <= 1:
+            return TextFieldInternal.build(ctx, state, false, widthDp, true, outerDp, outerDp, outerDp)
+        val rTop = index == 0 ? outerDp : innerDp
+        val rBot = index == (count - 1) ? outerDp : innerDp
+        return TextFieldInternal.build(ctx, state, false, widthDp, true, outerDp, rTop, rBot)
+
+    static fn tonalSimple(
+        ctx: KoraContext,
+        signal: SignalStr,
+        label: String,
+        placeholder: String = "",
+        leadingIcon: i32 = -1,
+        supportingText: String = "",
+        widthDp: f32 = -2.0f,
+        cornerDp: f32 = 28.0f
+    ) -> i32:
+        val st = TextFieldState("", label, placeholder)
+        if signal != null:
+            st.text = signal
+        st.leadingIcon = leadingIcon
+        st.supportingText = supportingText
+        return TextFieldInternal.build(ctx, st, false, widthDp, true, cornerDp)
+
+object OutlinedTextField:
+    static fn create(ctx: KoraContext, state: TextFieldState, widthDp: f32 = -2.0f) -> i32:
+        return TextFieldInternal.build(ctx, state, true, widthDp)
+
+    static fn simple(
+        ctx: KoraContext,
+        signal: SignalStr,
+        label: String,
+        placeholder: String = "",
+        leadingIcon: i32 = -1,
+        supportingText: String = "",
+        widthDp: f32 = -2.0f
+    ) -> i32:
+        val st = TextFieldState("", label, placeholder)
+        if signal != null:
+            st.text = signal
+        st.leadingIcon = leadingIcon
+        st.supportingText = supportingText
+        return TextFieldInternal.build(ctx, st, true, widthDp)
+
+object SecureTextField:
+    static fn create(ctx: KoraContext, state: TextFieldState, outlined: bool = false, widthDp: f32 = -2.0f) -> i32:
+        val safeState = state != null ? state : TextFieldState("", "Password", "")
+        safeState.isSecure = true
+        safeState.singleLine = true
+        return TextFieldInternal.build(ctx, safeState, outlined, widthDp)
+
+    static fn simple(
+        ctx: KoraContext,
+        signal: SignalStr,
+        label: String = "Password",
+        outlined: bool = false,
+        widthDp: f32 = -2.0f
+    ) -> i32:
+        val st = TextFieldState("", label, "")
+        if signal != null:
+            st.text = signal
+        st.isSecure = true
+        st.singleLine = true
+        return TextFieldInternal.build(ctx, st, outlined, widthDp)

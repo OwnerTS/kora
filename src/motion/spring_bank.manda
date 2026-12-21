@@ -1,0 +1,465 @@
+package kora.motion
+
+# Exact analytical spring simulation matching Compose SpringSimulation.kt
+# Zero-dependency package kora.motion (no kora.core or kora.tokens imports).
+
+value struct SpringState:
+    value: f32
+    velocity: f32
+
+    static fn of(value: f32, velocity: f32) -> SpringState = SpringState(value, velocity)
+
+object SpringMath:
+    const STIFFNESS_HIGH: f32 = 10000.0f
+    const STIFFNESS_MEDIUM: f32 = 1500.0f
+    const STIFFNESS_MEDIUM_LOW: f32 = 400.0f
+    const STIFFNESS_LOW: f32 = 200.0f
+    const STIFFNESS_VERY_LOW: f32 = 50.0f
+
+    const DAMPING_HIGH_BOUNCY: f32 = 0.2f
+    const DAMPING_MEDIUM_BOUNCY: f32 = 0.5f
+    const DAMPING_LOW_BOUNCY: f32 = 0.75f
+    const DAMPING_NO_BOUNCY: f32 = 1.0f
+
+    const VALUE_EPSILON: f32 = 0.001f
+    const VELOCITY_EPSILON: f32 = 0.01f
+    const MIN_STIFFNESS: f64 = 1.0e-4
+    const MAX_STIFFNESS: f64 = 1.0e8
+    const MAX_DAMPING: f64 = 100.0
+    const CRITICAL_BAND: f64 = 1.0e-4
+
+    static fn isFiniteF32(v: f32) -> bool = (v - v) == 0.0f
+
+    static fn acceleration(value: f32, velocity: f32, target: f32, stiffness: f32, dampingRatio: f32) -> f32:
+        if !isFiniteF32(value) || !isFiniteF32(velocity) || !isFiniteF32(target):
+            return 0.0f
+        var safeStiffness: f64 = (isFiniteF32(stiffness) && stiffness > 0.0f) ? (stiffness as f64) : (STIFFNESS_VERY_LOW as f64)
+        if safeStiffness < MIN_STIFFNESS:
+            safeStiffness = MIN_STIFFNESS
+        elif safeStiffness > MAX_STIFFNESS:
+            safeStiffness = MAX_STIFFNESS
+        var safeDamping: f64 = (isFiniteF32(dampingRatio) && dampingRatio >= 0.0f) ? (dampingRatio as f64) : 0.0
+        if safeDamping > MAX_DAMPING:
+            safeDamping = MAX_DAMPING
+        val natFreq: f64 = Math.sqrt(safeStiffness)
+        val adjustedDisp: f64 = (value - target) as f64
+        val k: f64 = natFreq * natFreq
+        val c: f64 = 2.0 * natFreq * safeDamping
+        val acc = ((-k * adjustedDisp) - (c * (velocity as f64))) as f32
+        return isFiniteF32(acc) ? acc : 0.0f
+
+    static fn stepSeconds(value: f32, velocity: f32, target: f32, stiffness: f32, dampingRatio: f32, dtSec: f32) -> SpringState:
+        if !isFiniteF32(target):
+            return SpringState(isFiniteF32(value) ? value : 0.0f, 0.0f)
+        if !isFiniteF32(value) || !isFiniteF32(velocity):
+            return SpringState(target, 0.0f)
+        if !isFiniteF32(dtSec) || !(dtSec > 0.0f):
+            return SpringState(value, velocity)
+        if value == target && velocity == 0.0f:
+            return SpringState(target, 0.0f)
+        var safeStiffness: f64 = (isFiniteF32(stiffness) && stiffness > 0.0f) ? (stiffness as f64) : (STIFFNESS_VERY_LOW as f64)
+        if safeStiffness < MIN_STIFFNESS:
+            safeStiffness = MIN_STIFFNESS
+        elif safeStiffness > MAX_STIFFNESS:
+            safeStiffness = MAX_STIFFNESS
+        var safeDamping: f64 = (isFiniteF32(dampingRatio) && dampingRatio >= 0.0f) ? (dampingRatio as f64) : 0.0
+        if safeDamping > MAX_DAMPING:
+            safeDamping = MAX_DAMPING
+        val naturalFreq: f64 = Math.sqrt(safeStiffness)
+        val adjustedDisplacement: f64 = (value - target) as f64
+        val lastVelocity: f64 = velocity as f64
+        val dampingRatioSquared: f64 = safeDamping * safeDamping
+        val r: f64 = -safeDamping * naturalFreq
+        val dt: f64 = dtSec as f64
+        val drDiff: f64 = safeDamping - 1.0
+        val absDrDiff: f64 = drDiff < 0.0 ? -drDiff : drDiff
+
+        var displacement: f64 = 0.0
+        var currentVelocity: f64 = 0.0
+
+        if absDrDiff <= CRITICAL_BAND:
+            # Critically damped (band avoids cancellation near dampingRatio == 1.0)
+            val coeffA: f64 = adjustedDisplacement
+            val coeffB: f64 = lastVelocity + (naturalFreq * adjustedDisplacement)
+            val nFdT: f64 = -naturalFreq * dt
+            val eTerm: f64 = Math.exp(nFdT)
+            val inner: f64 = coeffA + (coeffB * dt)
+            displacement = inner * eTerm
+            currentVelocity = (coeffB - (naturalFreq * inner)) * eTerm
+        elif safeDamping > 1.0:
+            # Overdamped with rationalized gammaPlus (stable for any dampingRatio > 1)
+            val rad: f64 = Math.sqrt(dampingRatioSquared - 1.0)
+            val sum: f64 = safeDamping + rad
+            val gammaMinus: f64 = -naturalFreq * sum
+            val gammaPlus: f64 = -naturalFreq / sum
+            val denom: f64 = gammaMinus - gammaPlus
+            val coeffB: f64 = ((gammaMinus * adjustedDisplacement) - lastVelocity) / denom
+            val coeffA: f64 = adjustedDisplacement - coeffB
+            val eMinus: f64 = Math.exp(gammaMinus * dt)
+            val ePlus: f64 = Math.exp(gammaPlus * dt)
+            displacement = (coeffA * eMinus) + (coeffB * ePlus)
+            currentVelocity = (coeffA * gammaMinus * eMinus) + (coeffB * gammaPlus * ePlus)
+        else:
+            # Underdamped (includes undamped dampingRatio == 0.0)
+            val dampedFreq: f64 = naturalFreq * Math.sqrt(1.0 - dampingRatioSquared)
+            val cosCoeff: f64 = adjustedDisplacement
+            val sinCoeff: f64 = (lastVelocity - (r * adjustedDisplacement)) / dampedFreq
+            val dFdT: f64 = dampedFreq * dt
+            val cosTerm: f64 = Math.cos(dFdT)
+            val sinTerm: f64 = Math.sin(dFdT)
+            val eTerm: f64 = Math.exp(r * dt)
+            displacement = eTerm * ((cosCoeff * cosTerm) + (sinCoeff * sinTerm))
+            currentVelocity = (displacement * r) + (eTerm * (((-dampedFreq * cosCoeff) * sinTerm) + ((dampedFreq * sinCoeff) * cosTerm)))
+
+        val newValue: f32 = (displacement + (target as f64)) as f32
+        val newVelocity: f32 = currentVelocity as f32
+        if !isFiniteF32(newValue) || !isFiniteF32(newVelocity):
+            return SpringState(target, 0.0f)
+        return SpringState(newValue, newVelocity)
+
+    static fn isAtRest(value: f32, velocity: f32, target: f32, valueEps: f32 = VALUE_EPSILON, velEps: f32 = VELOCITY_EPSILON) -> bool:
+        val dv: f32 = value - target
+        val absDv: f32 = dv < 0.0f ? -dv : dv
+        val absVel: f32 = velocity < 0.0f ? -velocity : velocity
+        return absDv <= valueEps && absVel <= velEps
+
+@kora_state
+class SpringBank:
+    # Flat SoA primitive storage for active springs with O(1) swap-remove on settle.
+    # Handles are monotonic stable IDs mapped to dense slot indices via indirection tables,
+    # with a fixed-size settled handle reuse cache to stop drag/toggle handle table growth.
+    static const REUSE_MASK: i32 = 255
+
+    var values: [f32] = [f32; 32]
+    var velocities: [f32] = [f32; 32]
+    var targets: [f32] = [f32; 32]
+    var stiffnesses: [f32] = [f32; 32]
+    var dampings: [f32] = [f32; 32]
+    var nodeIds: [i32] = [i32; 32]
+    var slotKeys: [i32] = [i32; 32]
+    var handles: [i32] = [i32; 32]
+    var activeCount: i32 = 0
+    var valueEpsilon: f32 = 0.001f
+    var velocityEpsilon: f32 = 0.01f
+
+    # Handle table: handle -> active slot index (-1 if settled/cancelled)
+    var handleToSlot: [i32] = [i32; 64]
+    var handleLastValue: [f32] = [f32; 64]
+    var handleSettled: [bool] = [bool; 64]
+    var nextHandle: i32 = 0
+
+    # Fixed 256-slot direct-mapped cache of settled (nodeId, slotKey) -> handle
+    var reuseNodeIds: [i32] = [i32; 256]
+    var reuseSlotKeys: [i32] = [i32; 256]
+    var reuseHandles: [i32] = [i32; 256]
+
+    init():
+        for i in 0..64:
+            handleToSlot[i] = -1
+            handleSettled[i] = true
+        for i in 0..256:
+            reuseHandles[i] = -1
+
+    fn reuseSlotIndex(nodeId: i32, slotKey: i32) -> i32:
+        return (((nodeId * 73856093) ^ (slotKey * 19349663)) & REUSE_MASK)
+
+    fn recordReuse(nodeId: i32, slotKey: i32, handle: i32):
+        val ci = reuseSlotIndex(nodeId, slotKey)
+        reuseNodeIds[ci] = nodeId
+        reuseSlotKeys[ci] = slotKey
+        reuseHandles[ci] = handle
+
+    fn tryReuseSettledHandle(nodeId: i32, slotKey: i32, target: f32) -> i32:
+        val ci = reuseSlotIndex(nodeId, slotKey)
+        if reuseNodeIds[ci] == nodeId && reuseSlotKeys[ci] == slotKey:
+            val rh = reuseHandles[ci]
+            if rh >= 0 && rh < handleToSlot.length && handleToSlot[rh] == -1:
+                handleLastValue[rh] = target
+                handleSettled[rh] = true
+                return rh
+        return -1
+
+    fn ensureActiveCap(needed: i32):
+        val cap = values.length
+        if needed <= cap:
+            return
+        var newCap = cap < 16 ? 16 : cap
+        while newCap < needed:
+            newCap = newCap * 2
+        val nv = [f32; newCap]
+        val nvel = [f32; newCap]
+        val nt = [f32; newCap]
+        val ns = [f32; newCap]
+        val nd = [f32; newCap]
+        val nn = [i32; newCap]
+        val nk = [i32; newCap]
+        val nh = [i32; newCap]
+        for i in 0..activeCount:
+            nv[i] = values[i]
+            nvel[i] = velocities[i]
+            nt[i] = targets[i]
+            ns[i] = stiffnesses[i]
+            nd[i] = dampings[i]
+            nn[i] = nodeIds[i]
+            nk[i] = slotKeys[i]
+            nh[i] = handles[i]
+        values = nv
+        velocities = nvel
+        targets = nt
+        stiffnesses = ns
+        dampings = nd
+        nodeIds = nn
+        slotKeys = nk
+        handles = nh
+
+    fn ensureHandleCap(handle: i32):
+        val cap = handleToSlot.length
+        if handle < cap:
+            return
+        var newCap = cap < 32 ? 32 : cap
+        while newCap <= handle:
+            newCap = newCap * 2
+        val nMap = [i32; newCap]
+        val nLast = [f32; newCap]
+        val nSet = [bool; newCap]
+        for i in 0..cap:
+            nMap[i] = handleToSlot[i]
+            nLast[i] = handleLastValue[i]
+            nSet[i] = handleSettled[i]
+        for i in cap..newCap:
+            nMap[i] = -1
+            nSet[i] = true
+        handleToSlot = nMap
+        handleLastValue = nLast
+        handleSettled = nSet
+
+    fn findActiveSlot(nodeId: i32, slotKey: i32) -> i32:
+        val count = activeCount
+        if count == 0:
+            return -1
+        for i in 0..count:
+            if nodeIds[i] == nodeId && slotKeys[i] == slotKey:
+                return i
+        return -1
+
+    fn animate(nodeId: i32, slotKey: i32, fromVal: f32, target: f32, stiffness: f32, damping: f32) -> i32:
+        # Interruptible retarget: reuse active slot for (nodeId, slotKey) preserving velocity!
+        val safeTarget = SpringMath.isFiniteF32(target) ? target : 0.0f
+        val existing = findActiveSlot(nodeId, slotKey)
+        if existing >= 0:
+            val h = handles[existing]
+            if !SpringMath.isFiniteF32(target):
+                handleLastValue[h] = safeTarget
+                handleSettled[h] = true
+                recordReuse(nodeId, slotKey, h)
+                removeSlotAt(existing)
+                return h
+            targets[existing] = safeTarget
+            stiffnesses[existing] = stiffness
+            dampings[existing] = damping
+            handleSettled[h] = false
+            return h
+        val safeFrom = SpringMath.isFiniteF32(fromVal) ? fromVal : safeTarget
+        if SpringMath.isAtRest(safeFrom, 0.0f, safeTarget, valueEpsilon, velocityEpsilon):
+            val reused = tryReuseSettledHandle(nodeId, slotKey, safeTarget)
+            if reused >= 0:
+                return reused
+            val h = nextHandle
+            nextHandle = nextHandle + 1
+            ensureHandleCap(h)
+            handleToSlot[h] = -1
+            handleLastValue[h] = safeTarget
+            handleSettled[h] = true
+            recordReuse(nodeId, slotKey, h)
+            return h
+        val h = nextHandle
+        nextHandle = nextHandle + 1
+        ensureHandleCap(h)
+        val idx = activeCount
+        ensureActiveCap(idx + 1)
+        values[idx] = safeFrom
+        velocities[idx] = 0.0f
+        targets[idx] = safeTarget
+        stiffnesses[idx] = stiffness
+        dampings[idx] = damping
+        nodeIds[idx] = nodeId
+        slotKeys[idx] = slotKey
+        handles[idx] = h
+        handleToSlot[h] = idx
+        handleLastValue[h] = safeFrom
+        handleSettled[h] = false
+        activeCount = idx + 1
+        return h
+
+    fn animateWithVelocity(nodeId: i32, slotKey: i32, fromVal: f32, initialVelocity: f32, target: f32, stiffness: f32, damping: f32) -> i32:
+        val safeTarget = SpringMath.isFiniteF32(target) ? target : 0.0f
+        val safeFrom = SpringMath.isFiniteF32(fromVal) ? fromVal : safeTarget
+        val safeVel = SpringMath.isFiniteF32(initialVelocity) ? initialVelocity : 0.0f
+        val existing = findActiveSlot(nodeId, slotKey)
+        if existing >= 0:
+            val h = handles[existing]
+            if SpringMath.isAtRest(safeFrom, safeVel, safeTarget, valueEpsilon, velocityEpsilon):
+                handleLastValue[h] = safeTarget
+                handleSettled[h] = true
+                recordReuse(nodeId, slotKey, h)
+                removeSlotAt(existing)
+                return h
+            values[existing] = safeFrom
+            velocities[existing] = safeVel
+            targets[existing] = safeTarget
+            stiffnesses[existing] = stiffness
+            dampings[existing] = damping
+            handleLastValue[h] = safeFrom
+            handleSettled[h] = false
+            return h
+        if SpringMath.isAtRest(safeFrom, safeVel, safeTarget, valueEpsilon, velocityEpsilon):
+            val reused = tryReuseSettledHandle(nodeId, slotKey, safeTarget)
+            if reused >= 0:
+                return reused
+            val h = nextHandle
+            nextHandle = nextHandle + 1
+            ensureHandleCap(h)
+            handleToSlot[h] = -1
+            handleLastValue[h] = safeTarget
+            handleSettled[h] = true
+            recordReuse(nodeId, slotKey, h)
+            return h
+        val h = nextHandle
+        nextHandle = nextHandle + 1
+        ensureHandleCap(h)
+        val idx = activeCount
+        ensureActiveCap(idx + 1)
+        values[idx] = safeFrom
+        velocities[idx] = safeVel
+        targets[idx] = safeTarget
+        stiffnesses[idx] = stiffness
+        dampings[idx] = damping
+        nodeIds[idx] = nodeId
+        slotKeys[idx] = slotKey
+        handles[idx] = h
+        handleToSlot[h] = idx
+        handleLastValue[h] = safeFrom
+        handleSettled[h] = false
+        activeCount = idx + 1
+        return h
+
+    fn snapTo(nodeId: i32, slotKey: i32, value: f32):
+        val safeVal = SpringMath.isFiniteF32(value) ? value : 0.0f
+        val existing = findActiveSlot(nodeId, slotKey)
+        if existing >= 0:
+            val h = handles[existing]
+            handleLastValue[h] = safeVal
+            handleSettled[h] = true
+            recordReuse(nodeId, slotKey, h)
+            removeSlotAt(existing)
+
+    fn removeSlotAt(idx: i32):
+        val removedHandle = handles[idx]
+        if removedHandle >= 0 && removedHandle < handleToSlot.length:
+            handleToSlot[removedHandle] = -1
+        val last = activeCount - 1
+        if idx < last:
+            val movedHandle = handles[last]
+            values[idx] = values[last]
+            velocities[idx] = velocities[last]
+            targets[idx] = targets[last]
+            stiffnesses[idx] = stiffnesses[last]
+            dampings[idx] = dampings[last]
+            nodeIds[idx] = nodeIds[last]
+            slotKeys[idx] = slotKeys[last]
+            handles[idx] = movedHandle
+            if movedHandle >= 0 && movedHandle < handleToSlot.length:
+                handleToSlot[movedHandle] = idx
+        activeCount = last
+
+    fn getValue(handle: i32, fallback: f32) -> f32:
+        if handle < 0 || handle >= handleToSlot.length:
+            return fallback
+        val slot = handleToSlot[handle]
+        if slot >= 0 && slot < activeCount:
+            return values[slot]
+        return handleLastValue[handle]
+
+    fn getVelocity(handle: i32) -> f32:
+        if handle < 0 || handle >= handleToSlot.length:
+            return 0.0f
+        val slot = handleToSlot[handle]
+        if slot >= 0 && slot < activeCount:
+            return velocities[slot]
+        return 0.0f
+
+    fn isSettled(handle: i32) -> bool:
+        if handle < 0 || handle >= handleToSlot.length:
+            return true
+        return handleSettled[handle]
+
+    fn getNodeValue(nodeId: i32, slotKey: i32, fallback: f32) -> f32:
+        val slot = findActiveSlot(nodeId, slotKey)
+        if slot >= 0:
+            return values[slot]
+        return fallback
+
+    fn tickAll(dtSec: f32) -> bool:
+        if activeCount == 0:
+            return false
+        # Clamp dt to prevent huge simulation jumps after app backgrounding or NaN frames
+        val clampedDt: f32 = (!SpringMath.isFiniteF32(dtSec) || !(dtSec > 0.0f)) ? 0.0f : (dtSec > 0.1f ? 0.1f : dtSec)
+        if clampedDt == 0.0f:
+            return activeCount > 0
+        var i = 0
+        while i < activeCount:
+            val target = targets[i]
+            val next = SpringMath.stepSeconds(values[i], velocities[i], target, stiffnesses[i], dampings[i], clampedDt)
+            val h = handles[i]
+            if SpringMath.isAtRest(next.value, next.velocity, target, valueEpsilon, velocityEpsilon):
+                handleLastValue[h] = target
+                handleSettled[h] = true
+                recordReuse(nodeIds[i], slotKeys[i], h)
+                removeSlotAt(i)
+            else:
+                values[i] = next.value
+                velocities[i] = next.velocity
+                handleLastValue[h] = next.value
+                i = i + 1
+        return activeCount > 0
+
+    fn getActiveNodeId(index: i32) -> i32:
+        if index < 0 || index >= activeCount:
+            return -1
+        return nodeIds[index]
+
+    fn cancelNode(nodeId: i32):
+        var i = 0
+        while i < activeCount:
+            if nodeIds[i] == nodeId:
+                val h = handles[i]
+                handleLastValue[h] = values[i]
+                handleSettled[h] = true
+                recordReuse(nodeId, slotKeys[i], h)
+                removeSlotAt(i)
+            else:
+                i = i + 1
+
+    fn cancelSlot(nodeId: i32, slotKey: i32):
+        val slot = findActiveSlot(nodeId, slotKey)
+        if slot >= 0:
+            val h = handles[slot]
+            handleLastValue[h] = values[slot]
+            handleSettled[h] = true
+            recordReuse(nodeId, slotKey, h)
+            removeSlotAt(slot)
+
+    fn clear():
+        for i in 0..activeCount:
+            val h = handles[i]
+            if h >= 0 && h < handleToSlot.length:
+                handleToSlot[h] = -1
+                handleSettled[h] = true
+        activeCount = 0
+        nextHandle = 0
+        for i in 0..handleToSlot.length:
+            handleToSlot[i] = -1
+            handleLastValue[i] = 0.0f
+            handleSettled[i] = true
+        for i in 0..256:
+            reuseHandles[i] = -1

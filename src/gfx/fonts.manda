@@ -1,0 +1,90 @@
+package kora.gfx
+
+import:
+    android.content.Context
+    java.io: File, FileOutputStream
+    kora.tokens.TypeScale
+
+# Extracts embedded zlib-9 Google Sans Flex + Google Sans Cyrillic variable fonts
+# from PackedAssets into app cacheDir once per version. Zero R.font/XML/aapt2 and
+# works identically inside standalone APKs and in-memory exteraGram DEX plugins.
+object KoraFonts:
+    static const GSF_FILE_NAME: String = "kora_gsf_v1.ttf"
+    static const GSCYR_FILE_NAME: String = "kora_gscyr_v1.ttf"
+
+    static fn extractOne(dir: File, name: String, expectedLen: i32, b64: String) -> File:
+        val target = File(dir, name)
+        if target.exists() && target.length() == (expectedLen as i64):
+            return target
+        val raw = PackedAssets.decodeZlibB64(b64, expectedLen)
+        if raw == null || raw.length != expectedLen:
+            return null
+        val tmp = File(dir, f"{name}.tmp")
+        var fos: FileOutputStream = null
+        try:
+            fos = FileOutputStream(tmp)
+            fos.write(raw)
+            fos.flush()
+            fos.close()
+            fos = null
+            if target.exists():
+                target.delete()
+            if tmp.renameTo(target):
+                return target
+            # Fallback if rename across same dir failed on quirky FS
+            var fos2: FileOutputStream = null
+            try:
+                fos2 = FileOutputStream(target)
+                fos2.write(raw)
+                fos2.flush()
+                fos2.close()
+                fos2 = null
+            catch e2:
+                if fos2 != null:
+                    try:
+                        fos2.close()
+                    catch _ignore2:
+                        val _x = 0
+                return null
+            tmp.delete()
+            if target.exists() && target.length() == (expectedLen as i64):
+                return target
+            return null
+        catch e:
+            if fos != null:
+                try:
+                    fos.close()
+                catch _ignore:
+                    val _y = 0
+            try:
+                tmp.delete()
+            catch _ignore3:
+                val _z = 0
+            return null
+
+    static fn install(androidCtx: Context, typeScale: TypeScale) -> void:
+        if androidCtx == null || typeScale == null:
+            return
+        if TypeScale.hasSharedVariableFonts():
+            return
+        var dir: File = null
+        try:
+            dir = androidCtx.getCacheDir()
+        catch e:
+            dir = null
+        if dir == null:
+            try:
+                dir = androidCtx.getFilesDir()
+            catch e2:
+                dir = null
+        if dir == null:
+            return
+        if !dir.exists():
+            try:
+                dir.mkdirs()
+            catch e3:
+                val _m = 0
+        val gsfFile = extractOne(dir, GSF_FILE_NAME, PackedAssets.GSF_RAW_LEN, PackedAssets.gsf_z())
+        val gsCyrFile = extractOne(dir, GSCYR_FILE_NAME, PackedAssets.GSCYR_RAW_LEN, PackedAssets.gscyr_z())
+        if gsfFile != null:
+            TypeScale.setSharedVariableFontFiles(gsfFile, gsCyrFile)

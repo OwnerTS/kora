@@ -1,0 +1,69 @@
+package kora.core
+
+import:
+    android:
+        os.Build
+        view.View
+
+# API 31+ haptic feedback helper wrapping View.performHapticFeedback safely.
+# Uses exact Android HapticFeedbackConstants integer codes so one DEX compiles cleanly
+# across API 31..37 SDK jars and degrades gracefully on API 31-33 for API 34 constants.
+object KoraHaptics:
+    static const LONG_PRESS: i32 = 0
+    static const VIRTUAL_KEY: i32 = 1
+    static const KEYBOARD_TAP: i32 = 3
+    static const CLOCK_TICK: i32 = 4
+    static const CONTEXT_CLICK: i32 = 6
+    static const KEYBOARD_RELEASE: i32 = 7
+    static const VIRTUAL_KEY_RELEASE: i32 = 8
+    static const TEXT_HANDLE_MOVE: i32 = 9
+    static const GESTURE_START: i32 = 12
+    static const GESTURE_END: i32 = 13
+    static const CONFIRM: i32 = 16
+    static const REJECT: i32 = 17
+    static const TOGGLE_ON: i32 = 21
+    static const TOGGLE_OFF: i32 = 22
+    static const GESTURE_THRESHOLD_ACTIVATE: i32 = 23
+    static const GESTURE_THRESHOLD_DEACTIVATE: i32 = 24
+    static const DRAG_START: i32 = 25
+    static const SEGMENT_TICK: i32 = 26
+    static const SEGMENT_FREQUENT_TICK: i32 = 27
+
+    static fn perform(view: View, feedbackConstant: i32) -> bool:
+        if view == null:
+            return false
+        try:
+            return view.performHapticFeedback(feedbackConstant)
+        catch e:
+            return false
+
+    static fn performWithFallback(view: View, api34Constant: i32, fallbackConstant: i32) -> bool:
+        val code = Build.VERSION.SDK_INT >= 34 ? api34Constant : fallbackConstant
+        return perform(view, code)
+
+    static fn confirm(view: View) -> bool:
+        return perform(view, CONFIRM)
+
+    static fn reject(view: View) -> bool:
+        return perform(view, REJECT)
+
+    static fn segmentTick(view: View) -> bool:
+        return performWithFallback(view, SEGMENT_TICK, CLOCK_TICK)
+
+    static fn segmentFrequentTick(view: View) -> bool:
+        return performWithFallback(view, SEGMENT_FREQUENT_TICK, CLOCK_TICK)
+
+    static fn gestureThresholdActivate(view: View) -> bool:
+        return performWithFallback(view, GESTURE_THRESHOLD_ACTIVATE, VIRTUAL_KEY)
+
+    static fn toggleOn(view: View) -> bool:
+        return performWithFallback(view, TOGGLE_ON, VIRTUAL_KEY)
+
+    static fn toggleOff(view: View) -> bool:
+        return performWithFallback(view, TOGGLE_OFF, CLOCK_TICK)
+
+    static fn longPress(view: View) -> bool:
+        return perform(view, LONG_PRESS)
+
+    static fn keyboardTap(view: View) -> bool:
+        return perform(view, KEYBOARD_TAP)

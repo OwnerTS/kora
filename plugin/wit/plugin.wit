@@ -1,0 +1,72 @@
+package manda:plugin@1.0.0;
+
+interface host {
+    /// Byte span in a registered source file inside the compiler's SourceMap.
+    record span {
+        file: u32,
+        start: u32,
+        end: u32,
+    }
+
+    /// Lazy read-only handle to a parsed MandaLang module.
+    /// Avoids copying whole AST trees or multi-file projects into Wasm memory.
+    resource module-ref {
+        path: func() -> string;
+        name: func() -> string;
+        package-name: func() -> option<string>;
+        summary-cbor: func() -> list<u8>;
+        decls: func() -> list<u32>;
+    }
+
+    /// Lazy read-only handle to the active SDK / .mstub index (per MultiDex target).
+    resource sdk-ref {
+        target-name: func() -> string;
+        has-class: func(internal-name: string) -> bool;
+        class-info-cbor: func(internal-name: string) -> option<list<u8>>;
+    }
+
+    /// Returns source span of a previously issued node handle.
+    node-span: func(handle: u32) -> span;
+
+    /// Serializes a single declaration/node subtree on demand using self-describing CBOR.
+    node-read-cbor: func(handle: u32) -> list<u8>;
+
+    /// Reads an option declared in the plugin's `describe().option_keys`.
+    query-option: func(key: string) -> option<string>;
+
+    /// Reads a file relative to the project root.
+    /// Only allowed when the project explicitly grants `allow="fs-read:<glob>"`.
+    read-project-file: func(rel-path: string) -> result<list<u8>, string>;
+
+    /// Emits a compiler diagnostic (error/warning/note + optional quick-fix edits) encoded in CBOR.
+    emit-diagnostic: func(diag-cbor: list<u8>);
+}
+
+interface plugin {
+    use host.{module-ref, sdk-ref};
+
+    /// Called once when loading a plugin.
+    /// Returns CBOR descriptor: abi_ver, name, version, phases, attrs, file_exts, option_keys, provides.
+    describe: func() -> list<u8>;
+
+    /// Content Mapper phase (`map-foreign`): translates foreign files (e.g. `.ui`, `.sql`)
+    /// into CBOR `{ code, source_map, deps }` virtual `.manda` source.
+    map-file: func(ext: string, path: string, content: list<u8>) -> result<list<u8>, string>;
+
+    /// Unified phase entrypoint for:
+    /// - 1: frontend (declaration generation, virtual `.manda` or CBOR patches)
+    /// - 2: check (semantic verification, diagnostics & quick-fixes)
+    /// - 3: lower (typed AST/body rewriting before Codegen)
+    /// - 4: pack (virtual `res/*.kdl`, `assets/*`, AndroidManifest entries)
+    run-phase: func(
+        phase: u32,
+        module: borrow<module-ref>,
+        sdk: borrow<sdk-ref>,
+        req-cbor: list<u8>,
+    ) -> result<list<u8>, string>;
+}
+
+world manda-plugin {
+    import host;
+    export plugin;
+}

@@ -1,0 +1,183 @@
+package kora.layout
+
+import:
+    android.graphics.Canvas
+    kora.core: BoundsConst, HeightBounds, KoraContext, NodeDelegate, NodePool, Size2i, WidthBounds
+    std.col
+
+# Real wrapping FlowRow delegate supporting hGap, vGap, padding, margins, mainAlign, crossAlign.
+class FlowDelegate implements NodeDelegate:
+    static var instance: FlowDelegate = FlowDelegate()
+
+    @kora_measure
+    override fn onMeasure(ctx: KoraContext, nodeId: i32, wBounds: WidthBounds, hBounds: HeightBounds) -> Size2i:
+        val pool = ctx.pool
+        val pl = pool.padL[nodeId]
+        val pr = pool.padR[nodeId]
+        val pt = pool.padT[nodeId]
+        val pb = pool.padB[nodeId]
+        val padX = pl + pr
+        val padY = pt + pb
+        val hGap = pool.gap[nodeId] > 0.0f ? pool.gap[nodeId] : 0.0f
+        val vGap = pool.crossGap[nodeId] > 0.0f ? pool.crossGap[nodeId] : 0.0f
+        val pw = pool.prefW[nodeId]
+        val effMaxW = pw >= 0.0f ? LayoutHelper.applyMinMaxI(pw as i32, pool.minW[nodeId], pool.maxW[nodeId]) : (wBounds.hasMax() ? wBounds.max : BoundsConst.INF)
+        val hasW = effMaxW < BoundsConst.INF
+        val maxLineW = hasW ? LayoutHelper.maxF(0.0f, (effMaxW as f32) - pl - pr) : 0.0f
+
+        var lineW: f32 = 0.0f
+        var lineH: f32 = 0.0f
+        var lineItems = 0
+        var totalW: f32 = 0.0f
+        var totalH: f32 = 0.0f
+        var lineCount = 0
+
+        var child = pool.firstChild[nodeId]
+        while child >= 0:
+            if pool.isValid(child) && pool.hasFlag(child, NodePool.NF_VISIBLE):
+                val marX = pool.marL[child] + pool.marR[child]
+                val marY = pool.marT[child] + pool.marB[child]
+                val cwb = hasW ? LayoutHelper.childWidthBounds(pool, child, LayoutHelper.maxI(0, (maxLineW - marX) as i32), false) : LayoutHelper.childUnboundedW(pool, child)
+                val chb = hBounds.hasMax() ? LayoutHelper.childHeightBounds(pool, child, LayoutHelper.maxI(0, ((hBounds.max as f32) - pt - pb - marY) as i32), false) : LayoutHelper.childUnboundedH(pool, child)
+                val cs = LayoutHelper.measureNode(ctx, child, cwb, chb)
+                val itemW = (cs.w as f32) + marX
+                val itemH = (cs.h as f32) + marY
+
+                if lineItems > 0 && hasW && (lineW + hGap + itemW > maxLineW):
+                    if lineW > totalW:
+                        totalW = lineW
+                    if lineCount > 0:
+                        totalH = totalH + vGap
+                    totalH = totalH + lineH
+                    lineCount = lineCount + 1
+                    lineW = itemW
+                    lineH = itemH
+                    lineItems = 1
+                else:
+                    if lineItems > 0:
+                        lineW = lineW + hGap
+                    lineW = lineW + itemW
+                    if itemH > lineH:
+                        lineH = itemH
+                    lineItems = lineItems + 1
+            child = pool.nextSibling[child]
+
+        if lineItems > 0:
+            if lineW > totalW:
+                totalW = lineW
+            if lineCount > 0:
+                totalH = totalH + vGap
+            totalH = totalH + lineH
+
+        val outW = LayoutHelper.ceilF(totalW + padX) - (padX as i32)
+        val outH = LayoutHelper.ceilF(totalH + padY) - (padY as i32)
+        return LayoutHelper.resolveMeasureSize(pool, nodeId, outW, outH, wBounds, hBounds)
+
+    override fn onLayout(ctx: KoraContext, nodeId: i32, w: i32, h: i32):
+        val pool = ctx.pool
+        val pl = pool.padL[nodeId]
+        val pt = pool.padT[nodeId]
+        val innerW = LayoutHelper.maxF(0.0f, (w as f32) - pl - pool.padR[nodeId])
+        val hGap = pool.gap[nodeId] > 0.0f ? pool.gap[nodeId] : 0.0f
+        val vGap = pool.crossGap[nodeId] > 0.0f ? pool.crossGap[nodeId] : 0.0f
+        val mainAl = pool.mainAlign[nodeId]
+        val crossAl = pool.crossAlign[nodeId]
+
+        val lineNodes = IntList(16)
+        var lineW: f32 = 0.0f
+        var lineH: f32 = 0.0f
+        var cursorY = pt
+
+        var child = pool.firstChild[nodeId]
+        while child >= 0:
+            if pool.isValid(child) && pool.hasFlag(child, NodePool.NF_VISIBLE):
+                val marX = pool.marL[child] + pool.marR[child]
+                val marY = pool.marT[child] + pool.marB[child]
+                val itemW = (pool.measuredW[child] as f32) + marX
+                val itemH = (pool.measuredH[child] as f32) + marY
+
+                if !lineNodes.isEmpty() && (lineW + hGap + itemW > innerW):
+                    flushLine(ctx, pool, lineNodes, pl, cursorY, innerW, lineW, lineH, hGap, mainAl, crossAl)
+                    cursorY = cursorY + lineH + vGap
+                    lineNodes.clear()
+                    lineW = 0.0f
+                    lineH = 0.0f
+
+                if !lineNodes.isEmpty():
+                    lineW = lineW + hGap
+                lineNodes.add(child)
+                lineW = lineW + itemW
+                if itemH > lineH:
+                    lineH = itemH
+            child = pool.nextSibling[child]
+
+        if !lineNodes.isEmpty():
+            flushLine(ctx, pool, lineNodes, pl, cursorY, innerW, lineW, lineH, hGap, mainAl, crossAl)
+
+    fn flushLine(ctx: KoraContext, pool: NodePool, nodes: IntList, startX: f32, lineY: f32, innerW: f32, lineW: f32, lineH: f32, hGap: f32, mainAl: i32, crossAl: i32):
+        val count = nodes.len()
+        if count <= 0:
+            return
+        val extra = LayoutHelper.maxF(0.0f, innerW - lineW)
+        var cursorX = startX
+        var stepGap = hGap
+        if mainAl == NodePool.AL_CENTER:
+            cursorX = cursorX + extra * 0.5f
+        elif mainAl == NodePool.AL_END:
+            cursorX = cursorX + extra
+        elif mainAl == NodePool.AL_SPACE_BETWEEN:
+            if count > 1:
+                stepGap = hGap + extra / ((count - 1) as f32)
+        elif mainAl == NodePool.AL_SPACE_AROUND:
+            val slot = extra / (count as f32)
+            cursorX = cursorX + slot * 0.5f
+            stepGap = hGap + slot
+        elif mainAl == NodePool.AL_SPACE_EVENLY:
+            val slot = extra / ((count + 1) as f32)
+            cursorX = cursorX + slot
+            stepGap = hGap + slot
+
+        for i in 0..count:
+            val cid = nodes.get(i)
+            val cw = pool.measuredW[cid]
+            var ch = pool.measuredH[cid]
+            val marY = pool.marT[cid] + pool.marB[cid]
+            if crossAl == NodePool.AL_STRETCH:
+                ch = LayoutHelper.applyMinMaxI((lineH - marY) as i32, pool.minH[cid], pool.maxH[cid])
+            var cy = lineY + pool.marT[cid]
+            if crossAl == NodePool.AL_CENTER:
+                cy = lineY + (lineH - (ch as f32) - marY) * 0.5f + pool.marT[cid]
+            elif crossAl == NodePool.AL_END:
+                cy = lineY + lineH - (ch as f32) - pool.marB[cid]
+            cursorX = cursorX + pool.marL[cid]
+            pool.x[cid] = cursorX
+            pool.y[cid] = cy
+            LayoutHelper.layoutNode(ctx, cid, cw, ch)
+            cursorX = cursorX + (cw as f32) + pool.marR[cid] + stepGap
+
+    @kora_draw
+    override fn onDraw(ctx: KoraContext, nodeId: i32, canvas: Canvas, w: f32, h: f32):
+        LayoutHelper.drawBoxDecor(ctx, nodeId, canvas, w, h)
+
+    override fn onTouch(ctx: KoraContext, nodeId: i32, action: i32, x: f32, y: f32, rawX: f32, rawY: f32) -> bool = false
+    override fn onClick(ctx: KoraContext, nodeId: i32):
+        return
+    @kora_frame_hot
+    override fn onTick(ctx: KoraContext, nodeId: i32, dtSec: f32) -> bool = false
+    override fn onDetach(ctx: KoraContext, nodeId: i32):
+        return
+
+object FlowLayout:
+    static fn create(ctx: KoraContext, hGapDp: f32 = 8.0f, vGapDp: f32 = 8.0f, padDp: f32 = 0.0f, body: Runnable = null) -> i32:
+        val pool = ctx.pool
+        val id = pool.alloc(NodePool.NK_FLOW)
+        pool.setDelegate(id, FlowDelegate.instance)
+        pool.gap[id] = hGapDp > 0.0f ? ctx.dp(hGapDp) : 0.0f
+        pool.crossGap[id] = vGapDp > 0.0f ? ctx.dp(vGapDp) : 0.0f
+        if padDp > 0.0f:
+            pool.setPaddingAll(id, ctx.dp(padDp))
+        pool.mainAlign[id] = NodePool.AL_START
+        pool.crossAlign[id] = NodePool.AL_START
+        ctx.attachToParent(id)
+        LayoutHelper.runBody(ctx, id, "layout_flow", body)
+        return id

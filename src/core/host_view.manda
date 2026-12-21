@@ -1,0 +1,817 @@
+package kora.core
+
+import:
+    android:
+        content.Context
+        graphics: Canvas, Outline, Paint, Path, Rect, RectF, RenderNode
+        view:
+            MotionEvent, View, ViewGroup
+            accessibility.AccessibilityNodeProvider
+            inputmethod.InputMethodManager
+    std.col
+
+# Pure single-View Kora host (API 31+ baseline).
+# Uses hardware RenderNode display-list islands where NF_HAS_LAYER is set.
+# Native View islands (EditText / WebView / platform views) mount ONLY via addIslandView().
+
+class KoraHostView extends ViewGroup:
+    var koraCtx: KoraContext = null
+    var arena: GestureArena = null
+    var a11yProvider: KoraAccessibilityProvider = null
+    var islandViews: IntObjMap = IntObjMap(8)
+    var islandNodeIds: IntList = IntList(8)
+    var onBackHandler: Runnable = null
+    var autoDisposeOnDetach: bool = true
+
+    var drawPaint: Paint = Paint(Paint.ANTI_ALIAS_FLAG)
+    var strokePaint: Paint = Paint(Paint.ANTI_ALIAS_FLAG)
+    var textPaint: Paint = Paint(Paint.ANTI_ALIAS_FLAG)
+    var drawRect: RectF = RectF()
+    var clipPath: Path = Path()
+    var clipRadii: [f32] = [f32; 8]
+    var tmpOutline: Outline = Outline()
+    var islandClipRect: Rect = Rect()
+    var islandClipCheckRect: Rect = Rect()
+
+    init(androidCtx: Context):
+        super(androidCtx)
+        self.setWillNotDraw(false)
+        self.setClipChildren(false)
+        self.setClipToPadding(false)
+        strokePaint.setStyle(Paint.Style.STROKE)
+        drawPaint.setStyle(Paint.Style.FILL)
+        arena = GestureArena(androidCtx)
+
+    fn bindContext(ctx: KoraContext):
+        koraCtx = ctx
+        if ctx != null:
+            ctx.hostView = self
+            a11yProvider = KoraAccessibilityProvider(ctx, self)
+            if ctx.rootId >= 0:
+                self.requestLayout()
+                self.invalidate()
+
+    fn mountRoot(rootId: i32):
+        if koraCtx == null:
+            return
+        koraCtx.rootId = rootId
+        if koraCtx.pool.isValid(rootId):
+            koraCtx.pool.markDirty(rootId, NodePool.DF_ALL)
+        self.requestLayout()
+        self.invalidate()
+
+    fn addIslandView(nodeId: i32, v: View):
+        if v == null || koraCtx == null:
+            return
+        removeIslandView(nodeId)
+        islandViews.put(nodeId, v)
+        islandNodeIds.add(nodeId)
+        koraCtx.pool.setFlag(nodeId, NodePool.NF_VISIBLE, true)
+        self.addView(v)
+        self.requestLayout()
+
+    fn removeIslandView(nodeId: i32):
+        val existing = islandViews.get(nodeId) as View
+        if existing != null:
+            existing.setClipBounds(null)
+            existing.setTranslationX(0.0f)
+            existing.setTranslationY(0.0f)
+            self.removeView(existing)
+            islandViews.remove(nodeId)
+            val idx = islandNodeIds.indexOf(nodeId)
+            if idx >= 0:
+                val last = islandNodeIds.len() - 1
+                if idx < last:
+                    islandNodeIds.set(idx, islandNodeIds.get(last))
+                islandNodeIds.pop() orelse -1
+
+    fn hideImeForView(v: View):
+        if v == null:
+            return
+        val c = self.getContext()
+        if c == null:
+            return
+        try:
+            val imm = c.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
+            if imm != null:
+                imm.hideSoftInputFromWindow(v.getWindowToken(), 0)
+        catch e:
+            pass
+
+    fn setOnBackHandler(cb: Runnable):
+        onBackHandler = cb
+
+    fn triggerBack() -> bool:
+        if onBackHandler != null:
+            return ErrorBoundary.runSafe(koraCtx, "back_handler", onBackHandler)
+        return false
+
+    @kora_measure
+    override fn onMeasure(widthMeasureSpec: i32, heightMeasureSpec: i32):
+        val wMode = View.MeasureSpec.getMode(widthMeasureSpec)
+        val wSize = View.MeasureSpec.getSize(widthMeasureSpec)
+        val hMode = View.MeasureSpec.getMode(heightMeasureSpec)
+        val hSize = View.MeasureSpec.getSize(heightMeasureSpec)
+
+        val wb = wMode == View.MeasureSpec.EXACTLY ? WidthBounds.exact(wSize) : (wMode == View.MeasureSpec.AT_MOST ? WidthBounds.atMost(wSize) : WidthBounds.unbounded())
+        val hb = hMode == View.MeasureSpec.EXACTLY ? HeightBounds.exact(hSize) : (hMode == View.MeasureSpec.AT_MOST ? HeightBounds.atMost(hSize) : HeightBounds.unbounded())
+
+        var outW = wMode == View.MeasureSpec.EXACTLY ? wSize : 0
+        var outH = hMode == View.MeasureSpec.EXACTLY ? hSize : 0
+
+        if koraCtx != null && !koraCtx.isDisposed && koraCtx.rootId >= 0:
+            koraCtx.pool.needsMeasurePass = false
+            val sz = measureNode(koraCtx, koraCtx.rootId, wb, hb)
+            outW = wb.constrain(sz.w)
+            outH = hb.constrain(sz.h)
+
+        # Measure mounted native island Views only when size changed or layout requested
+        val nIslands = islandNodeIds.len()
+        for i in 0..nIslands:
+            val nid = islandNodeIds.get(i)
+            val childView = islandViews.get(nid) as View
+            if childView != null && koraCtx != null && koraCtx.pool.isValid(nid):
+                val iw = koraCtx.pool.measuredW[nid] > 0 ? koraCtx.pool.measuredW[nid] : 0
+                val ih = koraCtx.pool.measuredH[nid] > 0 ? koraCtx.pool.measuredH[nid] : 0
+                if childView.getMeasuredWidth() != iw || childView.getMeasuredHeight() != ih || childView.isLayoutRequested():
+                    childView.measure(
+                        View.MeasureSpec.makeMeasureSpec(iw, View.MeasureSpec.EXACTLY),
+                        View.MeasureSpec.makeMeasureSpec(ih, View.MeasureSpec.EXACTLY)
+                    )
+
+        self.setMeasuredDimension(outW, outH)
+
+    override fn onLayout(changed: bool, l: i32, t: i32, r: i32, b: i32):
+        val totalW = r - l
+        val totalH = b - t
+        if koraCtx != null && !koraCtx.isDisposed && koraCtx.rootId >= 0:
+            koraCtx.pool.needsLayoutPass = false
+            val root = koraCtx.rootId
+            val pool = koraCtx.pool
+            pool.x[root] = 0.0f
+            pool.y[root] = 0.0f
+            layoutNode(koraCtx, root, totalW, totalH)
+
+        # Position & clip mounted native island Views at their absolute tree offsets
+        syncIslandViews()
+
+    override fn onInterceptTouchEvent(ev: MotionEvent) -> bool:
+        if koraCtx == null || koraCtx.isDisposed || ev == null || koraCtx.rootId < 0:
+            return false
+        if ev.getActionMasked() == MotionEvent.ACTION_DOWN:
+            val px = ev.getX()
+            val py = ev.getY()
+            val pool = koraCtx.pool
+            val nIslands = islandNodeIds.len()
+            var hitIslandId = -1
+            for i in 0..nIslands:
+                val nid = islandNodeIds.get(i)
+                val v = islandViews.get(nid) as View
+                if v != null && v.getVisibility() == View.VISIBLE:
+                    val vl = v.getX()
+                    val vt = v.getY()
+                    val vr = vl + (v.getWidth() as f32)
+                    val vb = vt + (v.getHeight() as f32)
+                    if px >= vl && px < vr && py >= vt && py < vb:
+                        # Do not route touches in clipped-out area of partially scrolled island
+                        if v.getClipBounds(islandClipCheckRect):
+                            val lx = px - vl
+                            val ly = py - vt
+                            if lx < (islandClipCheckRect.left as f32) || lx >= (islandClipCheckRect.right as f32) || ly < (islandClipCheckRect.top as f32) || ly >= (islandClipCheckRect.bottom as f32):
+                                return true
+                        # If a visible sibling overlay or floating bar sits above this island's branch, intercept!
+                        if isOccludedByLaterSibling(pool, nid, vl as i32, vt as i32, vr as i32, vb as i32):
+                            return true
+                        hitIslandId = nid
+                        break
+            # Dismiss keyboard & clear focus when tapping outside the focused island and its parent node
+            if hitIslandId < 0:
+                val focused = self.findFocus()
+                if focused != null && focused != self:
+                    var focusedNid = -1
+                    for i in 0..nIslands:
+                        val nid = islandNodeIds.get(i)
+                        if (islandViews.get(nid) as View) == focused:
+                            focusedNid = nid
+                            break
+                    if focusedNid >= 0:
+                        val hitNode = pool.hitTest(koraCtx.rootId, px, py)
+                        if hitNode < 0 || !pool.isValid(focusedNid) || pool.parent[focusedNid] != hitNode:
+                            hideImeForView(focused)
+                            focused.clearFocus()
+        return false
+
+    fn isOccludedByLaterSibling(pool: NodePool, nid: i32, il: i32, it: i32, ir: i32, ib: i32) -> bool:
+        var cur = nid
+        while cur >= 0 && pool.isValid(cur):
+            val p = pool.parent[cur]
+            if p < 0 || !pool.isValid(p):
+                break
+            var sib = pool.nextSibling[cur]
+            var pOffValid = false
+            var pOffX = 0.0f
+            var pOffY = 0.0f
+            while sib >= 0 && pool.isValid(sib):
+                val sf = pool.flags[sib]
+                if ((sf & NodePool.NF_VISIBLE) != 0) && pool.alpha[sib] > 0.05f:
+                    if !pOffValid:
+                        val pOff = pool.localToRootOffset(p)
+                        pOffX = pOff.x - pool.scrollX[p]
+                        pOffY = pOff.y - pool.scrollY[p]
+                        pOffValid = true
+                    val sl = (pOffX + pool.x[sib] + pool.transX[sib]) as i32
+                    val st = (pOffY + pool.y[sib] + pool.transY[sib]) as i32
+                    val sr = sl + (pool.w[sib] as i32)
+                    val sb = st + (pool.h[sib] as i32)
+                    if sr > sl && sb > st && ir > sl && il < sr && ib > st && it < sb:
+                        return true
+                sib = pool.nextSibling[sib]
+            cur = p
+        return false
+
+    fn syncIslandViews():
+        if koraCtx == null || koraCtx.isDisposed:
+            return
+        val nIslands = islandNodeIds.len()
+        if nIslands == 0:
+            return
+        val pool = koraCtx.pool
+        val viewW = self.getWidth()
+        val viewH = self.getHeight()
+        val hostR = viewW > 0 ? (viewW as f32) : 100000.0f
+        val hostB = viewH > 0 ? (viewH as f32) : 100000.0f
+        var i = nIslands - 1
+        while i >= 0:
+            val nid = islandNodeIds.get(i)
+            val childView = islandViews.get(nid) as View
+            if childView == null:
+                islandViews.remove(nid)
+                val last = islandNodeIds.len() - 1
+                if i < last:
+                    islandNodeIds.set(i, islandNodeIds.get(last))
+                islandNodeIds.pop() orelse -1
+                i = i - 1
+                continue
+            if !pool.isValid(nid) || pool.kind[nid] != NodePool.NK_HOST_VIEW:
+                if childView.hasFocus():
+                    hideImeForView(childView)
+                    childView.clearFocus()
+                removeIslandView(nid)
+                i = i - 1
+                continue
+            # Single bottom-up pass: visibility/alpha, root offset, and intersected ancestor clip rect
+            var visible = true
+            var absX = 0.0f
+            var absY = 0.0f
+            var hasClip = false
+            var clipL = 0.0f
+            var clipT = 0.0f
+            var clipR = hostR
+            var clipB = hostB
+            var cur = nid
+            while cur >= 0 && pool.isValid(cur):
+                if ((pool.flags[cur] & NodePool.NF_VISIBLE) == 0) || pool.alpha[cur] <= 0.001f:
+                    visible = false
+                    break
+                var dx = pool.x[cur] + pool.transX[cur]
+                var dy = pool.y[cur] + pool.transY[cur]
+                val p = pool.parent[cur]
+                if p >= 0 && pool.isValid(p):
+                    dx = dx - pool.scrollX[p]
+                    dy = dy - pool.scrollY[p]
+                absX = absX + dx
+                absY = absY + dy
+                if hasClip:
+                    clipL = clipL + dx
+                    clipT = clipT + dy
+                    clipR = clipR + dx
+                    clipB = clipB + dy
+                if p >= 0 && pool.isValid(p) && ((pool.flags[p] & NodePool.NF_CLIP) != 0):
+                    val pw = pool.w[p]
+                    val ph = pool.h[p]
+                    if !hasClip:
+                        clipL = 0.0f
+                        clipT = 0.0f
+                        clipR = pw
+                        clipB = ph
+                        hasClip = true
+                    else:
+                        if 0.0f > clipL:
+                            clipL = 0.0f
+                        if 0.0f > clipT:
+                            clipT = 0.0f
+                        if pw < clipR:
+                            clipR = pw
+                        if ph < clipB:
+                            clipB = ph
+                cur = p
+            if visible:
+                if !hasClip:
+                    clipL = 0.0f
+                    clipT = 0.0f
+                    clipR = hostR
+                    clipB = hostB
+                else:
+                    if 0.0f > clipL:
+                        clipL = 0.0f
+                    if 0.0f > clipT:
+                        clipT = 0.0f
+                    if hostR < clipR:
+                        clipR = hostR
+                    if hostB < clipB:
+                        clipB = hostB
+            val cw = pool.w[nid] as i32
+            val ch = pool.h[nid] as i32
+            val outOfClip = !visible || cw <= 0 || ch <= 0 || (absX + (cw as f32)) <= clipL || absX >= clipR || (absY + (ch as f32)) <= clipT || absY >= clipB
+            val ix = absX as i32
+            val iy = absY as i32
+            val occluded = !outOfClip && isOccludedByLaterSibling(pool, nid, ix, iy, ix + cw, iy + ch)
+            if outOfClip || occluded:
+                if childView.hasFocus():
+                    childView.clearFocus()
+                if childView.getVisibility() != View.INVISIBLE:
+                    childView.setVisibility(View.INVISIBLE)
+            else:
+                if childView.getVisibility() != View.VISIBLE:
+                    childView.setVisibility(View.VISIBLE)
+                # Only re-measure/re-layout when dimensions actually change; scroll moves via translationX/Y (zero ViewRootImpl thrash!)
+                if childView.getMeasuredWidth() != cw || childView.getMeasuredHeight() != ch || childView.getLeft() != 0 || childView.getTop() != 0 || childView.getRight() != cw || childView.getBottom() != ch:
+                    childView.measure(
+                        View.MeasureSpec.makeMeasureSpec(cw, View.MeasureSpec.EXACTLY),
+                        View.MeasureSpec.makeMeasureSpec(ch, View.MeasureSpec.EXACTLY)
+                    )
+                    childView.layout(0, 0, cw, ch)
+                if childView.getTranslationX() != absX:
+                    childView.setTranslationX(absX)
+                if childView.getTranslationY() != absY:
+                    childView.setTranslationY(absY)
+                val partiallyClipped = absX < clipL || absY < clipT || (absX + (cw as f32)) > clipR || (absY + (ch as f32)) > clipB
+                if partiallyClipped:
+                    var cl = (clipL - absX) as i32
+                    var ct = (clipT - absY) as i32
+                    var cr = (clipR - absX) as i32
+                    var cb = (clipB - absY) as i32
+                    if cl < 0:
+                        cl = 0
+                    if ct < 0:
+                        ct = 0
+                    if cr > cw:
+                        cr = cw
+                    if cb > ch:
+                        cb = ch
+                    if !childView.getClipBounds(islandClipCheckRect) || islandClipCheckRect.left != cl || islandClipCheckRect.top != ct || islandClipCheckRect.right != cr || islandClipCheckRect.bottom != cb:
+                        islandClipRect.set(cl, ct, cr, cb)
+                        childView.setClipBounds(islandClipRect)
+                elif childView.getClipBounds(islandClipCheckRect):
+                    childView.setClipBounds(null)
+            i = i - 1
+
+    override fn dispatchDraw(canvas: Canvas):
+        if canvas == null:
+            return
+        if koraCtx != null && !koraCtx.isDisposed && koraCtx.rootId >= 0:
+            try:
+                drawNodeRecursive(canvas, koraCtx, koraCtx.rootId)
+            catch e:
+                koraCtx.errorCount = koraCtx.errorCount + 1
+                val msg = e != null ? e.toString() : "draw error"
+                ErrorBoundary.drawFallbackCard(canvas, self.getWidth() as f32, self.getHeight() as f32, msg, koraCtx.density)
+        # Sync native island Views AFTER drawNodeRecursive so onDraw transX/Y updates apply with 0-frame lag
+        syncIslandViews()
+        super.dispatchDraw(canvas)
+
+    override fn onTouchEvent(event: MotionEvent) -> bool:
+        if koraCtx == null || koraCtx.isDisposed || arena == null:
+            return false
+        if arena.onTouchEvent(koraCtx, self, event):
+            return true
+        return super.onTouchEvent(event)
+
+    override fn onGenericMotionEvent(event: MotionEvent) -> bool:
+        if koraCtx == null || koraCtx.isDisposed || arena == null:
+            return false
+        if arena.onScrollWheel(koraCtx, self, event):
+            return true
+        return super.onGenericMotionEvent(event)
+
+    override fn onHoverEvent(event: MotionEvent) -> bool:
+        if koraCtx == null || koraCtx.isDisposed || arena == null:
+            return false
+        if arena.onHover(koraCtx, self, event):
+            return true
+        return super.onHoverEvent(event)
+
+    override fn getAccessibilityNodeProvider() -> AccessibilityNodeProvider:
+        if a11yProvider == null && koraCtx != null:
+            a11yProvider = KoraAccessibilityProvider(koraCtx, self)
+        return a11yProvider
+
+    override fn onDetachedFromWindow():
+        if arena != null:
+            arena.dispose()
+        if autoDisposeOnDetach && koraCtx != null && !koraCtx.isDisposed:
+            koraCtx.dispose()
+        super.onDetachedFromWindow()
+
+    # Fallback recursive measure with constraint memoization (delegates override any kind!)
+    fn measureNode(ctx: KoraContext, id: i32, wb: WidthBounds, hb: HeightBounds) -> Size2i:
+        val pool = ctx.pool
+        if !pool.isValid(id):
+            return Size2i.zero()
+        val rawWB = wb.packRaw()
+        val rawHB = hb.packRaw()
+        if ((pool.dirtyFlags[id] & NodePool.DF_MEASURE) == 0) && pool.lastWB[id] == rawWB && pool.lastHB[id] == rawHB:
+            return Size2i(pool.measuredW[id], pool.measuredH[id])
+
+        val d = pool.getDelegate(id)
+        var sz = Size2i.zero()
+        if d != null:
+            sz = d.onMeasure(ctx, id, wb, hb)
+        else:
+            sz = defaultMeasure(ctx, id, wb, hb)
+
+        val mw = wb.constrain(sz.w)
+        val mh = hb.constrain(sz.h)
+        pool.measuredW[id] = mw
+        pool.measuredH[id] = mh
+        pool.lastWB[id] = rawWB
+        pool.lastHB[id] = rawHB
+        pool.dirtyFlags[id] = (pool.dirtyFlags[id] & (~NodePool.DF_MEASURE))
+        return Size2i(mw, mh)
+
+    fn defaultMeasure(ctx: KoraContext, id: i32, wb: WidthBounds, hb: HeightBounds) -> Size2i:
+        val pool = ctx.pool
+        val pw = pool.prefW[id]
+        val ph = pool.prefH[id]
+        val pl = pool.padL[id]
+        val pr = pool.padR[id]
+        val pt = pool.padT[id]
+        val pb = pool.padB[id]
+        val padX = (pl + pr) as i32
+        val padY = (pt + pb) as i32
+
+        val childMaxW = wb.hasMax() ? ((wb.max - padX) > 0 ? (wb.max - padX) : 0) : BoundsConst.INF
+        val childMaxH = hb.hasMax() ? ((hb.max - padY) > 0 ? (hb.max - padY) : 0) : BoundsConst.INF
+        val childWB = WidthBounds.atMost(childMaxW)
+        val childHB = HeightBounds.atMost(childMaxH)
+
+        var contentW = 0
+        var contentH = 0
+        val k = pool.kind[id]
+        if k == NodePool.NK_SPACER:
+            contentW = 0
+            contentH = 0
+        elif k == NodePool.NK_DIVIDER:
+            contentW = wb.hasMax() ? wb.max : 0
+            contentH = (1.0f * ctx.density) as i32
+            if contentH < 1:
+                contentH = 1
+        elif k == NodePool.NK_ROW:
+            val g = pool.gap[id] as i32
+            var child = pool.firstChild[id]
+            var first = true
+            while child >= 0:
+                if pool.isValid(child) && pool.hasFlag(child, NodePool.NF_VISIBLE):
+                    val cs = measureNode(ctx, child, childWB, childHB)
+                    if !first:
+                        contentW = contentW + g
+                    first = false
+                    contentW = contentW + cs.w + (pool.marL[child] + pool.marR[child]) as i32
+                    val ch = cs.h + (pool.marT[child] + pool.marB[child]) as i32
+                    if ch > contentH:
+                        contentH = ch
+                child = pool.nextSibling[child]
+        elif k == NodePool.NK_COLUMN:
+            val g = pool.gap[id] as i32
+            var child = pool.firstChild[id]
+            var first = true
+            while child >= 0:
+                if pool.isValid(child) && pool.hasFlag(child, NodePool.NF_VISIBLE):
+                    val cs = measureNode(ctx, child, childWB, childHB)
+                    if !first:
+                        contentH = contentH + g
+                    first = false
+                    val cw = cs.w + (pool.marL[child] + pool.marR[child]) as i32
+                    if cw > contentW:
+                        contentW = cw
+                    contentH = contentH + cs.h + (pool.marT[child] + pool.marB[child]) as i32
+                child = pool.nextSibling[child]
+        else:
+            # NK_BOX, NK_SURFACE, NK_OVERLAY, NK_TEXT, NK_ICON, NK_CUSTOM, NK_HOST_VIEW
+            var child = pool.firstChild[id]
+            while child >= 0:
+                if pool.isValid(child) && pool.hasFlag(child, NodePool.NF_VISIBLE):
+                    val cs = measureNode(ctx, child, childWB, childHB)
+                    val cw = cs.w + (pool.marL[child] + pool.marR[child]) as i32
+                    val ch = cs.h + (pool.marT[child] + pool.marB[child]) as i32
+                    if cw > contentW:
+                        contentW = cw
+                    if ch > contentH:
+                        contentH = ch
+                child = pool.nextSibling[child]
+
+        var resW = contentW + padX
+        var resH = contentH + padY
+        if pw >= 0.0f:
+            resW = pw as i32
+        elif pw == BoundsConst.SIZE_FILL && wb.hasMax():
+            resW = wb.max
+        if ph >= 0.0f:
+            resH = ph as i32
+        elif ph == BoundsConst.SIZE_FILL && hb.hasMax():
+            resH = hb.max
+        val minWInt = pool.minW[id] as i32
+        val minHInt = pool.minH[id] as i32
+        if resW < minWInt:
+            resW = minWInt
+        if resH < minHInt:
+            resH = minHInt
+        return Size2i(resW, resH)
+
+    fn layoutNode(ctx: KoraContext, id: i32, width: i32, height: i32):
+        val pool = ctx.pool
+        if !pool.isValid(id):
+            return
+        val wf = width as f32
+        val hf = height as f32
+        if ((pool.dirtyFlags[id] & NodePool.DF_LAYOUT) == 0) && pool.w[id] == wf && pool.h[id] == hf:
+            return
+        pool.w[id] = wf
+        pool.h[id] = hf
+        val d = pool.getDelegate(id)
+        if d != null:
+            d.onLayout(ctx, id, width, height)
+        else:
+            defaultLayout(ctx, id, width, height)
+        pool.dirtyFlags[id] = (pool.dirtyFlags[id] & (~NodePool.DF_LAYOUT))
+
+    fn defaultLayout(ctx: KoraContext, id: i32, width: i32, height: i32):
+        val pool = ctx.pool
+        val pl = pool.padL[id]
+        val pt = pool.padT[id]
+        val innerW = (width as f32) - pl - pool.padR[id]
+        val innerH = (height as f32) - pt - pool.padB[id]
+        val k = pool.kind[id]
+        val g = pool.gap[id]
+
+        if k == NodePool.NK_ROW:
+            var cursorX = pl
+            var child = pool.firstChild[id]
+            while child >= 0:
+                if pool.isValid(child) && pool.hasFlag(child, NodePool.NF_VISIBLE):
+                    val cw = pool.measuredW[child]
+                    val ch = pool.measuredH[child]
+                    cursorX = cursorX + pool.marL[child]
+                    val cy = pt + pool.marT[child]
+                    pool.x[child] = cursorX
+                    pool.y[child] = cy
+                    layoutNode(ctx, child, cw, ch)
+                    cursorX = cursorX + (cw as f32) + pool.marR[child] + g
+                child = pool.nextSibling[child]
+        elif k == NodePool.NK_COLUMN:
+            var cursorY = pt
+            var child = pool.firstChild[id]
+            while child >= 0:
+                if pool.isValid(child) && pool.hasFlag(child, NodePool.NF_VISIBLE):
+                    val cw = pool.measuredW[child]
+                    val ch = pool.measuredH[child]
+                    val cx = pl + pool.marL[child]
+                    cursorY = cursorY + pool.marT[child]
+                    pool.x[child] = cx
+                    pool.y[child] = cursorY
+                    layoutNode(ctx, child, cw, ch)
+                    cursorY = cursorY + (ch as f32) + pool.marB[child] + g
+                child = pool.nextSibling[child]
+        else:
+            var child = pool.firstChild[id]
+            while child >= 0:
+                if pool.isValid(child) && pool.hasFlag(child, NodePool.NF_VISIBLE):
+                    val cw = pool.prefW[child] == BoundsConst.SIZE_FILL ? (innerW as i32) : pool.measuredW[child]
+                    val ch = pool.prefH[child] == BoundsConst.SIZE_FILL ? (innerH as i32) : pool.measuredH[child]
+                    pool.x[child] = pl + pool.marL[child]
+                    pool.y[child] = pt + pool.marT[child]
+                    layoutNode(ctx, child, cw > 0 ? cw : 0, ch > 0 ? ch : 0)
+                child = pool.nextSibling[child]
+
+    fn drawNodeRecursive(canvas: Canvas, ctx: KoraContext, id: i32):
+        val pool = ctx.pool
+        if !pool.isValid(id):
+            return
+        val nf = pool.flags[id]
+        if ((nf & NodePool.NF_VISIBLE) == 0) || pool.alpha[id] <= 0.001f:
+            return
+        if ((nf & NodePool.NF_HAS_LAYER) != 0) && canvas.isHardwareAccelerated():
+            drawLayerNode(canvas, ctx, id)
+            return
+        drawNodeDirect(canvas, ctx, id)
+
+    fn scaleColorAlpha(color: i32, mul: f32) -> i32:
+        if mul >= 0.999f || color == 0:
+            return color
+        val a = ((color >>> 24) & 0xFF) as f32
+        var na = (a * mul) as i32
+        if na < 0:
+            na = 0
+        elif na > 255:
+            na = 255
+        return ((na << 24) | (color & 0x00FFFFFF))
+
+    fn drawLayerNode(canvas: Canvas, ctx: KoraContext, id: i32):
+        val pool = ctx.pool
+        val nw = pool.w[id] as i32
+        val nh = pool.h[id] as i32
+        if nw <= 0 || nh <= 0:
+            return
+        val ox = pool.x[id] + pool.transX[id]
+        val oy = pool.y[id] + pool.transY[id]
+        val sx = pool.scaleX[id]
+        val sy = pool.scaleY[id]
+        val rot = pool.rotDeg[id]
+        val nf = pool.flags[id]
+        val elev = pool.elevation[id]
+        val clip = ((nf & NodePool.NF_CLIP) != 0)
+        if clip && rot == 0.0f && sx == 1.0f && sy == 1.0f:
+            val pad = elev > 0.0f ? (elev * 3.0f + 8.0f) : 2.0f
+            if canvas.quickReject(ox - pad, oy - pad, ox + (nw as f32) + pad, oy + (nh as f32) + pad):
+                return
+        var rn = pool.renderNodes.get(id) as RenderNode
+        val created = rn == null
+        if created:
+            rn = RenderNode("kora")
+            pool.renderNodes.put(id, rn)
+        val sizeChanged = created || rn.getWidth() != nw || rn.getHeight() != nh || rn.getLeft() != 0 || rn.getTop() != 0
+        if sizeChanged:
+            rn.setPosition(0, 0, nw, nh)
+        rn.setTranslationX(ox)
+        rn.setTranslationY(oy)
+        rn.setPivotX((nw as f32) * 0.5f)
+        rn.setPivotY((nh as f32) * 0.5f)
+        rn.setScaleX(sx)
+        rn.setScaleY(sy)
+        rn.setRotationZ(rot)
+        rn.setAlpha(pool.alpha[id])
+        rn.setElevation(elev)
+        rn.setClipToBounds(clip)
+        if created || sizeChanged || ((pool.dirtyFlags[id] & NodePool.DF_CLIP) != 0):
+            val tl = pool.cornerTL[id]
+            val tr = pool.cornerTR[id]
+            val br = pool.cornerBR[id]
+            val bl = pool.cornerBL[id]
+            val uniform = (tl == tr && tr == br && br == bl)
+            if uniform && (elev > 0.0f || clip):
+                tmpOutline.setRoundRect(0, 0, nw, nh, tl > 0.0f ? tl : 0.0f)
+                tmpOutline.setAlpha(1.0f)
+                rn.setOutline(tmpOutline)
+                rn.setClipToOutline(clip)
+                if elev > 0.0f:
+                    val scrim = ctx.colors.scrim
+                    rn.setAmbientShadowColor(scaleColorAlpha(scrim, 0.28f))
+                    rn.setSpotShadowColor(scaleColorAlpha(scrim, 0.42f))
+            else:
+                rn.setClipToOutline(false)
+        # Re-record ONLY on DF_DRAW / size change / empty display list; DF_LAYER alone updates GPU props with zero re-record
+        val needsRecord = sizeChanged || !rn.hasDisplayList() || ((pool.dirtyFlags[id] & NodePool.DF_DRAW) != 0)
+        if needsRecord:
+            val rec = rn.beginRecording(nw, nh)
+            try:
+                drawNodeContents(rec, ctx, id, nw as f32, nh as f32, 1.0f)
+            catch e:
+                ctx.errorCount = ctx.errorCount + 1
+            rn.endRecording()
+            pool.dirtyFlags[id] = (pool.dirtyFlags[id] & (~(NodePool.DF_DRAW | NodePool.DF_LAYER | NodePool.DF_CLIP)))
+        else:
+            pool.dirtyFlags[id] = (pool.dirtyFlags[id] & (~(NodePool.DF_LAYER | NodePool.DF_CLIP)))
+        canvas.drawRenderNode(rn)
+
+    fn drawNodeDirect(canvas: Canvas, ctx: KoraContext, id: i32):
+        val pool = ctx.pool
+        val nw = pool.w[id]
+        val nh = pool.h[id]
+        val ox = pool.x[id] + pool.transX[id]
+        val oy = pool.y[id] + pool.transY[id]
+        val sx = pool.scaleX[id]
+        val sy = pool.scaleY[id]
+        val rot = pool.rotDeg[id]
+        val nf = pool.flags[id]
+        val hasChildren = pool.firstChild[id] >= 0
+        if rot == 0.0f && sx == 1.0f && sy == 1.0f && (((nf & NodePool.NF_CLIP) != 0) || (!hasChildren && nw > 0.0f && nh > 0.0f)):
+            val elev = pool.elevation[id]
+            val pad = elev > 0.0f ? (elev * 3.0f + 8.0f) : 2.0f
+            if canvas.quickReject(ox - pad, oy - pad, ox + nw + pad, oy + nh + pad):
+                pool.dirtyFlags[id] = (pool.dirtyFlags[id] & (~NodePool.DF_DRAW))
+                return
+        val saveCount = canvas.save()
+        canvas.translate(ox, oy)
+        if sx != 1.0f || sy != 1.0f:
+            canvas.scale(sx, sy, nw * 0.5f, nh * 0.5f)
+        if rot != 0.0f:
+            canvas.rotate(rot, nw * 0.5f, nh * 0.5f)
+        val a = pool.alpha[id]
+        var layerAlpha = 1.0f
+        if a < 0.999f && nw > 0.0f && nh > 0.0f:
+            if !hasChildren && pool.getDelegate(id) == null:
+                layerAlpha = a
+            else:
+                val alphaInt = (a * 255.0f) as i32
+                canvas.saveLayerAlpha(0.0f, 0.0f, nw, nh, alphaInt < 0 ? 0 : (alphaInt > 255 ? 255 : alphaInt))
+        drawNodeContents(canvas, ctx, id, nw, nh, layerAlpha)
+        pool.dirtyFlags[id] = (pool.dirtyFlags[id] & (~NodePool.DF_DRAW))
+        canvas.restoreToCount(saveCount)
+
+    fn drawNodeContents(canvas: Canvas, ctx: KoraContext, id: i32, nw: f32, nh: f32, alphaMul: f32):
+        val pool = ctx.pool
+        val d = pool.getDelegate(id)
+        if d != null:
+            d.onDraw(ctx, id, canvas, nw, nh)
+        else:
+            val bg = scaleColorAlpha(pool.bgColor[id], alphaMul)
+            val tl = pool.cornerTL[id]
+            val tr = pool.cornerTR[id]
+            val br = pool.cornerBR[id]
+            val bl = pool.cornerBL[id]
+            val bw = pool.borderWidth[id]
+            val bc = scaleColorAlpha(pool.borderColor[id], alphaMul)
+            if bg != 0 || (bw > 0.0f && bc != 0):
+                drawRect.set(0.0f, 0.0f, nw, nh)
+                val uniform = (tl == tr && tr == br && br == bl)
+                if bg != 0:
+                    drawPaint.setColor(bg)
+                    if tl <= 0.0f && uniform:
+                        canvas.drawRect(drawRect, drawPaint)
+                    elif uniform:
+                        canvas.drawRoundRect(drawRect, tl, tl, drawPaint)
+                    else:
+                        fillClipPathRect(0.0f, 0.0f, nw, nh, tl, tr, br, bl)
+                        canvas.drawPath(clipPath, drawPaint)
+                if bw > 0.0f && bc != 0:
+                    val half = bw * 0.5f
+                    drawRect.set(half, half, nw - half, nh - half)
+                    strokePaint.setColor(bc)
+                    strokePaint.setStrokeWidth(bw)
+                    if tl <= 0.0f && uniform:
+                        canvas.drawRect(drawRect, strokePaint)
+                    elif uniform:
+                        canvas.drawRoundRect(drawRect, tl, tl, strokePaint)
+                    else:
+                        fillClipPathRect(half, half, nw - half, nh - half, tl, tr, br, bl)
+                        canvas.drawPath(clipPath, strokePaint)
+            if pool.kind[id] == NodePool.NK_DIVIDER:
+                val divCol = pool.fgColor[id] != 0 ? pool.fgColor[id] : ctx.colors.outlineVariant
+                drawPaint.setColor(scaleColorAlpha(divCol, alphaMul))
+                canvas.drawRect(0.0f, 0.0f, nw, nh, drawPaint)
+            elif pool.kind[id] == NodePool.NK_TEXT:
+                val payloadStr = pool.getPayload(id) as String
+                if payloadStr != null:
+                    val txtCol = pool.fgColor[id] != 0 ? pool.fgColor[id] : ctx.colors.onSurface
+                    textPaint.setColor(scaleColorAlpha(txtCol, alphaMul))
+                    textPaint.setTextSize(14.0f * ctx.density * ctx.fontScale)
+                    canvas.drawText(payloadStr, pool.padL[id], pool.padT[id] + textPaint.getTextSize(), textPaint)
+
+        var child = pool.firstChild[id]
+        if child < 0:
+            return
+
+        val clip = ((pool.flags[id] & NodePool.NF_CLIP) != 0)
+        val scrollX = pool.scrollX[id]
+        val scrollY = pool.scrollY[id]
+        val hasScroll = scrollX != 0.0f || scrollY != 0.0f
+        val needsSave = clip || hasScroll
+        val sc = needsSave ? canvas.save() : 0
+        if clip:
+            val tl = pool.cornerTL[id]
+            val tr = pool.cornerTR[id]
+            val br = pool.cornerBR[id]
+            val bl = pool.cornerBL[id]
+            if tl > 0.0f || tr > 0.0f || br > 0.0f || bl > 0.0f:
+                if tl == tr && tr == br && br == bl:
+                    clipPath.reset()
+                    drawRect.set(0.0f, 0.0f, nw, nh)
+                    clipPath.addRoundRect(drawRect, tl, tl, Path.Direction.CW)
+                else:
+                    fillClipPathRect(0.0f, 0.0f, nw, nh, tl, tr, br, bl)
+                canvas.clipPath(clipPath)
+            else:
+                canvas.clipRect(0.0f, 0.0f, nw, nh)
+
+        if hasScroll:
+            canvas.translate(-scrollX, -scrollY)
+
+        while child >= 0:
+            drawNodeRecursive(canvas, ctx, child)
+            child = pool.nextSibling[child]
+
+        if needsSave:
+            canvas.restoreToCount(sc)
+
+    fn fillClipPathRect(l: f32, t: f32, r: f32, b: f32, tl: f32, tr: f32, br: f32, bl: f32):
+        clipPath.reset()
+        clipRadii[0] = tl
+        clipRadii[1] = tl
+        clipRadii[2] = tr
+        clipRadii[3] = tr
+        clipRadii[4] = br
+        clipRadii[5] = br
+        clipRadii[6] = bl
+        clipRadii[7] = bl
+        drawRect.set(l, t, r, b)
+        clipPath.addRoundRect(drawRect, clipRadii, Path.Direction.CW)

@@ -1,0 +1,470 @@
+package kora.core
+
+import:
+    android:
+        content.Context
+        os: Handler, Looper
+        view: MotionEvent, VelocityTracker, View, ViewConfiguration, ViewParent
+
+# Lightweight gesture arena: touch slop, VelocityTracker, tap/long-press/drag axis locking,
+# and cooperative parent.requestDisallowInterceptTouchEvent handoff.
+
+class GestureArena:
+    static const AXIS_NONE: i32 = 0
+    static const AXIS_HORIZONTAL: i32 = 1
+    static const AXIS_VERTICAL: i32 = 2
+
+    var touchSlop: f32 = 24.0f
+    var doubleTapSlop: f32 = 100.0f
+    var minFlingVelocity: f32 = 50.0f
+    var maxFlingVelocity: f32 = 8000.0f
+    var longPressTimeoutMs: i64 = 400
+    var doubleTapTimeoutMs: i64 = 300
+    var activePointerId: i32 = -1
+    var downX: f32 = 0.0f
+    var downY: f32 = 0.0f
+    var lastX: f32 = 0.0f
+    var lastY: f32 = 0.0f
+    var lastRawX: f32 = 0.0f
+    var lastRawY: f32 = 0.0f
+    var targetNodeId: i32 = -1
+    var initialTargetId: i32 = -1
+    var scrollNodeId: i32 = -1
+    var hoveredNodeId: i32 = -1
+    var lockedAxis: i32 = 0
+    var isDragging: bool = false
+    var longPressTriggered: bool = false
+    var scrollGotDown: bool = false
+    var lastVelocityX: f32 = 0.0f
+    var lastVelocityY: f32 = 0.0f
+    var velocityTracker: VelocityTracker = null
+    var handler: Handler = null
+    var pendingLongPress: Runnable = null
+    var activeCtx: KoraContext = null
+
+    init(androidCtx: Context = null):
+        if androidCtx != null:
+            val vc = ViewConfiguration.get(androidCtx)
+            if vc != null:
+                val slop = vc.getScaledTouchSlop() as f32
+                if slop > 0.0f:
+                    touchSlop = slop
+                val dtSlop = vc.getScaledDoubleTapSlop() as f32
+                if dtSlop > 0.0f:
+                    doubleTapSlop = dtSlop
+                val minVel = vc.getScaledMinimumFlingVelocity() as f32
+                if minVel > 0.0f:
+                    minFlingVelocity = minVel
+                val maxVel = vc.getScaledMaximumFlingVelocity() as f32
+                if maxVel > 0.0f:
+                    maxFlingVelocity = maxVel
+            val lp = ViewConfiguration.getLongPressTimeout() as i64
+            if lp > 0:
+                longPressTimeoutMs = lp
+            val dt = ViewConfiguration.getDoubleTapTimeout() as i64
+            if dt > 0:
+                doubleTapTimeoutMs = dt
+        try:
+            val looper = Looper.getMainLooper()
+            if looper != null:
+                handler = Handler(looper)
+        catch e:
+            handler = null
+
+    static fn clampFinite(v: f32, maxAbs: f32) -> f32:
+        if v != v || maxAbs <= 0.0f:
+            return 0.0f
+        if v < -maxAbs:
+            return -maxAbs
+        if v > maxAbs:
+            return maxAbs
+        return v
+
+    fn addMovementRaw(event: MotionEvent, rawOffX: f32, rawOffY: f32):
+        ensureTracker()
+        if rawOffX != 0.0f || rawOffY != 0.0f:
+            val copy = MotionEvent.obtain(event)
+            if copy != null:
+                copy.offsetLocation(rawOffX, rawOffY)
+                velocityTracker.addMovement(copy)
+                copy.recycle()
+                return
+        velocityTracker.addMovement(event)
+
+    fn cancelLongPress():
+        if handler != null && pendingLongPress != null:
+            handler.removeCallbacks(pendingLongPress)
+        pendingLongPress = null
+
+    fn ensureTracker():
+        if velocityTracker == null:
+            velocityTracker = VelocityTracker.obtain()
+
+    fn releaseTracker():
+        if velocityTracker != null:
+            velocityTracker.recycle()
+            velocityTracker = null
+
+    fn setPressed(ctx: KoraContext, nodeId: i32, pressed: bool):
+        if ctx != null && ctx.pool.isValid(nodeId):
+            if ctx.pool.hasFlag(nodeId, NodePool.NF_PRESSED) != pressed:
+                ctx.pool.setFlag(nodeId, NodePool.NF_PRESSED, pressed)
+                ctx.markDirty(nodeId, (NodePool.DF_DRAW | NodePool.DF_LAYER))
+
+    fn dispatchDelegateTouch(ctx: KoraContext, nodeId: i32, action: i32, x: f32, y: f32, rawX: f32, rawY: f32) -> bool:
+        if ctx == null || !ctx.pool.isValid(nodeId):
+            return false
+        val d = ctx.pool.getDelegate(nodeId)
+        if d == null:
+            return false
+        try:
+            return d.onTouch(ctx, nodeId, action, x, y, rawX, rawY)
+        catch e:
+            ctx.errorCount = ctx.errorCount + 1
+            return false
+
+    fn requestParentDisallow(hostView: View, disallow: bool):
+        if hostView == null:
+            return
+        val p: ViewParent = hostView.getParent()
+        if p != null:
+            p.requestDisallowInterceptTouchEvent(disallow)
+
+    fn scheduleLongPress(ctx: KoraContext, nodeId: i32):
+        cancelLongPress()
+        if handler == null || ctx == null || !ctx.pool.isValid(nodeId):
+            return
+        if !ctx.pool.hasFlag(nodeId, NodePool.NF_LONG_CLICKABLE):
+            return
+        activeCtx = ctx
+        val selfRef = self
+        val targetId = nodeId
+        pendingLongPress = || => {
+            if selfRef.targetNodeId == targetId && !selfRef.isDragging && selfRef.activeCtx != null && !selfRef.activeCtx.isDisposed && selfRef.activeCtx.pool.isValid(targetId) && selfRef.activeCtx.pool.hasFlag(targetId, NodePool.NF_ENABLED):
+                selfRef.longPressTriggered = true
+                selfRef.setPressed(selfRef.activeCtx, targetId, false)
+                val lcb = selfRef.activeCtx.pool.getLongClick(targetId)
+                if lcb != null:
+                    ErrorBoundary.runSafe(selfRef.activeCtx, "node_long_click", lcb)
+                val hv = selfRef.activeCtx.hostView
+                if hv != null:
+                    KoraHaptics.longPress(hv)
+        }
+        handler.postDelayed(pendingLongPress, longPressTimeoutMs)
+
+    fn setHovered(ctx: KoraContext, nodeId: i32, hovered: bool):
+        if ctx != null && ctx.pool.isValid(nodeId):
+            if ctx.pool.hasFlag(nodeId, NodePool.NF_HOVERED) != hovered:
+                ctx.pool.setFlag(nodeId, NodePool.NF_HOVERED, hovered)
+                ctx.markDirty(nodeId, (NodePool.DF_DRAW | NodePool.DF_LAYER))
+
+    fn tryHandoffToScrollParent(ctx: KoraContext, pool: NodePool, startFromId: i32, x: f32, y: f32, rawX: f32, rawY: f32, prevX: f32, prevY: f32, prevRawX: f32, prevRawY: f32) -> i32:
+        var cand = startFromId >= 0 ? pool.findParentWithFlag(startFromId, NodePool.NF_SCROLLABLE) : -1
+        while cand >= 0:
+            val cOff = pool.localToRootOffset(cand)
+            val sentDown = cand != initialTargetId
+            if sentDown:
+                dispatchDelegateTouch(ctx, cand, MotionEvent.ACTION_DOWN, prevX - cOff.x, prevY - cOff.y, prevRawX, prevRawY)
+            if dispatchDelegateTouch(ctx, cand, MotionEvent.ACTION_MOVE, x - cOff.x, y - cOff.y, rawX, rawY):
+                return cand
+            if sentDown:
+                dispatchDelegateTouch(ctx, cand, MotionEvent.ACTION_CANCEL, x - cOff.x, y - cOff.y, rawX, rawY)
+            cand = pool.findParentWithFlag(cand, NodePool.NF_SCROLLABLE)
+        return -1
+
+    fn onTouchEvent(ctx: KoraContext, hostView: View, event: MotionEvent) -> bool:
+        if ctx == null || ctx.isDisposed || event == null || ctx.rootId < 0:
+            return false
+        val action = event.getActionMasked()
+        val rawOffX = event.getRawX() - event.getX()
+        val rawOffY = event.getRawY() - event.getY()
+        var ptrIdx = activePointerId >= 0 ? event.findPointerIndex(activePointerId) : 0
+        if ptrIdx < 0:
+            ptrIdx = 0
+        val x = event.getX(ptrIdx)
+        val y = event.getY(ptrIdx)
+        val rawX = x + rawOffX
+        val rawY = y + rawOffY
+
+        if action == MotionEvent.ACTION_DOWN:
+            cancelLongPress()
+            val pool = ctx.pool
+            if targetNodeId >= 0:
+                setPressed(ctx, targetNodeId, false)
+                val oldOff = pool.localToRootOffset(targetNodeId)
+                dispatchDelegateTouch(ctx, targetNodeId, MotionEvent.ACTION_CANCEL, x - oldOff.x, y - oldOff.y, rawX, rawY)
+            if scrollNodeId >= 0 && scrollNodeId != targetNodeId && scrollGotDown:
+                val oldSOff = pool.localToRootOffset(scrollNodeId)
+                dispatchDelegateTouch(ctx, scrollNodeId, MotionEvent.ACTION_CANCEL, x - oldSOff.x, y - oldSOff.y, rawX, rawY)
+            resetState()
+            ensureTracker()
+            velocityTracker.clear()
+            addMovementRaw(event, rawOffX, rawOffY)
+
+            activePointerId = event.getPointerId(0)
+            downX = x
+            downY = y
+            lastX = x
+            lastY = y
+            lastRawX = rawX
+            lastRawY = rawY
+            lockedAxis = AXIS_NONE
+            isDragging = false
+            longPressTriggered = false
+            lastVelocityX = 0.0f
+            lastVelocityY = 0.0f
+
+            targetNodeId = pool.hitTest(ctx.rootId, x, y)
+            initialTargetId = targetNodeId
+            scrollNodeId = targetNodeId >= 0 ? pool.findAncestorWithFlag(targetNodeId, NodePool.NF_SCROLLABLE) : pool.hitTestWithMask(ctx.rootId, x, y, NodePool.NF_SCROLLABLE)
+
+            if targetNodeId >= 0:
+                val offset = pool.localToRootOffset(targetNodeId)
+                val dHandled = dispatchDelegateTouch(ctx, targetNodeId, action, x - offset.x, y - offset.y, rawX, rawY)
+                if targetNodeId == scrollNodeId:
+                    scrollGotDown = true
+                val hasCallbacks = pool.isValid(targetNodeId) && (pool.getClick(targetNodeId) != null || pool.getLongClick(targetNodeId) != null)
+                if dHandled || hasCallbacks:
+                    setPressed(ctx, targetNodeId, true)
+                    scheduleLongPress(ctx, targetNodeId)
+                    return true
+                targetNodeId = -1
+                initialTargetId = -1
+            if scrollNodeId >= 0:
+                return true
+            return false
+
+        elif action == MotionEvent.ACTION_POINTER_DOWN:
+            addMovementRaw(event, rawOffX, rawOffY)
+            if activePointerId < 0:
+                val newIdx = event.getActionIndex()
+                activePointerId = event.getPointerId(newIdx)
+                lastX = event.getX(newIdx)
+                lastY = event.getY(newIdx)
+                lastRawX = lastX + rawOffX
+                lastRawY = lastY + rawOffY
+            return targetNodeId >= 0 || scrollNodeId >= 0
+
+        elif action == MotionEvent.ACTION_POINTER_UP:
+            addMovementRaw(event, rawOffX, rawOffY)
+            val upIdx = event.getActionIndex()
+            val upId = event.getPointerId(upIdx)
+            if upId == activePointerId && event.getPointerCount() > 1:
+                val newIdx = upIdx == 0 ? 1 : 0
+                val nx = event.getX(newIdx)
+                val ny = event.getY(newIdx)
+                downX = downX + (nx - lastX)
+                downY = downY + (ny - lastY)
+                activePointerId = event.getPointerId(newIdx)
+                lastX = nx
+                lastY = ny
+                lastRawX = nx + rawOffX
+                lastRawY = ny + rawOffY
+            return targetNodeId >= 0 || scrollNodeId >= 0
+
+        elif action == MotionEvent.ACTION_MOVE:
+            addMovementRaw(event, rawOffX, rawOffY)
+            if activePointerId >= 0 && event.findPointerIndex(activePointerId) < 0 && event.getPointerCount() > 0:
+                downX = downX + (x - lastX)
+                downY = downY + (y - lastY)
+                activePointerId = event.getPointerId(0)
+                lastX = x
+                lastY = y
+                lastRawX = rawX
+                lastRawY = rawY
+            val prevX = lastX
+            val prevY = lastY
+            val prevRawX = lastRawX
+            val prevRawY = lastRawY
+            val dx = x - downX
+            val dy = y - downY
+            val absDx = dx < 0.0f ? -dx : dx
+            val absDy = dy < 0.0f ? -dy : dy
+            val pool = ctx.pool
+
+            if !isDragging && ((dx * dx) + (dy * dy)) > (touchSlop * touchSlop):
+                isDragging = true
+                cancelLongPress()
+                lockedAxis = absDx >= absDy ? AXIS_HORIZONTAL : AXIS_VERTICAL
+                if targetNodeId >= 0:
+                    setPressed(ctx, targetNodeId, false)
+
+            var handled = false
+            if targetNodeId >= 0 && pool.isValid(targetNodeId):
+                val offset = pool.localToRootOffset(targetNodeId)
+                handled = dispatchDelegateTouch(ctx, targetNodeId, action, x - offset.x, y - offset.y, rawX, rawY)
+
+            if !handled && isDragging:
+                var claimed = -1
+                if targetNodeId >= 0:
+                    claimed = tryHandoffToScrollParent(ctx, pool, targetNodeId, x, y, rawX, rawY, prevX, prevY, prevRawX, prevRawY)
+                elif scrollNodeId >= 0 && pool.isValid(scrollNodeId):
+                    val sOff = pool.localToRootOffset(scrollNodeId)
+                    val sentDown = scrollNodeId != initialTargetId
+                    if sentDown:
+                        dispatchDelegateTouch(ctx, scrollNodeId, MotionEvent.ACTION_DOWN, prevX - sOff.x, prevY - sOff.y, prevRawX, prevRawY)
+                        scrollGotDown = true
+                    if dispatchDelegateTouch(ctx, scrollNodeId, MotionEvent.ACTION_MOVE, x - sOff.x, y - sOff.y, rawX, rawY):
+                        claimed = scrollNodeId
+                    else:
+                        if sentDown:
+                            dispatchDelegateTouch(ctx, scrollNodeId, MotionEvent.ACTION_CANCEL, x - sOff.x, y - sOff.y, rawX, rawY)
+                            scrollGotDown = false
+                        claimed = tryHandoffToScrollParent(ctx, pool, scrollNodeId, x, y, rawX, rawY, prevX, prevY, prevRawX, prevRawY)
+                if claimed >= 0:
+                    if targetNodeId >= 0 && targetNodeId != claimed:
+                        setPressed(ctx, targetNodeId, false)
+                        val oldOff = pool.localToRootOffset(targetNodeId)
+                        dispatchDelegateTouch(ctx, targetNodeId, MotionEvent.ACTION_CANCEL, x - oldOff.x, y - oldOff.y, rawX, rawY)
+                    targetNodeId = claimed
+                    scrollNodeId = claimed
+                    initialTargetId = claimed
+                    scrollGotDown = true
+                    handled = true
+                    requestParentDisallow(hostView, true)
+                else:
+                    requestParentDisallow(hostView, false)
+            elif handled && isDragging:
+                requestParentDisallow(hostView, true)
+
+            lastX = x
+            lastY = y
+            lastRawX = rawX
+            lastRawY = rawY
+            return handled || targetNodeId >= 0 || scrollNodeId >= 0
+
+        elif action == MotionEvent.ACTION_UP:
+            cancelLongPress()
+            addMovementRaw(event, rawOffX, rawOffY)
+            velocityTracker.computeCurrentVelocity(1000, maxFlingVelocity)
+            val vxRaw = activePointerId >= 0 ? velocityTracker.getXVelocity(activePointerId) : velocityTracker.getXVelocity()
+            val vyRaw = activePointerId >= 0 ? velocityTracker.getYVelocity(activePointerId) : velocityTracker.getYVelocity()
+            lastVelocityX = GestureArena.clampFinite(vxRaw, maxFlingVelocity)
+            lastVelocityY = GestureArena.clampFinite(vyRaw, maxFlingVelocity)
+
+            val pool = ctx.pool
+            val hitId = targetNodeId
+            val scrollId = scrollNodeId
+            val wasDrag = isDragging
+            val wasLong = longPressTriggered
+
+            if hitId >= 0 && pool.isValid(hitId):
+                setPressed(ctx, hitId, false)
+                val offset = pool.localToRootOffset(hitId)
+                dispatchDelegateTouch(ctx, hitId, action, x - offset.x, y - offset.y, rawX, rawY)
+                if !wasDrag && !wasLong && pool.isValid(hitId) && pool.hasFlag(hitId, NodePool.NF_ENABLED):
+                    val clickCb = pool.getClick(hitId)
+                    if clickCb != null:
+                        ErrorBoundary.runSafe(ctx, "node_click", clickCb)
+                    if pool.isValid(hitId):
+                        val d = pool.getDelegate(hitId)
+                        if d != null:
+                            try:
+                                d.onClick(ctx, hitId)
+                            catch e:
+                                ctx.errorCount = ctx.errorCount + 1
+            if scrollId >= 0 && scrollId != hitId && scrollGotDown && pool.isValid(scrollId):
+                val sOffset = pool.localToRootOffset(scrollId)
+                dispatchDelegateTouch(ctx, scrollId, action, x - sOffset.x, y - sOffset.y, rawX, rawY)
+
+            requestParentDisallow(hostView, false)
+            resetState()
+            return hitId >= 0 || scrollId >= 0
+
+        elif action == MotionEvent.ACTION_CANCEL:
+            cancelLongPress()
+            lastVelocityX = 0.0f
+            lastVelocityY = 0.0f
+            val pool = ctx.pool
+            if targetNodeId >= 0 && pool.isValid(targetNodeId):
+                setPressed(ctx, targetNodeId, false)
+                val offset = pool.localToRootOffset(targetNodeId)
+                dispatchDelegateTouch(ctx, targetNodeId, action, x - offset.x, y - offset.y, rawX, rawY)
+            if scrollNodeId >= 0 && scrollNodeId != targetNodeId && scrollGotDown && pool.isValid(scrollNodeId):
+                val sOffset = pool.localToRootOffset(scrollNodeId)
+                dispatchDelegateTouch(ctx, scrollNodeId, action, x - sOffset.x, y - sOffset.y, rawX, rawY)
+            requestParentDisallow(hostView, false)
+            resetState()
+            return true
+
+        return false
+
+    fn onScrollWheel(ctx: KoraContext, hostView: View, event: MotionEvent) -> bool:
+        if ctx == null || ctx.isDisposed || event == null || ctx.rootId < 0:
+            return false
+        if event.getActionMasked() != MotionEvent.ACTION_SCROLL:
+            return false
+        val vScroll = event.getAxisValue(MotionEvent.AXIS_VSCROLL)
+        val hScroll = event.getAxisValue(MotionEvent.AXIS_HSCROLL)
+        if vScroll == 0.0f && hScroll == 0.0f:
+            return false
+        val step = 64.0f * ctx.density
+        val dx = hScroll * step
+        val dy = vScroll * step
+        val x = event.getX()
+        val y = event.getY()
+        val pool = ctx.pool
+        var cand = pool.hitTestWithMask(ctx.rootId, x, y, NodePool.NF_SCROLLABLE)
+        while cand >= 0:
+            val off = pool.localToRootOffset(cand)
+            val lx = x - off.x
+            val ly = y - off.y
+            val prevSY = pool.scrollY[cand]
+            val prevSX = pool.scrollX[cand]
+            dispatchDelegateTouch(ctx, cand, MotionEvent.ACTION_DOWN, lx, ly, x, y)
+            val handled = dispatchDelegateTouch(ctx, cand, MotionEvent.ACTION_MOVE, lx + dx, ly + dy, x + dx, y + dy)
+            dispatchDelegateTouch(ctx, cand, MotionEvent.ACTION_CANCEL, lx + dx, ly + dy, x + dx, y + dy)
+            if handled && (pool.scrollY[cand] != prevSY || pool.scrollX[cand] != prevSX):
+                return true
+            cand = pool.findParentWithFlag(cand, NodePool.NF_SCROLLABLE)
+        return false
+
+    fn onHover(ctx: KoraContext, hostView: View, event: MotionEvent) -> bool:
+        if ctx == null || ctx.isDisposed || event == null || ctx.rootId < 0:
+            return false
+        val action = event.getActionMasked()
+        if action == MotionEvent.ACTION_HOVER_EXIT:
+            if hoveredNodeId >= 0:
+                setHovered(ctx, hoveredNodeId, false)
+                hoveredNodeId = -1
+                return true
+            return false
+        if action == MotionEvent.ACTION_HOVER_ENTER || action == MotionEvent.ACTION_HOVER_MOVE:
+            val nextId = ctx.pool.hitTest(ctx.rootId, event.getX(), event.getY())
+            if nextId != hoveredNodeId:
+                if hoveredNodeId >= 0:
+                    setHovered(ctx, hoveredNodeId, false)
+                hoveredNodeId = nextId
+                if hoveredNodeId >= 0:
+                    setHovered(ctx, hoveredNodeId, true)
+            return hoveredNodeId >= 0
+        return false
+
+    fn getVelocityX() -> f32 = lastVelocityX
+    fn getVelocityY() -> f32 = lastVelocityY
+    fn getTouchSlop() -> f32 = touchSlop
+    fn getDoubleTapTimeoutMs() -> i64 = doubleTapTimeoutMs
+    fn getDoubleTapSlop() -> f32 = doubleTapSlop
+    fn getMinFlingVelocity() -> f32 = minFlingVelocity
+    fn getMaxFlingVelocity() -> f32 = maxFlingVelocity
+
+    fn resetState():
+        activePointerId = -1
+        targetNodeId = -1
+        initialTargetId = -1
+        scrollNodeId = -1
+        lockedAxis = AXIS_NONE
+        isDragging = false
+        longPressTriggered = false
+        scrollGotDown = false
+        lastRawX = 0.0f
+        lastRawY = 0.0f
+        if velocityTracker != null:
+            velocityTracker.clear()
+
+    fn dispose():
+        cancelLongPress()
+        resetState()
+        releaseTracker()
+        activeCtx = null
+        handler = null

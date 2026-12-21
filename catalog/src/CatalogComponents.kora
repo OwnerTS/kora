@@ -1,0 +1,56 @@
+package kora.catalog
+
+# Production declarative MD3e components compiled by kora_plugin.wasm Phase 0 (map-foreign)
+
+@kora_error_boundary
+component KoraEmptyState(title: String, subtitle: String):
+    Surface(role=surfaceContainerLow, corner=24, width=fill):
+        Column(gap=8, padding=28, align=center, width=fill):
+            Icon(symbol=Symbol.SEARCH, size=32, role=primary)
+            Text(title, style=titleMediumEmp, role=onSurface, align=center)
+            Text(subtitle, style=bodyMedium, role=onSurfaceVariant, align=center)
+
+@kora_error_boundary
+component KoraDetailDescription(desc: String):
+    Column(gap=6, width=fill):
+        Text("Description", style=titleMediumEmp, role=onSurface)
+        Text(desc, style=bodyMedium, role=onSurfaceVariant)
+
+@kora_error_boundary
+component KoraAdaptiveHeader(windowTitle: String):
+    Card(variant=filled, corner=24, padding=16, width=fill):
+        Column(gap=6, width=fill):
+            Row(gap=8, align=spaceBetween, width=fill):
+                Text("Current window", style=labelLarge, role=primary)
+                Badge("Adaptive", role=primaryContainer)
+            Text(windowTitle, style=headlineSmallEmp, role=onSurface, maxLines=2)
+            Text("Layouts adapt automatically as you rotate, resize, or unfold your device.", style=bodyMedium, role=onSurfaceVariant)
+
+@kora_error_boundary
+component KoraPluginStatusCard(headline: String, metricsLine: String, detailLine: String):
+    Card(variant=filled, corner=24, padding=16, width=fill):
+        Column(gap=8, width=fill):
+            Row(gap=8, align=spaceBetween, width=fill):
+                Row(gap=8):
+                    Icon(symbol=Symbol.EXTENSION, size=20, filled=true, role=primary)
+                    Text(headline, style=titleSmallEmp, role=primary)
+                Badge("Wasm v1.1", role=primaryContainer)
+            Text(metricsLine, style=titleMediumEmp, role=onSurface)
+            Text(detailLine, style=bodySmall, role=onSurfaceVariant)
+
+@kora_error_boundary
+component KoraReactivePulseCard(label: String):
+    state pulseActive: bool = true
+    Card(variant=filled, corner=24, padding=16, width=fill):
+        Column(gap=10, width=fill):
+            Row(gap=8, align=spaceBetween, width=fill):
+                Row(gap=8):
+                    Icon(symbol=Symbol.BOLT, size=20, filled=true, role=primary)
+                    Text(label, style=titleMediumEmp, role=onSurface)
+                Badge("Signal", role=primaryContainer)
+            Row(gap=12, width=fill):
+                LoadingIndicator(progress=0.72f, size=40, role=primary)
+                Column(gap=2, weight=1.0f):
+                    Text("Declarative .kora template", style=titleSmall, role=onSurface)
+                    Text("Compiled with SignalBool + error boundary", style=bodySmall, role=onSurfaceVariant)
+            Switch(checked=pulseActive.get(), label="Signal active")

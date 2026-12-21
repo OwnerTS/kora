@@ -1,0 +1,124 @@
+package kora.tokens
+
+import:
+    java.lang.Math
+
+value struct Dp:
+    value: f32
+
+    static fn of(v: f32) -> Dp = Dp(v)
+
+    inline fn px(density: f32) -> f32 = value * density
+
+value struct Sp:
+    value: f32
+
+    static fn of(v: f32) -> Sp = Sp(v)
+
+    inline fn px(density: f32, fontScale: f32) -> f32 = value * density * fontScale
+
+value struct ColorArgb:
+    argb: i32
+
+    static fn of(v: i32) -> ColorArgb = ColorArgb(v)
+
+    static fn rgb(r: i32, g: i32, b: i32) -> ColorArgb:
+        val cr = clampByte(r)
+        val cg = clampByte(g)
+        val cb = clampByte(b)
+        val packed = (0xFF000000 | (cr << 16) | (cg << 8) | cb)
+        return ColorArgb(packed)
+
+    static fn argb(a: i32, r: i32, g: i32, b: i32) -> ColorArgb:
+        val ca = clampByte(a)
+        val cr = clampByte(r)
+        val cg = clampByte(g)
+        val cb = clampByte(b)
+        val packed = ((ca << 24) | (cr << 16) | (cg << 8) | cb)
+        return ColorArgb(packed)
+
+    static fn packArgb(a: i32, r: i32, g: i32, b: i32) -> i32:
+        val ca = clampByte(a)
+        val cr = clampByte(r)
+        val cg = clampByte(g)
+        val cb = clampByte(b)
+        return ((ca << 24) | (cr << 16) | (cg << 8) | cb)
+
+    static fn clampByte(v: i32) -> i32 = v < 0 ? 0 : (v > 255 ? 255 : v)
+
+    static fn alphaOf(color: i32) -> i32 = ((color >>> 24) & 0xFF)
+
+    static fn redOf(color: i32) -> i32 = ((color >>> 16) & 0xFF)
+
+    static fn greenOf(color: i32) -> i32 = ((color >>> 8) & 0xFF)
+
+    static fn blueOf(color: i32) -> i32 = (color & 0xFF)
+
+    static fn withAlpha(color: i32, alpha: f32) -> i32:
+        val clamped = alpha < 0.0f ? 0.0f : (alpha > 1.0f ? 1.0f : alpha)
+        val a = Math.round((clamped * 255.0f) as f64) as i32
+        return ((clampByte(a) << 24) | (color & 0x00FFFFFF))
+
+    static fn withAlphaByte(color: i32, alphaByte: i32) -> i32 = ((clampByte(alphaByte) << 24) | (color & 0x00FFFFFF))
+
+    static fn lerpColor(a: i32, b: i32, t: f32) -> i32:
+        val f = t < 0.0f ? 0.0f : (t > 1.0f ? 1.0f : t)
+        val inv = 1.0f - f
+        val aa = ((a >>> 24) & 0xFF) as f32
+        val ar = ((a >>> 16) & 0xFF) as f32
+        val ag = ((a >>> 8) & 0xFF) as f32
+        val ab = (a & 0xFF) as f32
+        val ba = ((b >>> 24) & 0xFF) as f32
+        val br = ((b >>> 16) & 0xFF) as f32
+        val bg = ((b >>> 8) & 0xFF) as f32
+        val bb = (b & 0xFF) as f32
+        val oa = Math.round(((aa * inv) + (ba * f)) as f64) as i32
+        val orv = Math.round(((ar * inv) + (br * f)) as f64) as i32
+        val og = Math.round(((ag * inv) + (bg * f)) as f64) as i32
+        val ob = Math.round(((ab * inv) + (bb * f)) as f64) as i32
+        return packArgb(oa, orv, og, ob)
+
+    static fn compositeOver(fg: i32, bg: i32) -> i32:
+        val fa = (((fg >>> 24) & 0xFF) as f32) / 255.0f
+        if fa >= 1.0f:
+            return fg
+        if fa <= 0.0f:
+            return bg
+        val ba = (((bg >>> 24) & 0xFF) as f32) / 255.0f
+        val invFa = 1.0f - fa
+        val outA = fa + (ba * invFa)
+        if outA <= 0.00001f:
+            return 0
+        val fr = (((fg >>> 16) & 0xFF) as f32) / 255.0f
+        val fgCh = (((fg >>> 8) & 0xFF) as f32) / 255.0f
+        val fb = ((fg & 0xFF) as f32) / 255.0f
+        val br = (((bg >>> 16) & 0xFF) as f32) / 255.0f
+        val bgCh = (((bg >>> 8) & 0xFF) as f32) / 255.0f
+        val bb = ((bg & 0xFF) as f32) / 255.0f
+        val r = ((fr * fa) + (br * ba * invFa)) / outA
+        val g = ((fgCh * fa) + (bgCh * ba * invFa)) / outA
+        val b = ((fb * fa) + (bb * ba * invFa)) / outA
+        val oa = Math.round((outA * 255.0f) as f64) as i32
+        val orv = Math.round((r * 255.0f) as f64) as i32
+        val og = Math.round((g * 255.0f) as f64) as i32
+        val ob = Math.round((b * 255.0f) as f64) as i32
+        return packArgb(oa, orv, og, ob)
+
+    static fn linearizeChannel(c255: i32) -> f64:
+        val n = (c255 as f64) / 255.0
+        if n <= 0.04045:
+            return n / 12.92
+        return Math.pow((n + 0.055) / 1.055, 2.4)
+
+    static fn luminance(color: i32) -> f32:
+        val r = linearizeChannel((color >>> 16) & 0xFF)
+        val g = linearizeChannel((color >>> 8) & 0xFF)
+        val b = linearizeChannel(color & 0xFF)
+        return ((0.2126 * r) + (0.7152 * g) + (0.0722 * b)) as f32
+
+    static fn contrastRatio(fg: i32, bg: i32) -> f32:
+        val l1 = luminance(fg)
+        val l2 = luminance(bg)
+        val hi = l1 >= l2 ? l1 : l2
+        val lo = l1 >= l2 ? l2 : l1
+        return (hi + 0.05f) / (lo + 0.05f)

@@ -1,0 +1,165 @@
+package kora.text
+
+import:
+    java.lang.Math
+
+# Bit-packed inline text style spec inspired by Compose SpanStyle.kt.
+class SpanSpec:
+    var flags: i32 = 0
+    var color: i32 = 0xFF000000
+    var bgColor: i32 = 0
+    var sizeSp: f32 = 0.0f
+    var letterSpacingEm: f32 = 0.0f
+    var baselineShift: f32 = 0.0f
+    var fontWeight: i32 = 400
+    var roundAxis: f32 = 0.0f
+    var linkId: i32 = -1
+    var pillRadiusDp: f32 = 6.0f
+    var pillPadHDp: f32 = 6.0f
+    var varFontSettings: String = null
+
+    static const FLAG_BOLD: i32 = 1
+    static const FLAG_ITALIC: i32 = 2
+    static const FLAG_UNDERLINE: i32 = 4
+    static const FLAG_STRIKETHROUGH: i32 = 8
+    static const FLAG_COLOR: i32 = 16
+    static const FLAG_BG: i32 = 32
+    static const FLAG_SIZE: i32 = 64
+    static const FLAG_LETTER_SPACING: i32 = 128
+    static const FLAG_BASELINE_SHIFT: i32 = 256
+    static const FLAG_WEIGHT: i32 = 512
+    static const FLAG_ROUND: i32 = 1024
+    static const FLAG_LINK: i32 = 2048
+    static const FLAG_PILL_BG: i32 = 4096
+    static const FLAG_VAR_FONT: i32 = 8192
+
+    init():
+        return
+
+    static fn create() -> SpanSpec = SpanSpec()
+
+    inline fn hasFlag(mask: i32) -> bool = ((flags & mask) != 0)
+
+    fn setFlag(mask: i32, on: bool) -> void:
+        if on:
+            flags = (flags | mask)
+        else:
+            flags = (flags & (~mask))
+
+    fn isBold() -> bool = hasFlag(FLAG_BOLD)
+    fn isItalic() -> bool = hasFlag(FLAG_ITALIC)
+    fn isUnderline() -> bool = hasFlag(FLAG_UNDERLINE)
+    fn isStrikethrough() -> bool = hasFlag(FLAG_STRIKETHROUGH)
+    fn hasColor() -> bool = hasFlag(FLAG_COLOR)
+    fn hasBgColor() -> bool = hasFlag(FLAG_BG)
+    fn hasSizeSp() -> bool = hasFlag(FLAG_SIZE)
+    fn hasLetterSpacing() -> bool = hasFlag(FLAG_LETTER_SPACING)
+    fn hasBaselineShift() -> bool = hasFlag(FLAG_BASELINE_SHIFT)
+    fn hasWeight() -> bool = hasFlag(FLAG_WEIGHT)
+    fn hasRoundAxis() -> bool = hasFlag(FLAG_ROUND)
+    fn hasLink() -> bool = hasFlag(FLAG_LINK)
+    fn hasPillBg() -> bool = hasFlag(FLAG_PILL_BG)
+    fn hasVarFontSettings() -> bool = hasFlag(FLAG_VAR_FONT)
+
+    fn needsMetricSpan() -> bool:
+        val mask = (FLAG_LETTER_SPACING | FLAG_BASELINE_SHIFT | FLAG_WEIGHT | FLAG_ROUND | FLAG_VAR_FONT)
+        return ((flags & mask) != 0)
+
+    fn withColor(argb: i32) -> SpanSpec:
+        color = argb
+        setFlag(FLAG_COLOR, true)
+        return self
+
+    fn withBgColor(argb: i32) -> SpanSpec:
+        bgColor = argb
+        setFlag(FLAG_BG, true)
+        return self
+
+    fn withBold(on: bool) -> SpanSpec:
+        setFlag(FLAG_BOLD, on)
+        if on && !hasWeight():
+            fontWeight = 700
+        return self
+
+    fn withItalic(on: bool) -> SpanSpec:
+        setFlag(FLAG_ITALIC, on)
+        return self
+
+    fn withUnderline(on: bool) -> SpanSpec:
+        setFlag(FLAG_UNDERLINE, on)
+        return self
+
+    fn withStrikethrough(on: bool) -> SpanSpec:
+        setFlag(FLAG_STRIKETHROUGH, on)
+        return self
+
+    fn withSizeSp(sp: f32) -> SpanSpec:
+        sizeSp = sp
+        setFlag(FLAG_SIZE, sp > 0.0f)
+        return self
+
+    fn withLetterSpacing(em: f32) -> SpanSpec:
+        letterSpacingEm = em
+        setFlag(FLAG_LETTER_SPACING, true)
+        return self
+
+    fn withBaselineShift(shiftRatio: f32) -> SpanSpec:
+        baselineShift = shiftRatio
+        setFlag(FLAG_BASELINE_SHIFT, true)
+        return self
+
+    fn withWeight(weight: i32) -> SpanSpec:
+        fontWeight = weight < 100 ? 100 : (weight > 1000 ? 1000 : weight)
+        setFlag(FLAG_WEIGHT, true)
+        return self
+
+    fn withRoundAxis(roundVal: f32) -> SpanSpec:
+        roundAxis = roundVal < 0.0f ? 0.0f : (roundVal > 100.0f ? 100.0f : roundVal)
+        setFlag(FLAG_ROUND, true)
+        return self
+
+    fn withLink(id: i32) -> SpanSpec:
+        linkId = id
+        setFlag(FLAG_LINK, id >= 0)
+        return self
+
+    fn withPillBg(argb: i32, radiusDp: f32, padHDp: f32) -> SpanSpec:
+        bgColor = argb
+        pillRadiusDp = radiusDp
+        pillPadHDp = padHDp
+        setFlag(FLAG_PILL_BG, true)
+        return self
+
+    fn withVarFontSettings(settings: String) -> SpanSpec:
+        varFontSettings = settings
+        setFlag(FLAG_VAR_FONT, settings != null)
+        return self
+
+    fn buildVarFontSettings() -> String:
+        if hasVarFontSettings() && varFontSettings != null:
+            return varFontSettings
+        if hasWeight() && hasRoundAxis():
+            val rInt = Math.round(roundAxis as f64) as i32
+            return f"'wght' {fontWeight}, 'ROND' {rInt}"
+        if hasWeight():
+            return f"'wght' {fontWeight}"
+        if hasRoundAxis():
+            val rInt = Math.round(roundAxis as f64) as i32
+            return f"'ROND' {rInt}"
+        return null
+
+    fn copy() -> SpanSpec:
+        val c = SpanSpec()
+        c.flags = flags
+        c.color = color
+        c.bgColor = bgColor
+        c.sizeSp = sizeSp
+        c.letterSpacingEm = letterSpacingEm
+        c.baselineShift = baselineShift
+        c.fontWeight = fontWeight
+        c.roundAxis = roundAxis
+        c.linkId = linkId
+        c.pillRadiusDp = pillRadiusDp
+        c.pillPadHDp = pillPadHDp
+        c.varFontSettings = varFontSettings
+        return c

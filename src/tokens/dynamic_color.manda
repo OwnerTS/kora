@@ -1,0 +1,336 @@
+package kora.tokens
+
+import:
+    android:
+        content.Context
+        os.Build
+
+# API 31+ Monet dynamic color reader matching DynamicTonalPalette.android.kt.
+# Uses android:color/system_*_light/_dark system tokens on API 34+
+# and system_accent1..3 + system_neutral2 Chroma8 key tone derivation on API 31-33.
+# Resolved via Resources.getIdentifier so the same DEX compiles cleanly against any
+# android.jar (API 31..37) and degrades gracefully to HCT seed generation if unavailable.
+object DynamicColor:
+    static fn resColorByName(ctx: Context, name: String, fallback: i32) -> i32:
+        val res = ctx.getResources()
+        val id = res.getIdentifier(name, "color", "android")
+        if id == 0:
+            return fallback
+        val c = res.getColor(id, ctx.getTheme())
+        if ((c >>> 24) & 0xFF) == 0:
+            return fallback
+        return c
+
+    static fn resNonBlackColor(ctx: Context, name: String, fallback: i32) -> i32:
+        val c = resColorByName(ctx, name, fallback)
+        if ((c & 0x00FFFFFF) == 0) && ((fallback & 0x00FFFFFF) != 0):
+            return fallback
+        return c
+
+    static fn fromSeed(seedArgb: i32, dark: bool) -> ColorScheme:
+        return HctColor.schemeFromSeed(seedArgb, dark)
+
+    static fn systemScheme(ctx: Context, dark: bool) -> ColorScheme:
+        return dark ? systemDark(ctx) : systemLight(ctx)
+
+    static fn systemSchemeWithContrast(ctx: Context, dark: bool, contrastLevel: f32) -> ColorScheme:
+        if contrastLevel <= 0.01f:
+            return systemScheme(ctx, dark)
+        var seed = 0xFF6750A4
+        if ctx != null:
+            try:
+                seed = resNonBlackColor(ctx, "system_accent1_500", 0xFF6750A4)
+            catch e:
+                seed = 0xFF6750A4
+        return HctColor.schemeFromSeed(seed, dark, contrastLevel)
+
+    static fn systemLight(ctx: Context) -> ColorScheme:
+        if ctx == null:
+            return ColorScheme.lightBaseline()
+        try:
+            if Build.VERSION.SDK_INT >= 34:
+                return systemLight34(ctx)
+            return systemLight31(ctx)
+        catch e:
+            return HctColor.schemeFromSeed(0xFF6750A4, false)
+
+    static fn systemDark(ctx: Context) -> ColorScheme:
+        if ctx == null:
+            return ColorScheme.darkBaseline()
+        try:
+            if Build.VERSION.SDK_INT >= 34:
+                return systemDark34(ctx)
+            return systemDark31(ctx)
+        catch e:
+            return HctColor.schemeFromSeed(0xFF6750A4, true)
+
+    static fn systemLight31(ctx: Context) -> ColorScheme:
+        val s = ColorScheme.lightBaseline()
+        # Matches DynamicTonalPalette.android.kt: use system_neutral2 (Chroma8) for all neutral roles on API 31-33.
+        val nvKey = resNonBlackColor(ctx, "system_neutral2_600", s.outline)
+        val nvHue = HctColor.argbToHue(nvKey)
+        val nvChroma = HctColor.argbToChroma(nvKey)
+        val p100 = resNonBlackColor(ctx, "system_accent1_0", s.onPrimary)
+        val p90 = resNonBlackColor(ctx, "system_accent1_100", s.primaryContainer)
+        val p80 = resNonBlackColor(ctx, "system_accent1_200", s.inversePrimary)
+        val p40 = resNonBlackColor(ctx, "system_accent1_600", s.primary)
+        val p30 = resNonBlackColor(ctx, "system_accent1_700", s.onPrimaryFixedVariant)
+        val p10 = resNonBlackColor(ctx, "system_accent1_900", s.onPrimaryContainer)
+        val s100 = resNonBlackColor(ctx, "system_accent2_0", s.onSecondary)
+        val s90 = resNonBlackColor(ctx, "system_accent2_100", s.secondaryContainer)
+        val s80 = resNonBlackColor(ctx, "system_accent2_200", s.secondaryFixedDim)
+        val s40 = resNonBlackColor(ctx, "system_accent2_600", s.secondary)
+        val s30 = resNonBlackColor(ctx, "system_accent2_700", s.onSecondaryFixedVariant)
+        val s10 = resNonBlackColor(ctx, "system_accent2_900", s.onSecondaryContainer)
+        val t100 = resNonBlackColor(ctx, "system_accent3_0", s.onTertiary)
+        val t90 = resNonBlackColor(ctx, "system_accent3_100", s.tertiaryContainer)
+        val t80 = resNonBlackColor(ctx, "system_accent3_200", s.tertiaryFixedDim)
+        val t40 = resNonBlackColor(ctx, "system_accent3_600", s.tertiary)
+        val t30 = resNonBlackColor(ctx, "system_accent3_700", s.onTertiaryFixedVariant)
+        val t10 = resNonBlackColor(ctx, "system_accent3_900", s.onTertiaryContainer)
+        val nv100 = resNonBlackColor(ctx, "system_neutral2_0", s.surfaceContainerLowest)
+        val nv98 = HctColor.hctToArgb(nvHue, nvChroma, 98.0f)
+        val nv96 = HctColor.hctToArgb(nvHue, nvChroma, 96.0f)
+        val nv95 = resNonBlackColor(ctx, "system_neutral2_50", s.inverseOnSurface)
+        val nv94 = HctColor.hctToArgb(nvHue, nvChroma, 94.0f)
+        val nv92 = HctColor.hctToArgb(nvHue, nvChroma, 92.0f)
+        val nv90 = resNonBlackColor(ctx, "system_neutral2_100", s.surfaceContainerHighest)
+        val nv87 = HctColor.hctToArgb(nvHue, nvChroma, 87.0f)
+        val nv80 = resNonBlackColor(ctx, "system_neutral2_200", s.outlineVariant)
+        val nv50 = resNonBlackColor(ctx, "system_neutral2_500", s.outline)
+        val nv30 = resNonBlackColor(ctx, "system_neutral2_700", s.onSurfaceVariant)
+        val nv20 = resNonBlackColor(ctx, "system_neutral2_800", s.inverseSurface)
+        val nv10 = resNonBlackColor(ctx, "system_neutral2_900", s.onSurface)
+        val nv0 = resColorByName(ctx, "system_neutral2_1000", s.scrim)
+        s.primary = p40
+        s.onPrimary = p100
+        s.primaryContainer = p90
+        s.onPrimaryContainer = p10
+        s.inversePrimary = p80
+        s.secondary = s40
+        s.onSecondary = s100
+        s.secondaryContainer = s90
+        s.onSecondaryContainer = s10
+        s.tertiary = t40
+        s.onTertiary = t100
+        s.tertiaryContainer = t90
+        s.onTertiaryContainer = t10
+        s.background = nv98
+        s.onBackground = nv10
+        s.surface = nv98
+        s.onSurface = nv10
+        s.surfaceVariant = nv90
+        s.onSurfaceVariant = nv30
+        s.surfaceTint = p40
+        s.inverseSurface = nv20
+        s.inverseOnSurface = nv95
+        s.outline = nv50
+        s.outlineVariant = nv80
+        s.scrim = nv0
+        s.surfaceBright = nv98
+        s.surfaceDim = nv87
+        s.surfaceContainerLowest = nv100
+        s.surfaceContainerLow = nv96
+        s.surfaceContainer = nv94
+        s.surfaceContainerHigh = nv92
+        s.surfaceContainerHighest = nv90
+        s.primaryFixed = p90
+        s.primaryFixedDim = p80
+        s.onPrimaryFixed = p10
+        s.onPrimaryFixedVariant = p30
+        s.secondaryFixed = s90
+        s.secondaryFixedDim = s80
+        s.onSecondaryFixed = s10
+        s.onSecondaryFixedVariant = s30
+        s.tertiaryFixed = t90
+        s.tertiaryFixedDim = t80
+        s.onTertiaryFixed = t10
+        s.onTertiaryFixedVariant = t30
+        return s
+
+    static fn systemDark31(ctx: Context) -> ColorScheme:
+        val s = ColorScheme.darkBaseline()
+        # Matches DynamicTonalPalette.android.kt: use system_neutral2 (Chroma8) for all neutral roles on API 31-33.
+        val nvKey = resNonBlackColor(ctx, "system_neutral2_600", s.outline)
+        val nvHue = HctColor.argbToHue(nvKey)
+        val nvChroma = HctColor.argbToChroma(nvKey)
+        val p90 = resNonBlackColor(ctx, "system_accent1_100", s.primaryFixed)
+        val p80 = resNonBlackColor(ctx, "system_accent1_200", s.primary)
+        val p40 = resNonBlackColor(ctx, "system_accent1_600", s.inversePrimary)
+        val p30 = resNonBlackColor(ctx, "system_accent1_700", s.primaryContainer)
+        val p20 = resNonBlackColor(ctx, "system_accent1_800", s.onPrimary)
+        val p10 = resNonBlackColor(ctx, "system_accent1_900", s.onPrimaryFixed)
+        val s90 = resNonBlackColor(ctx, "system_accent2_100", s.secondaryFixed)
+        val s80 = resNonBlackColor(ctx, "system_accent2_200", s.secondary)
+        val s30 = resNonBlackColor(ctx, "system_accent2_700", s.secondaryContainer)
+        val s20 = resNonBlackColor(ctx, "system_accent2_800", s.onSecondary)
+        val s10 = resNonBlackColor(ctx, "system_accent2_900", s.onSecondaryFixed)
+        val t90 = resNonBlackColor(ctx, "system_accent3_100", s.tertiaryFixed)
+        val t80 = resNonBlackColor(ctx, "system_accent3_200", s.tertiary)
+        val t30 = resNonBlackColor(ctx, "system_accent3_700", s.tertiaryContainer)
+        val t20 = resNonBlackColor(ctx, "system_accent3_800", s.onTertiary)
+        val t10 = resNonBlackColor(ctx, "system_accent3_900", s.onTertiaryFixed)
+        val nv90 = resNonBlackColor(ctx, "system_neutral2_100", s.onSurface)
+        val nv80 = resNonBlackColor(ctx, "system_neutral2_200", s.onSurfaceVariant)
+        val nv60 = resNonBlackColor(ctx, "system_neutral2_400", s.outline)
+        val nv30 = resNonBlackColor(ctx, "system_neutral2_700", s.outlineVariant)
+        val nv24 = HctColor.hctToArgb(nvHue, nvChroma, 24.0f)
+        val nv22 = HctColor.hctToArgb(nvHue, nvChroma, 22.0f)
+        val nv20 = resNonBlackColor(ctx, "system_neutral2_800", s.inverseOnSurface)
+        val nv17 = HctColor.hctToArgb(nvHue, nvChroma, 17.0f)
+        val nv12 = HctColor.hctToArgb(nvHue, nvChroma, 12.0f)
+        val nv10 = resNonBlackColor(ctx, "system_neutral2_900", s.surfaceContainerLow)
+        val nv6 = HctColor.hctToArgb(nvHue, nvChroma, 6.0f)
+        val nv4 = HctColor.hctToArgb(nvHue, nvChroma, 4.0f)
+        val nv0 = resColorByName(ctx, "system_neutral2_1000", s.scrim)
+        s.primary = p80
+        s.onPrimary = p20
+        s.primaryContainer = p30
+        s.onPrimaryContainer = p90
+        s.inversePrimary = p40
+        s.secondary = s80
+        s.onSecondary = s20
+        s.secondaryContainer = s30
+        s.onSecondaryContainer = s90
+        s.tertiary = t80
+        s.onTertiary = t20
+        s.tertiaryContainer = t30
+        s.onTertiaryContainer = t90
+        s.background = nv6
+        s.onBackground = nv90
+        s.surface = nv6
+        s.onSurface = nv90
+        s.surfaceVariant = nv30
+        s.onSurfaceVariant = nv80
+        s.surfaceTint = p80
+        s.inverseSurface = nv90
+        s.inverseOnSurface = nv20
+        s.outline = nv60
+        s.outlineVariant = nv30
+        s.scrim = nv0
+        s.surfaceBright = nv24
+        s.surfaceDim = nv6
+        s.surfaceContainerLowest = nv4
+        s.surfaceContainerLow = nv10
+        s.surfaceContainer = nv12
+        s.surfaceContainerHigh = nv17
+        s.surfaceContainerHighest = nv22
+        s.primaryFixed = p90
+        s.primaryFixedDim = p80
+        s.onPrimaryFixed = p10
+        s.onPrimaryFixedVariant = p30
+        s.secondaryFixed = s90
+        s.secondaryFixedDim = s80
+        s.onSecondaryFixed = s10
+        s.onSecondaryFixedVariant = s30
+        s.tertiaryFixed = t90
+        s.tertiaryFixedDim = t80
+        s.onTertiaryFixed = t10
+        s.onTertiaryFixedVariant = t30
+        return s
+
+    static fn systemLight34(ctx: Context) -> ColorScheme:
+        val s = systemLight31(ctx)
+        if api >= 34:
+            s.primary = resNonBlackColor(ctx, "system_primary_light", s.primary)
+            s.onPrimary = resNonBlackColor(ctx, "system_on_primary_light", s.onPrimary)
+            s.primaryContainer = resNonBlackColor(ctx, "system_primary_container_light", s.primaryContainer)
+            s.onPrimaryContainer = resNonBlackColor(ctx, "system_on_primary_container_light", s.onPrimaryContainer)
+            s.inversePrimary = resNonBlackColor(ctx, "system_primary_dark", s.inversePrimary)
+            s.secondary = resNonBlackColor(ctx, "system_secondary_light", s.secondary)
+            s.onSecondary = resNonBlackColor(ctx, "system_on_secondary_light", s.onSecondary)
+            s.secondaryContainer = resNonBlackColor(ctx, "system_secondary_container_light", s.secondaryContainer)
+            s.onSecondaryContainer = resNonBlackColor(ctx, "system_on_secondary_container_light", s.onSecondaryContainer)
+            s.tertiary = resNonBlackColor(ctx, "system_tertiary_light", s.tertiary)
+            s.onTertiary = resNonBlackColor(ctx, "system_on_tertiary_light", s.onTertiary)
+            s.tertiaryContainer = resNonBlackColor(ctx, "system_tertiary_container_light", s.tertiaryContainer)
+            s.onTertiaryContainer = resNonBlackColor(ctx, "system_on_tertiary_container_light", s.onTertiaryContainer)
+            s.background = resNonBlackColor(ctx, "system_background_light", s.background)
+            s.onBackground = resNonBlackColor(ctx, "system_on_background_light", s.onBackground)
+            s.surface = resNonBlackColor(ctx, "system_surface_light", s.surface)
+            s.onSurface = resNonBlackColor(ctx, "system_on_surface_light", s.onSurface)
+            s.surfaceVariant = resNonBlackColor(ctx, "system_surface_variant_light", s.surfaceVariant)
+            s.onSurfaceVariant = resNonBlackColor(ctx, "system_on_surface_variant_light", s.onSurfaceVariant)
+            s.surfaceTint = s.primary
+            s.inverseSurface = resNonBlackColor(ctx, "system_surface_dark", s.inverseSurface)
+            s.inverseOnSurface = resNonBlackColor(ctx, "system_on_surface_dark", s.inverseOnSurface)
+            s.error = resNonBlackColor(ctx, "system_error_light", s.error)
+            s.onError = resNonBlackColor(ctx, "system_on_error_light", s.onError)
+            s.errorContainer = resNonBlackColor(ctx, "system_error_container_light", s.errorContainer)
+            s.onErrorContainer = resNonBlackColor(ctx, "system_on_error_container_light", s.onErrorContainer)
+            s.scrim = 0xFF000000
+            s.outline = resNonBlackColor(ctx, "system_outline_light", s.outline)
+            s.outlineVariant = resNonBlackColor(ctx, "system_outline_variant_light", s.outlineVariant)
+            s.surfaceBright = resNonBlackColor(ctx, "system_surface_bright_light", s.surfaceBright)
+            s.surfaceDim = resNonBlackColor(ctx, "system_surface_dim_light", s.surfaceDim)
+            s.surfaceContainerLowest = resNonBlackColor(ctx, "system_surface_container_lowest_light", s.surfaceContainerLowest)
+            s.surfaceContainerLow = resNonBlackColor(ctx, "system_surface_container_low_light", s.surfaceContainerLow)
+            s.surfaceContainer = resNonBlackColor(ctx, "system_surface_container_light", s.surfaceContainer)
+            s.surfaceContainerHigh = resNonBlackColor(ctx, "system_surface_container_high_light", s.surfaceContainerHigh)
+            s.surfaceContainerHighest = resNonBlackColor(ctx, "system_surface_container_highest_light", s.surfaceContainerHighest)
+            s.primaryFixed = resNonBlackColor(ctx, "system_primary_fixed", s.primaryFixed)
+            s.primaryFixedDim = resNonBlackColor(ctx, "system_primary_fixed_dim", s.primaryFixedDim)
+            s.onPrimaryFixed = resNonBlackColor(ctx, "system_on_primary_fixed", s.onPrimaryFixed)
+            s.onPrimaryFixedVariant = resNonBlackColor(ctx, "system_on_primary_fixed_variant", s.onPrimaryFixedVariant)
+            s.secondaryFixed = resNonBlackColor(ctx, "system_secondary_fixed", s.secondaryFixed)
+            s.secondaryFixedDim = resNonBlackColor(ctx, "system_secondary_fixed_dim", s.secondaryFixedDim)
+            s.onSecondaryFixed = resNonBlackColor(ctx, "system_on_secondary_fixed", s.onSecondaryFixed)
+            s.onSecondaryFixedVariant = resNonBlackColor(ctx, "system_on_secondary_fixed_variant", s.onSecondaryFixedVariant)
+            s.tertiaryFixed = resNonBlackColor(ctx, "system_tertiary_fixed", s.tertiaryFixed)
+            s.tertiaryFixedDim = resNonBlackColor(ctx, "system_tertiary_fixed_dim", s.tertiaryFixedDim)
+            s.onTertiaryFixed = resNonBlackColor(ctx, "system_on_tertiary_fixed", s.onTertiaryFixed)
+            s.onTertiaryFixedVariant = resNonBlackColor(ctx, "system_on_tertiary_fixed_variant", s.onTertiaryFixedVariant)
+        return s
+
+    static fn systemDark34(ctx: Context) -> ColorScheme:
+        val s = systemDark31(ctx)
+        if api >= 34:
+            s.primary = resNonBlackColor(ctx, "system_primary_dark", s.primary)
+            s.onPrimary = resNonBlackColor(ctx, "system_on_primary_dark", s.onPrimary)
+            s.primaryContainer = resNonBlackColor(ctx, "system_primary_container_dark", s.primaryContainer)
+            s.onPrimaryContainer = resNonBlackColor(ctx, "system_on_primary_container_dark", s.onPrimaryContainer)
+            s.inversePrimary = resNonBlackColor(ctx, "system_primary_light", s.inversePrimary)
+            s.secondary = resNonBlackColor(ctx, "system_secondary_dark", s.secondary)
+            s.onSecondary = resNonBlackColor(ctx, "system_on_secondary_dark", s.onSecondary)
+            s.secondaryContainer = resNonBlackColor(ctx, "system_secondary_container_dark", s.secondaryContainer)
+            s.onSecondaryContainer = resNonBlackColor(ctx, "system_on_secondary_container_dark", s.onSecondaryContainer)
+            s.tertiary = resNonBlackColor(ctx, "system_tertiary_dark", s.tertiary)
+            s.onTertiary = resNonBlackColor(ctx, "system_on_tertiary_dark", s.onTertiary)
+            s.tertiaryContainer = resNonBlackColor(ctx, "system_tertiary_container_dark", s.tertiaryContainer)
+            s.onTertiaryContainer = resNonBlackColor(ctx, "system_on_tertiary_container_dark", s.onTertiaryContainer)
+            s.background = resNonBlackColor(ctx, "system_background_dark", s.background)
+            s.onBackground = resNonBlackColor(ctx, "system_on_background_dark", s.onBackground)
+            s.surface = resNonBlackColor(ctx, "system_surface_dark", s.surface)
+            s.onSurface = resNonBlackColor(ctx, "system_on_surface_dark", s.onSurface)
+            s.surfaceVariant = resNonBlackColor(ctx, "system_surface_variant_dark", s.surfaceVariant)
+            s.onSurfaceVariant = resNonBlackColor(ctx, "system_on_surface_variant_dark", s.onSurfaceVariant)
+            s.surfaceTint = s.primary
+            s.inverseSurface = resNonBlackColor(ctx, "system_surface_light", s.inverseSurface)
+            s.inverseOnSurface = resNonBlackColor(ctx, "system_on_surface_light", s.inverseOnSurface)
+            s.error = resNonBlackColor(ctx, "system_error_dark", s.error)
+            s.onError = resNonBlackColor(ctx, "system_on_error_dark", s.onError)
+            s.errorContainer = resNonBlackColor(ctx, "system_error_container_dark", s.errorContainer)
+            s.onErrorContainer = resNonBlackColor(ctx, "system_on_error_container_dark", s.onErrorContainer)
+            s.scrim = 0xFF000000
+            s.outline = resNonBlackColor(ctx, "system_outline_dark", s.outline)
+            s.outlineVariant = resNonBlackColor(ctx, "system_outline_variant_dark", s.outlineVariant)
+            s.surfaceBright = resNonBlackColor(ctx, "system_surface_bright_dark", s.surfaceBright)
+            s.surfaceDim = resNonBlackColor(ctx, "system_surface_dim_dark", s.surfaceDim)
+            s.surfaceContainerLowest = resNonBlackColor(ctx, "system_surface_container_lowest_dark", s.surfaceContainerLowest)
+            s.surfaceContainerLow = resNonBlackColor(ctx, "system_surface_container_low_dark", s.surfaceContainerLow)
+            s.surfaceContainer = resNonBlackColor(ctx, "system_surface_container_dark", s.surfaceContainer)
+            s.surfaceContainerHigh = resNonBlackColor(ctx, "system_surface_container_high_dark", s.surfaceContainerHigh)
+            s.surfaceContainerHighest = resNonBlackColor(ctx, "system_surface_container_highest_dark", s.surfaceContainerHighest)
+            s.primaryFixed = resNonBlackColor(ctx, "system_primary_fixed", s.primaryFixed)
+            s.primaryFixedDim = resNonBlackColor(ctx, "system_primary_fixed_dim", s.primaryFixedDim)
+            s.onPrimaryFixed = resNonBlackColor(ctx, "system_on_primary_fixed", s.onPrimaryFixed)
+            s.onPrimaryFixedVariant = resNonBlackColor(ctx, "system_on_primary_fixed_variant", s.onPrimaryFixedVariant)
+            s.secondaryFixed = resNonBlackColor(ctx, "system_secondary_fixed", s.secondaryFixed)
+            s.secondaryFixedDim = resNonBlackColor(ctx, "system_secondary_fixed_dim", s.secondaryFixedDim)
+            s.onSecondaryFixed = resNonBlackColor(ctx, "system_on_secondary_fixed", s.onSecondaryFixed)
+            s.onSecondaryFixedVariant = resNonBlackColor(ctx, "system_on_secondary_fixed_variant", s.onSecondaryFixedVariant)
+            s.tertiaryFixed = resNonBlackColor(ctx, "system_tertiary_fixed", s.tertiaryFixed)
+            s.tertiaryFixedDim = resNonBlackColor(ctx, "system_tertiary_fixed_dim", s.tertiaryFixedDim)
+            s.onTertiaryFixed = resNonBlackColor(ctx, "system_on_tertiary_fixed", s.onTertiaryFixed)
+            s.onTertiaryFixedVariant = resNonBlackColor(ctx, "system_on_tertiary_fixed_variant", s.onTertiaryFixedVariant)
+        return s

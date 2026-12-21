@@ -1,0 +1,287 @@
+package kora.gfx
+
+import:
+    android.graphics.Path
+    java.lang.Math
+
+# Zero-alloc arc-length-matched cubic loop morph between any two MaterialShapes polygons.
+# Supports spring overshoot values outside [0, 1] without clamping.
+class ShapeMorph:
+    var startCubics: [f32]
+    var endCubics: [f32]
+    var deltaCubics: [f32]
+    var cubicCount: i32
+    var fromShapeId: i32
+    var toShapeId: i32
+
+    init(fromShapeId: i32, toShapeId: i32):
+        self.fromShapeId = fromShapeId
+        self.toShapeId = toShapeId
+        val src = MaterialShapesLib.get(fromShapeId).cubics
+        val dst = MaterialShapesLib.get(toShapeId).cubics
+        val srcN = src.length / 8
+        val dstN = dst.length / 8
+        val targetN = srcN >= dstN ? srcN : dstN
+        val safeN = targetN < 4 ? 4 : targetN
+        self.cubicCount = safeN
+        val resA = ShapeMorph.resampleLoop(src, safeN)
+        val resB = ShapeMorph.resampleLoop(dst, safeN)
+        val bestShift = ShapeMorph.findBestCyclicShift(resA, resB, safeN)
+        val rotB = ShapeMorph.rotateLoop(resB, safeN, bestShift)
+        val deltas = [f32; safeN * 8]
+        var k = 0
+        while k < deltas.length:
+            deltas[k] = rotB[k] - resA[k]
+            k += 1
+        self.startCubics = resA
+        self.endCubics = rotB
+        self.deltaCubics = deltas
+
+    static fn cubicEval(p0: f32, p1: f32, p2: f32, p3: f32, t: f32) -> f32:
+        val u = 1.0f - t
+        return (u * u * u * p0) + (3.0f * u * u * t * p1) + (3.0f * u * t * t * p2) + (t * t * t * p3)
+
+    static fn estimateCubicLength(cubics: [f32], base: i32) -> f32:
+        val ax = cubics[base]
+        val ay = cubics[base + 1]
+        val c1x = cubics[base + 2]
+        val c1y = cubics[base + 3]
+        val c2x = cubics[base + 4]
+        val c2y = cubics[base + 5]
+        val bx = cubics[base + 6]
+        val by = cubics[base + 7]
+        var len = 0.0f
+        var px = ax
+        var py = ay
+        var s = 1
+        while s <= 8:
+            val t = (s as f32) / 8.0f
+            val nx = cubicEval(ax, c1x, c2x, bx, t)
+            val ny = cubicEval(ay, c1y, c2y, by, t)
+            val dx = nx - px
+            val dy = ny - py
+            len += Math.sqrt(((dx * dx) + (dy * dy)) as f64) as f32
+            px = nx
+            py = ny
+            s += 1
+        return len
+
+    # Split cubic [t0, t1] via de Casteljau subdivision into out[outBase..outBase+7]
+    static fn writeSubCubic(src: [f32], srcBase: i32, t0: f32, t1: f32, out: [f32], outBase: i32) -> void:
+        val p0x = src[srcBase]
+        val p0y = src[srcBase + 1]
+        val p1x = src[srcBase + 2]
+        val p1y = src[srcBase + 3]
+        val p2x = src[srcBase + 4]
+        val p2y = src[srcBase + 5]
+        val p3x = src[srcBase + 6]
+        val p3y = src[srcBase + 7]
+        # First split at t1 keeping left half [0, t1]
+        val q01x = p0x + ((p1x - p0x) * t1)
+        val q01y = p0y + ((p1y - p0y) * t1)
+        val q12x = p1x + ((p2x - p1x) * t1)
+        val q12y = p1y + ((p2y - p1y) * t1)
+        val q23x = p2x + ((p3x - p2x) * t1)
+        val q23y = p2y + ((p3y - p2y) * t1)
+        val q012x = q01x + ((q12x - q01x) * t1)
+        val q012y = q01y + ((q12y - q01y) * t1)
+        val q123x = q12x + ((q23x - q12x) * t1)
+        val q123y = q12y + ((q23y - q12y) * t1)
+        val qendx = q012x + ((q123x - q012x) * t1)
+        val qendy = q012y + ((q123y - q012y) * t1)
+        # Then split [0, t1] at u = t0 / t1 keeping right half [u, 1]
+        val u = t1 <= 0.00001f ? 0.0f : (t0 / t1)
+        val r01x = p0x + ((q01x - p0x) * u)
+        val r01y = p0y + ((q01y - p0y) * u)
+        val r12x = q01x + ((q012x - q01x) * u)
+        val r12y = q01y + ((q012y - q01y) * u)
+        val r23x = q012x + ((qendx - q012x) * u)
+        val r23y = q012y + ((qendy - q012y) * u)
+        val r012x = r01x + ((r12x - r01x) * u)
+        val r012y = r01y + ((r12y - r01y) * u)
+        val r123x = r12x + ((r23x - r12x) * u)
+        val r123y = r12y + ((r23y - r12y) * u)
+        val rstartx = r012x + ((r123x - r012x) * u)
+        val rstarty = r012y + ((r123y - r012y) * u)
+        out[outBase] = rstartx
+        out[outBase + 1] = rstarty
+        out[outBase + 2] = r123x
+        out[outBase + 3] = r123y
+        out[outBase + 4] = r23x
+        out[outBase + 5] = r23y
+        out[outBase + 6] = qendx
+        out[outBase + 7] = qendy
+
+    static fn resampleLoop(src: [f32], targetN: i32) -> [f32]:
+        val srcN = src.length / 8
+        if srcN <= 0:
+            return MaterialShapesLib.fallbackCircleCubics()
+        if srcN == targetN:
+            val copy = [f32; targetN * 8]
+            var k = 0
+            while k < copy.length:
+                copy[k] = src[k]
+                k += 1
+            return copy
+        val cumLen = [f32; srcN + 1]
+        cumLen[0] = 0.0f
+        var i = 0
+        while i < srcN:
+            val segLen = estimateCubicLength(src, i * 8)
+            cumLen[i + 1] = cumLen[i] + (segLen < 0.0001f ? 0.0001f : segLen)
+            i += 1
+        val totalLen = cumLen[srcN]
+        val out = [f32; targetN * 8]
+        val step = totalLen / (targetN as f32)
+        var seg = 0
+        var k = 0
+        while k < targetN:
+            val d0 = (k as f32) * step
+            val d1 = k == (targetN - 1) ? totalLen : (((k + 1) as f32) * step)
+            while seg < (srcN - 1) && cumLen[seg + 1] <= d0:
+                seg += 1
+            val s0 = cumLen[seg]
+            val s1 = cumLen[seg + 1]
+            val span = s1 - s0
+            val t0 = span <= 0.00001f ? 0.0f : ((d0 - s0) / span)
+            val ct0 = t0 < 0.0f ? 0.0f : (t0 > 1.0f ? 1.0f : t0)
+            if d1 <= s1 || seg == (srcN - 1):
+                val t1 = span <= 0.00001f ? 1.0f : ((d1 - s0) / span)
+                val ct1 = t1 < ct0 ? ct0 : (t1 > 1.0f ? 1.0f : t1)
+                writeSubCubic(src, seg * 8, ct0, ct1, out, k * 8)
+            else:
+                # Spans across a source segment boundary: emit smooth cubic fitting start/end tangents
+                val ob = k * 8
+                val ax = cubicEval(src[seg * 8], src[(seg * 8) + 2], src[(seg * 8) + 4], src[(seg * 8) + 6], ct0)
+                val ay = cubicEval(src[(seg * 8) + 1], src[(seg * 8) + 3], src[(seg * 8) + 5], src[(seg * 8) + 7], ct0)
+                var endSeg = seg
+                while endSeg < (srcN - 1) && cumLen[endSeg + 1] < d1:
+                    endSeg += 1
+                val es0 = cumLen[endSeg]
+                val es1 = cumLen[endSeg + 1]
+                val eSpan = es1 - es0
+                val rt1 = eSpan <= 0.00001f ? 1.0f : ((d1 - es0) / eSpan)
+                val ct1 = rt1 < 0.0f ? 0.0f : (rt1 > 1.0f ? 1.0f : rt1)
+                val eb = endSeg * 8
+                val bx = cubicEval(src[eb], src[eb + 2], src[eb + 4], src[eb + 6], ct1)
+                val by = cubicEval(src[eb + 1], src[eb + 3], src[eb + 5], src[eb + 7], ct1)
+                val mx = src[eb]
+                val my = src[eb + 1]
+                out[ob] = ax
+                out[ob + 1] = ay
+                out[ob + 2] = ax + ((mx - ax) * 0.6666667f)
+                out[ob + 3] = ay + ((my - ay) * 0.6666667f)
+                out[ob + 4] = bx + ((mx - bx) * 0.6666667f)
+                out[ob + 5] = by + ((my - by) * 0.6666667f)
+                out[ob + 6] = bx
+                out[ob + 7] = by
+            k += 1
+        return out
+
+    static fn findBestCyclicShift(a: [f32], b: [f32], n: i32) -> i32:
+        var bestShift = 0
+        var bestDist = 1.0e30f
+        var shift = 0
+        while shift < n:
+            var dist = 0.0f
+            var i = 0
+            while i < n:
+                val j = (i + shift) % n
+                val dx = a[i * 8] - b[j * 8]
+                val dy = a[(i * 8) + 1] - b[(j * 8) + 1]
+                dist += (dx * dx) + (dy * dy)
+                i += 1
+            if dist < bestDist:
+                bestDist = dist
+                bestShift = shift
+            shift += 1
+        return bestShift
+
+    static fn rotateLoop(src: [f32], n: i32, shift: i32) -> [f32]:
+        if shift == 0:
+            return src
+        val out = [f32; n * 8]
+        var i = 0
+        while i < n:
+            val j = (i + shift) % n
+            val sb = j * 8
+            val ob = i * 8
+            var c = 0
+            while c < 8:
+                out[ob + c] = src[sb + c]
+                c += 1
+            i += 1
+        return out
+
+    fn writeMorphedPath(progress: f32, outPath: Path, cx: f32, cy: f32, size: f32, rotDeg: f32) -> void:
+        if outPath == null:
+            return
+        outPath.reset()
+        if !(size > 0.0f) || (size - size) != 0.0f:
+            return
+        val n = cubicCount
+        if n <= 0:
+            outPath.addCircle(cx, cy, size * 0.5f, Path.Direction.CW)
+            return
+        # Note: progress is NOT clamped so expressive spring overshoot works naturally!
+        val t = (progress - progress) == 0.0f ? progress : 0.0f
+        val sc = startCubics
+        val dc = deltaCubics
+        if rotDeg == 0.0f:
+            val ox = cx - (0.5f * size)
+            val oy = cy - (0.5f * size)
+            var i = 0
+            while i < n:
+                val b = i * 8
+                if i == 0:
+                    val ax = sc[b] + (dc[b] * t)
+                    val ay = sc[b + 1] + (dc[b + 1] * t)
+                    outPath.moveTo(ox + (ax * size), oy + (ay * size))
+                val c1x = sc[b + 2] + (dc[b + 2] * t)
+                val c1y = sc[b + 3] + (dc[b + 3] * t)
+                val c2x = sc[b + 4] + (dc[b + 4] * t)
+                val c2y = sc[b + 5] + (dc[b + 5] * t)
+                val bx = sc[b + 6] + (dc[b + 6] * t)
+                val by = sc[b + 7] + (dc[b + 7] * t)
+                outPath.cubicTo(
+                    ox + (c1x * size),
+                    oy + (c1y * size),
+                    ox + (c2x * size),
+                    oy + (c2y * size),
+                    ox + (bx * size),
+                    oy + (by * size)
+                )
+                i += 1
+        else:
+            val rad = Math.toRadians(rotDeg as f64)
+            val cosA = Math.cos(rad) as f32
+            val sinA = Math.sin(rad) as f32
+            val m00 = cosA * size
+            val m01 = -sinA * size
+            val m10 = sinA * size
+            val m11 = cosA * size
+            val ox = cx - (0.5f * (m00 + m01))
+            val oy = cy - (0.5f * (m10 + m11))
+            var i = 0
+            while i < n:
+                val b = i * 8
+                if i == 0:
+                    val ax = sc[b] + (dc[b] * t)
+                    val ay = sc[b + 1] + (dc[b + 1] * t)
+                    outPath.moveTo(ox + (ax * m00) + (ay * m01), oy + (ax * m10) + (ay * m11))
+                val c1x = sc[b + 2] + (dc[b + 2] * t)
+                val c1y = sc[b + 3] + (dc[b + 3] * t)
+                val c2x = sc[b + 4] + (dc[b + 4] * t)
+                val c2y = sc[b + 5] + (dc[b + 5] * t)
+                val bx = sc[b + 6] + (dc[b + 6] * t)
+                val by = sc[b + 7] + (dc[b + 7] * t)
+                outPath.cubicTo(
+                    ox + (c1x * m00) + (c1y * m01),
+                    oy + (c1x * m10) + (c1y * m11),
+                    ox + (c2x * m00) + (c2y * m01),
+                    oy + (c2x * m10) + (c2y * m11),
+                    ox + (bx * m00) + (by * m01),
+                    oy + (bx * m10) + (by * m11)
+                )
+                i += 1
+        outPath.close()

@@ -1,0 +1,1334 @@
+package kora.catalog
+
+import:
+    android:
+        app.Activity
+        content.Context
+        graphics: Canvas, LinearGradient, Paint, RectF, Shader
+        os.Bundle
+        view:
+            MotionEvent
+            inputmethod.InputMethodManager
+    java:
+        lang: Integer, Math, Runnable
+        util.ArrayList
+    kora:
+        core: HeightBounds, KoraContext, NodeDelegate, NodePool, Size2i, WidthBounds
+        gfx: KoraIcons, Symbol
+        host.KoraActivity
+        layout: KoraInsets, KoraLayout, NavTransitionHost, NavTransitionHostState
+        md3e:
+            AlertDialog as KoraAlertDialog, AppBar, AppBarDelegate, Button, Chip
+            DatePickerDialog, DateSelectCallback, Divider, DrawerSheet
+            FloatChangeListener, FloatingNavigationBar, KoraMenu, KoraMenuItem
+            Md3eStyle, MenuSelectCallback, ModalBottomSheet, ModalNavigationDrawer
+            NavDestination, NavIndexCallback, NavigationDrawerItem
+            SegmentedSelectCallback, SingleChoiceSegmentedButtonRow, Slider
+            SnackbarHost, Switch, Text, TimePicker, TimePickerDialog
+            TimeSelectCallback, ToolbarAction
+        motion.MotionScheme
+        tokens: ColorArgb, DynamicColor, HctColor
+
+# Soft gradient fade scrim behind FloatingNavigationBar so scrolled content melts away cleanly.
+class BottomNavScrimDelegate implements NodeDelegate:
+    var paint: Paint = Paint(Paint.ANTI_ALIAS_FLAG)
+    var lastBg: i32 = 0
+    var lastH: f32 = -1.0f
+
+    init():
+        paint.setStyle(Paint.Style.FILL)
+
+    fn rebuildShader(bg: i32, h: f32) -> void:
+        lastBg = bg
+        lastH = h
+        val cTop = ColorArgb.withAlpha(bg, 0.0f)
+        val cMid = ColorArgb.withAlpha(bg, 0.95f)
+        val cBot = bg
+        val colors = [cTop, cMid, cBot]
+        val stops = [0.0f, 0.38f, 1.0f]
+        paint.setShader(LinearGradient(0.0f, 0.0f, 0.0f, h, colors, stops, Shader.TileMode.CLAMP))
+
+    @kora_measure
+    override fn onMeasure(ctx: KoraContext, nodeId: i32, wBounds: WidthBounds, hBounds: HeightBounds) -> Size2i:
+        val w = wBounds.hasMax() ? wBounds.max : (ctx.dp(360.0f) as i32)
+        val h = hBounds.hasMax() ? hBounds.max : (ctx.dp(104.0f) as i32)
+        return Size2i(w, h)
+
+    override fn onLayout(ctx: KoraContext, nodeId: i32, w: i32, h: i32) -> void:
+        return
+
+    @kora_draw
+    override fn onDraw(ctx: KoraContext, nodeId: i32, canvas: Canvas, w: f32, h: f32) -> void:
+        if canvas == null || w <= 0.0f || h <= 0.0f:
+            return
+        val bg = ctx.colors.background
+        if bg != lastBg || Math.abs(h - lastH) > 0.5f:
+            rebuildShader(bg, h)
+        canvas.drawRect(0.0f, 0.0f, w, h, paint)
+
+    override fn onTouch(ctx: KoraContext, nodeId: i32, action: i32, x: f32, y: f32, rawX: f32, rawY: f32) -> bool = false
+
+    override fn onClick(ctx: KoraContext, nodeId: i32) -> void:
+        return
+
+    @kora_frame_hot
+    override fn onTick(ctx: KoraContext, nodeId: i32, dtSec: f32) -> bool = false
+
+    override fn onDetach(ctx: KoraContext, nodeId: i32) -> void:
+        return
+
+# Optional Developer Options FPS overlay pill (hidden by default; placed above nav bar).
+class FpsHudDelegate implements NodeDelegate:
+    var bgPaint: Paint = Paint(Paint.ANTI_ALIAS_FLAG)
+    var textPaint: Paint = Paint(Paint.ANTI_ALIAS_FLAG)
+    var rect: RectF = RectF()
+
+    @kora_measure
+    override fn onMeasure(ctx: KoraContext, nodeId: i32, wBounds: WidthBounds, hBounds: HeightBounds) -> Size2i:
+        return Size2i(wBounds.constrain(ctx.dp(92.0f) as i32), hBounds.constrain(ctx.dp(24.0f) as i32))
+
+    override fn onLayout(ctx: KoraContext, nodeId: i32, w: i32, h: i32) -> void:
+        return
+
+    @kora_draw
+    override fn onDraw(ctx: KoraContext, nodeId: i32, canvas: Canvas, w: f32, h: f32) -> void:
+        if canvas == null:
+            return
+        val r = h * 0.5f
+        rect.left = 0.0f
+        rect.top = 0.0f
+        rect.right = w
+        rect.bottom = h
+        bgPaint.setColor(ctx.colors.inverseSurface)
+        canvas.drawRoundRect(rect, r, r, bgPaint)
+        textPaint.setColor(ctx.colors.inverseOnSurface)
+        textPaint.setTextSize(ctx.sp(11.0f))
+        textPaint.setTextAlign(Paint.Align.CENTER)
+        val fps = ctx.frameClock != null ? ctx.frameClock.fps : 0.0f
+        val fpsInt = ((fps + 0.5f) as i32)
+        val us = ctx.frameClock != null ? ctx.frameClock.lastFrameUs : 0
+        val label = fpsInt > 0 ? f"{fpsInt} fps · {us / 1000} ms" : "Idle"
+        canvas.drawText(label, w * 0.5f, Md3eStyle.textBaselineCenter(textPaint, h * 0.5f), textPaint)
+
+    override fn onTouch(ctx: KoraContext, nodeId: i32, action: i32, x: f32, y: f32, rawX: f32, rawY: f32) -> bool = false
+
+    override fn onClick(ctx: KoraContext, nodeId: i32) -> void:
+        return
+
+    @kora_frame_hot
+    override fn onTick(ctx: KoraContext, nodeId: i32, dtSec: f32) -> bool = false
+
+    override fn onDetach(ctx: KoraContext, nodeId: i32) -> void:
+        return
+
+# Real circular color swatch selector with selection ring and check mark.
+class ColorSwatchDelegate implements NodeDelegate:
+    var activity: MainActivity
+    var swatchArgb: i32
+    var swatchLabel: String
+    var fillPaint: Paint = Paint(Paint.ANTI_ALIAS_FLAG)
+    var ringPaint: Paint = Paint(Paint.ANTI_ALIAS_FLAG)
+
+    init(activity: MainActivity, swatchArgb: i32, swatchLabel: String):
+        self.activity = activity
+        self.swatchArgb = swatchArgb
+        self.swatchLabel = swatchLabel
+        fillPaint.setStyle(Paint.Style.FILL)
+        ringPaint.setStyle(Paint.Style.STROKE)
+
+    @kora_measure
+    override fn onMeasure(ctx: KoraContext, nodeId: i32, wBounds: WidthBounds, hBounds: HeightBounds) -> Size2i:
+        val sz = Math.ceil((44.0f * ctx.density) as f64) as i32
+        return Size2i(wBounds.constrain(sz), hBounds.constrain(sz))
+
+    override fn onLayout(ctx: KoraContext, nodeId: i32, w: i32, h: i32) -> void:
+        return
+
+    @kora_draw
+    override fn onDraw(ctx: KoraContext, nodeId: i32, canvas: Canvas, w: f32, h: f32) -> void:
+        if canvas == null:
+            return
+        val d = ctx.density
+        val cx = w * 0.5f
+        val cy = h * 0.5f
+        val isSel = !activity.useDynamicColor && activity.customSeed == swatchArgb
+        val outerR = Math.min(w, h) * 0.44f
+        fillPaint.setColor(swatchArgb)
+        canvas.drawCircle(cx, cy, isSel ? (outerR * 0.84f) : outerR, fillPaint)
+        if isSel:
+            ringPaint.setStrokeWidth(2.5f * d)
+            ringPaint.setColor(ctx.colors.onSurface)
+            canvas.drawCircle(cx, cy, outerR, ringPaint)
+            KoraIcons.draw(canvas, Symbol.CHECK, true, cx, cy, 18.0f * d, 0xFFFFFFFF)
+
+    override fn onTouch(ctx: KoraContext, nodeId: i32, action: i32, x: f32, y: f32, rawX: f32, rawY: f32) -> bool:
+        return action == MotionEvent.ACTION_DOWN || action == MotionEvent.ACTION_UP
+
+    override fn onClick(ctx: KoraContext, nodeId: i32) -> void:
+        activity.applyColorSwatch(swatchArgb, swatchLabel)
+
+    @kora_frame_hot
+    override fn onTick(ctx: KoraContext, nodeId: i32, dtSec: f32) -> bool = false
+
+    override fn onDetach(ctx: KoraContext, nodeId: i32) -> void:
+        return
+
+# Transparent dismiss layer shown behind overflow menu so outside taps close it.
+class MenuDismissLayerDelegate implements NodeDelegate:
+    var activity: MainActivity
+
+    init(activity: MainActivity):
+        self.activity = activity
+
+    @kora_measure
+    override fn onMeasure(ctx: KoraContext, nodeId: i32, wBounds: WidthBounds, hBounds: HeightBounds) -> Size2i:
+        val w = wBounds.hasMax() ? wBounds.max : (ctx.dp(360.0f) as i32)
+        val h = hBounds.hasMax() ? hBounds.max : (ctx.dp(800.0f) as i32)
+        return Size2i(w, h)
+
+    override fn onLayout(ctx: KoraContext, nodeId: i32, w: i32, h: i32) -> void:
+        return
+
+    @kora_draw
+    override fn onDraw(ctx: KoraContext, nodeId: i32, canvas: Canvas, w: f32, h: f32) -> void:
+        return
+
+    override fn onTouch(ctx: KoraContext, nodeId: i32, action: i32, x: f32, y: f32, rawX: f32, rawY: f32) -> bool:
+        if action == MotionEvent.ACTION_DOWN || action == MotionEvent.ACTION_UP:
+            if action == MotionEvent.ACTION_UP:
+                activity.closeOverflowMenu()
+            return true
+        return false
+
+    override fn onClick(ctx: KoraContext, nodeId: i32) -> void:
+        return
+
+    @kora_frame_hot
+    override fn onTick(ctx: KoraContext, nodeId: i32, dtSec: f32) -> bool = false
+
+    override fn onDetach(ctx: KoraContext, nodeId: i32) -> void:
+        return
+
+class CatalogDateConfirmListener implements DateSelectCallback:
+    var activity: MainActivity
+
+    init(activity: MainActivity):
+        self.activity = activity
+
+    override fn onDateSelected(year: i32, month: i32, day: i32) -> void:
+        val ctx = activity.getKoraContext()
+        if ctx != null && activity.snackHostId >= 0:
+            val mm = month < 10 ? f"0{month}" : f"{month}"
+            val dd = day < 10 ? f"0{day}" : f"{day}"
+            SnackbarHost.show(ctx, activity.snackHostId, f"Date set: {year}-{mm}-{dd}", "", null, 2.2f)
+
+class CatalogTimeConfirmListener implements TimeSelectCallback:
+    var activity: MainActivity
+
+    init(activity: MainActivity):
+        self.activity = activity
+
+    override fn onTimeChanged(hour24: i32, minute: i32) -> void:
+        val ctx = activity.getKoraContext()
+        if ctx != null && activity.snackHostId >= 0:
+            val h12 = (hour24 % 12) == 0 ? 12 : (hour24 % 12)
+            val mm = minute < 10 ? f"0{minute}" : f"{minute}"
+            val suffix = hour24 >= 12 ? "PM" : "AM"
+            SnackbarHost.show(ctx, activity.snackHostId, f"Time set: {h12}:{mm} {suffix}", "", null, 2.2f)
+
+class CatalogNavListener implements NavIndexCallback:
+    var activity: MainActivity
+
+    init(activity: MainActivity):
+        self.activity = activity
+
+    override fn onSelected(index: i32) -> void:
+        activity.switchPage(index)
+
+class CatalogActionListener implements NavIndexCallback:
+    var activity: MainActivity
+
+    init(activity: MainActivity):
+        self.activity = activity
+
+    override fn onSelected(index: i32) -> void:
+        if index == 0:
+            activity.toggleDarkMode()
+        elif index == 1:
+            activity.openThemeSheet()
+        elif index == 2:
+            activity.toggleOverflowMenu()
+
+class CatalogOverflowMenuListener implements MenuSelectCallback:
+    var activity: MainActivity
+
+    init(activity: MainActivity):
+        self.activity = activity
+
+    override fn onMenuItemSelected(itemId: i32, subItemId: i32) -> void:
+        activity.closeOverflowMenu()
+        when itemId:
+            0 -> activity.showAboutDialog()
+            1 -> activity.toggleFpsHud()
+            else -> activity.resetAllThemeSettings()
+
+class CatalogOpenComponentListener implements ComponentOpenCallback:
+    var activity: MainActivity
+
+    init(activity: MainActivity):
+        self.activity = activity
+
+    override fn onOpenComponent(componentId: i32) -> void:
+        activity.openComponentDetail(componentId)
+
+class NavIconClickRunnable implements Runnable:
+    var activity: MainActivity
+
+    init(activity: MainActivity):
+        self.activity = activity
+
+    override fn run() -> void:
+        if activity.detailActive:
+            activity.closeComponentDetail()
+        else:
+            activity.toggleDrawer()
+
+class DrawerNavRunnable implements Runnable:
+    var activity: MainActivity
+    var pageIdx: i32
+
+    init(activity: MainActivity, pageIdx: i32):
+        self.activity = activity
+        self.pageIdx = pageIdx
+
+    override fn run() -> void:
+        activity.selectFromDrawer(pageIdx)
+
+class OpenSheetRunnable implements Runnable:
+    var activity: MainActivity
+
+    init(activity: MainActivity):
+        self.activity = activity
+
+    override fn run() -> void:
+        activity.closeDrawerIfOpen()
+        activity.openThemeSheet()
+
+class OpenAboutRunnable implements Runnable:
+    var activity: MainActivity
+
+    init(activity: MainActivity):
+        self.activity = activity
+
+    override fn run() -> void:
+        activity.closeDrawerIfOpen()
+        activity.showAboutDialog()
+
+class DismissAboutRunnable implements Runnable:
+    var activity: MainActivity
+
+    init(activity: MainActivity):
+        self.activity = activity
+
+    override fn run() -> void:
+        activity.dismissAboutDialog()
+
+class OpenResetDialogRunnable implements Runnable:
+    var activity: MainActivity
+
+    init(activity: MainActivity):
+        self.activity = activity
+
+    override fn run() -> void:
+        activity.showResetDialog()
+
+class ResetConfirmRunnable implements Runnable:
+    var activity: MainActivity
+    var confirm: bool
+
+    init(activity: MainActivity, confirm: bool):
+        self.activity = activity
+        self.confirm = confirm
+
+    override fn run() -> void:
+        activity.handleResetDialog(confirm)
+
+class AppearanceSegListener implements SegmentedSelectCallback:
+    var activity: MainActivity
+
+    init(activity: MainActivity):
+        self.activity = activity
+
+    override fn onSegmentChanged(index: i32, checked: bool) -> void:
+        if checked:
+            activity.setAppearanceMode(index)
+
+class ContrastSegListener implements SegmentedSelectCallback:
+    var activity: MainActivity
+
+    init(activity: MainActivity):
+        self.activity = activity
+
+    override fn onSegmentChanged(index: i32, checked: bool) -> void:
+        if checked:
+            activity.setContrastMode(index)
+
+class FontScaleSliderListener implements FloatChangeListener:
+    var activity: MainActivity
+
+    init(activity: MainActivity):
+        self.activity = activity
+
+    override fn onValueChange(value: f32) -> void:
+        activity.setFontScaleMult(value)
+
+class MotionSegListener implements SegmentedSelectCallback:
+    var activity: MainActivity
+
+    init(activity: MainActivity):
+        self.activity = activity
+
+    override fn onSegmentChanged(index: i32, checked: bool) -> void:
+        if checked:
+            activity.setMotionMode(index == 0)
+
+class DynamicColorClickRunnable implements Runnable:
+    var activity: MainActivity
+
+    init(activity: MainActivity):
+        self.activity = activity
+
+    override fn run() -> void:
+        activity.selectDynamicColor()
+
+class ToggleMarkExprRunnable implements Runnable:
+    var activity: MainActivity
+
+    init(activity: MainActivity):
+        self.activity = activity
+
+    override fn run() -> void:
+        activity.toggleMarkExpressive()
+
+class ToggleOnlyExprRunnable implements Runnable:
+    var activity: MainActivity
+
+    init(activity: MainActivity):
+        self.activity = activity
+
+    override fn run() -> void:
+        activity.toggleOnlyExpressive()
+
+class ToggleFpsRunnable implements Runnable:
+    var activity: MainActivity
+
+    init(activity: MainActivity):
+        self.activity = activity
+
+    override fn run() -> void:
+        activity.toggleFpsHud()
+
+class ResetAllThemeRunnable implements Runnable:
+    var activity: MainActivity
+
+    init(activity: MainActivity):
+        self.activity = activity
+
+    override fn run() -> void:
+        activity.resetAllThemeSettings()
+
+class RootShellDelegate implements NodeDelegate:
+    var activity: MainActivity
+
+    init(activity: MainActivity):
+        self.activity = activity
+
+    fn placeChild(ctx: KoraContext, childId: i32, x: i32, y: i32, w: i32, h: i32) -> void:
+        ctx.pool.x[childId] = x as f32
+        ctx.pool.y[childId] = y as f32
+        Md3eStyle.layoutChild(ctx, childId, w, h)
+
+    @kora_measure
+    override fn onMeasure(ctx: KoraContext, nodeId: i32, wBounds: WidthBounds, hBounds: HeightBounds) -> Size2i:
+        val w = wBounds.max < 0x3FFFFFFF ? wBounds.max : (ctx.dp(360.0f) as i32)
+        val h = hBounds.max < 0x3FFFFFFF ? hBounds.max : (ctx.dp(800.0f) as i32)
+        val p = ctx.pool
+        val topPad = p.padT[nodeId] as i32
+        val appBarH = ctx.dp(64.0f) as i32
+        val sysB = KoraInsets.getBottomInset(ctx.hostView)
+        val imeB = KoraInsets.getImeBottom(ctx.hostView)
+        val imeOpen = imeB > sysB + (ctx.dp(48.0f) as i32)
+        val navVis = activity.navBarId >= 0 && p.hasFlag(activity.navBarId, NodePool.NF_VISIBLE) && !imeOpen
+        val pageBotReserve = imeOpen ? imeB : (navVis ? 0 : sysB)
+        val contentH = h - (topPad + appBarH + pageBotReserve)
+        if activity.appBarId >= 0:
+            Md3eStyle.measureChild(ctx, activity.appBarId, WidthBounds.exact(w), HeightBounds.atMost(ctx.dp(96.0f) as i32))
+        if activity.pageSlotId >= 0:
+            Md3eStyle.measureChild(ctx, activity.pageSlotId, WidthBounds.exact(w), HeightBounds.exact(contentH > 0 ? contentH : 1))
+        if activity.navBarId >= 0 && navVis:
+            Md3eStyle.measureChild(ctx, activity.navBarId, WidthBounds.atMost(w - (ctx.dp(32.0f) as i32)), HeightBounds.atMost(ctx.dp(88.0f) as i32))
+        val navH = (activity.navBarId >= 0 && navVis) ? (p.measuredH[activity.navBarId] as i32) : 0
+        if activity.navScrimId >= 0:
+            p.setFlag(activity.navScrimId, NodePool.NF_VISIBLE, navVis)
+            if navVis:
+                val scrimH = navH + sysB + (ctx.dp(48.0f) as i32)
+                Md3eStyle.measureChild(ctx, activity.navScrimId, WidthBounds.exact(w), HeightBounds.exact(scrimH))
+        if activity.fpsHudId >= 0 && p.hasFlag(activity.fpsHudId, NodePool.NF_VISIBLE):
+            Md3eStyle.measureChild(ctx, activity.fpsHudId, WidthBounds.atMost(w), HeightBounds.atMost(h))
+        if activity.snackHostId >= 0 && p.hasFlag(activity.snackHostId, NodePool.NF_VISIBLE):
+            Md3eStyle.measureChild(ctx, activity.snackHostId, WidthBounds.atMost(w - (ctx.dp(32.0f) as i32)), HeightBounds.atMost(ctx.dp(96.0f) as i32))
+        if activity.menuScrimId >= 0 && p.hasFlag(activity.menuScrimId, NodePool.NF_VISIBLE):
+            Md3eStyle.measureChild(ctx, activity.menuScrimId, WidthBounds.exact(w), HeightBounds.exact(h))
+        if activity.overflowMenuId >= 0 && p.hasFlag(activity.overflowMenuId, NodePool.NF_VISIBLE):
+            Md3eStyle.measureChild(ctx, activity.overflowMenuId, WidthBounds.atMost(ctx.dp(240.0f) as i32), HeightBounds.atMost(ctx.dp(320.0f) as i32))
+        if activity.themeSheetId >= 0 && p.hasFlag(activity.themeSheetId, NodePool.NF_VISIBLE):
+            Md3eStyle.measureChild(ctx, activity.themeSheetId, WidthBounds.exact(w), HeightBounds.exact(h))
+        if activity.aboutDialogId >= 0 && p.hasFlag(activity.aboutDialogId, NodePool.NF_VISIBLE):
+            Md3eStyle.measureChild(ctx, activity.aboutDialogId, WidthBounds.exact(w), HeightBounds.exact(h))
+        if activity.resetDialogId >= 0 && p.hasFlag(activity.resetDialogId, NodePool.NF_VISIBLE):
+            Md3eStyle.measureChild(ctx, activity.resetDialogId, WidthBounds.exact(w), HeightBounds.exact(h))
+        if activity.dateDialogId >= 0 && p.hasFlag(activity.dateDialogId, NodePool.NF_VISIBLE):
+            Md3eStyle.measureChild(ctx, activity.dateDialogId, WidthBounds.exact(w), HeightBounds.exact(h))
+        if activity.timeDialogId >= 0 && p.hasFlag(activity.timeDialogId, NodePool.NF_VISIBLE):
+            Md3eStyle.measureChild(ctx, activity.timeDialogId, WidthBounds.exact(w), HeightBounds.exact(h))
+        if activity.drawerId >= 0:
+            Md3eStyle.measureChild(ctx, activity.drawerId, WidthBounds.exact(w), HeightBounds.exact(h))
+        return Size2i(w, h)
+
+    override fn onLayout(ctx: KoraContext, nodeId: i32, w: i32, h: i32) -> void:
+        val p = ctx.pool
+        val topPad = p.padT[nodeId] as i32
+        val botPad = p.padB[nodeId] as i32
+        val sysB = KoraInsets.getBottomInset(ctx.hostView)
+        val imeB = KoraInsets.getImeBottom(ctx.hostView)
+        val imeOpen = imeB > sysB + (ctx.dp(48.0f) as i32)
+        val appBarH = activity.appBarId >= 0 ? (p.measuredH[activity.appBarId] as i32) : (ctx.dp(64.0f) as i32)
+        if activity.appBarId >= 0:
+            placeChild(ctx, activity.appBarId, 0, topPad, w, appBarH)
+        val navVis = activity.navBarId >= 0 && p.hasFlag(activity.navBarId, NodePool.NF_VISIBLE) && !imeOpen
+        if activity.pageSlotId >= 0:
+            val cy = topPad + appBarH
+            val pageBotReserve = imeOpen ? imeB : (navVis ? 0 : sysB)
+            val ch = h - cy - pageBotReserve
+            placeChild(ctx, activity.pageSlotId, 0, cy, w, ch > 0 ? ch : 1)
+        val navH = navVis ? (p.measuredH[activity.navBarId] as i32) : 0
+        if activity.navScrimId >= 0:
+            p.setFlag(activity.navScrimId, NodePool.NF_VISIBLE, navVis)
+            if navVis:
+                val sh = navH + sysB + (ctx.dp(48.0f) as i32)
+                placeChild(ctx, activity.navScrimId, 0, h - sh, w, sh)
+        if activity.navBarId >= 0 && navVis:
+            val nw = p.measuredW[activity.navBarId] as i32
+            val nh = p.measuredH[activity.navBarId] as i32
+            placeChild(ctx, activity.navBarId, (w - nw) / 2, (h - nh) - sysB - (ctx.dp(12.0f) as i32), nw, nh)
+        if activity.fpsHudId >= 0:
+            val hw = p.measuredW[activity.fpsHudId] as i32
+            val hh = p.measuredH[activity.fpsHudId] as i32
+            val offsetB = navVis ? (navH + (ctx.dp(20.0f) as i32)) : (ctx.dp(12.0f) as i32)
+            placeChild(ctx, activity.fpsHudId, (w - hw) / 2, (h - hh) - botPad - offsetB, hw, hh)
+        if activity.snackHostId >= 0:
+            val sw = p.measuredW[activity.snackHostId] as i32
+            val sh2 = p.measuredH[activity.snackHostId] as i32
+            val snackExtra = activity.showFpsHud ? (ctx.dp(34.0f) as i32) : 0
+            placeChild(ctx, activity.snackHostId, (w - sw) / 2, ((h - sh2) - botPad - navH - snackExtra) - (ctx.dp(22.0f) as i32), sw, sh2)
+        if activity.menuScrimId >= 0:
+            placeChild(ctx, activity.menuScrimId, 0, 0, w, h)
+        if activity.overflowMenuId >= 0:
+            val mw = p.measuredW[activity.overflowMenuId] as i32
+            val mh = p.measuredH[activity.overflowMenuId] as i32
+            placeChild(ctx, activity.overflowMenuId, (w - mw) - (ctx.dp(12.0f) as i32), topPad + appBarH, mw, mh)
+        if activity.themeSheetId >= 0:
+            placeChild(ctx, activity.themeSheetId, 0, 0, w, h)
+        if activity.aboutDialogId >= 0:
+            placeChild(ctx, activity.aboutDialogId, 0, 0, w, h)
+        if activity.resetDialogId >= 0:
+            placeChild(ctx, activity.resetDialogId, 0, 0, w, h)
+        if activity.dateDialogId >= 0:
+            placeChild(ctx, activity.dateDialogId, 0, 0, w, h)
+        if activity.timeDialogId >= 0:
+            placeChild(ctx, activity.timeDialogId, 0, 0, w, h)
+        if activity.drawerId >= 0:
+            placeChild(ctx, activity.drawerId, 0, 0, w, h)
+
+    @kora_draw
+    override fn onDraw(ctx: KoraContext, nodeId: i32, canvas: Canvas, w: f32, h: f32) -> void:
+        if canvas != null:
+            canvas.drawColor(ctx.colors.background)
+
+    override fn onTouch(ctx: KoraContext, nodeId: i32, action: i32, x: f32, y: f32, rawX: f32, rawY: f32) -> bool = false
+
+    override fn onClick(ctx: KoraContext, nodeId: i32) -> void:
+        return
+
+    @kora_frame_hot
+    override fn onTick(ctx: KoraContext, nodeId: i32, dtSec: f32) -> bool = false
+
+    override fn onDetach(ctx: KoraContext, nodeId: i32) -> void:
+        return
+
+@kora_component
+@kora_error_boundary
+@kora_preview(name = "Material 3 Preview")
+fn CatalogPreviewCard() -> i32:
+    return KoraCatalogBanner("Material 3 Expressive")
+
+@kora_component
+@kora_error_boundary
+@kora_preview(name = "Empty State Preview")
+fn EmptyStatePreview() -> i32:
+    return KoraEmptyState("No matching components", "Try clearing your search or choosing another filter.")
+
+@kora_component
+@kora_error_boundary
+@kora_preview(name = "Adaptive Header Preview")
+fn AdaptiveHeaderPreview() -> i32:
+    return KoraAdaptiveHeader("Expanded · Landscape · Flat")
+
+@kora_component
+@kora_error_boundary
+@kora_preview(name = "Plugin Status Preview")
+fn PluginStatusPreview() -> i32:
+    return KoraPluginStatusCard("Kora Compiler Plugin", "Wasm Component v1.1.0", "5 phases · 7 attrs · KORA001–KORA007")
+
+@kora_component
+@kora_error_boundary
+@kora_preview(name = "Reactive Pulse Preview")
+fn ReactivePulsePreview() -> i32:
+    return KoraReactivePulseCard("Signal Demo")
+
+@kora_component
+@kora_error_boundary
+fn BuildThemePickerBody(ctx: KoraContext, activity: MainActivity) -> i32:
+    val scroll = KoraLayout.vScroll(ctx)
+    ctx.pool.setSize(scroll, -2.0f, -2.0f)
+    ctx.pushParent(scroll)
+    defer ctx.popParent()
+
+    val col = KoraLayout.column(ctx, gapDp = 10.0f, padDp = 0.0f)
+    ctx.pool.setSize(col, -2.0f, -1.0f)
+    ctx.pool.setPadding(col, ctx.dp(20.0f), ctx.dp(4.0f), ctx.dp(20.0f), ctx.dp(48.0f))
+    ctx.pushParent(col)
+
+    Text.create(ctx, "Theme", typeRole = Md3eStyle.TYPE_HEADLINE_SMALL, colorRole = Md3eStyle.ROLE_ON_SURFACE)
+
+    # Appearance: Light / Dark / System
+    Text.create(ctx, "Appearance", typeRole = Md3eStyle.TYPE_TITLE_SMALL, colorRole = Md3eStyle.ROLE_PRIMARY)
+    val appLabels = ArrayList()
+    appLabels.add("Light")
+    appLabels.add("Dark")
+    appLabels.add("System")
+    activity.appearanceSegId = SingleChoiceSegmentedButtonRow.create(ctx, appLabels, activity.appearanceMode, null, AppearanceSegListener(activity))
+
+    Divider.horizontal(ctx)
+
+    # Contrast: Standard / Medium / High
+    Text.create(ctx, "Contrast", typeRole = Md3eStyle.TYPE_TITLE_SMALL, colorRole = Md3eStyle.ROLE_PRIMARY)
+    val contrastLabels = ArrayList()
+    contrastLabels.add("Standard")
+    contrastLabels.add("Medium")
+    contrastLabels.add("High")
+    activity.contrastSegId = SingleChoiceSegmentedButtonRow.create(ctx, contrastLabels, activity.contrastMode, null, ContrastSegListener(activity))
+
+    Divider.horizontal(ctx)
+
+    # Color source: Dynamic + 6 circular color swatches
+    Text.create(ctx, "Color", typeRole = Md3eStyle.TYPE_TITLE_SMALL, colorRole = Md3eStyle.ROLE_PRIMARY)
+    val dynRow = KoraLayout.row(ctx, gapDp = 8.0f)
+    ctx.pushParent(dynRow)
+    activity.dynamicChipId = Chip.filter(ctx, "Dynamic", activity.useDynamicColor, Symbol.PALETTE, DynamicColorClickRunnable(activity))
+    ctx.popParent()
+
+    val swatchRow = KoraLayout.flow(ctx, hGapDp = 6.0f, vGapDp = 6.0f)
+    ctx.pool.setSize(swatchRow, -2.0f, -1.0f)
+    ctx.pushParent(swatchRow)
+    val seedColors = [0xFF6750A4, 0xFF006A6A, 0xFFC0482D, 0xFF3456C8, 0xFF2D6A3E, 0xFFA63A50]
+    val seedNames = ["Violet", "Teal", "Coral", "Indigo", "Forest", "Rose"]
+    activity.swatchNodeIds = [i32; 6]
+    for i in 0..6:
+        val sid = ctx.pool.alloc(NodePool.NK_CUSTOM)
+        ctx.pool.setDelegate(sid, ColorSwatchDelegate(activity, seedColors[i], seedNames[i]))
+        ctx.pool.setFlag(sid, (NodePool.NF_INTERACTIVE | NodePool.NF_CLICKABLE), true)
+        ctx.pool.setA11y(sid, "button", seedNames[i])
+        ctx.attachToParent(sid)
+        activity.swatchNodeIds[i] = sid
+    ctx.popParent()
+
+    Divider.horizontal(ctx)
+
+    # Motion scheme
+    Text.create(ctx, "Motion", typeRole = Md3eStyle.TYPE_TITLE_SMALL, colorRole = Md3eStyle.ROLE_PRIMARY)
+    val motionLabels = ArrayList()
+    motionLabels.add("Expressive")
+    motionLabels.add("Standard")
+    activity.motionSegId = SingleChoiceSegmentedButtonRow.create(ctx, motionLabels, ctx.motionScheme.isExpressive ? 0 : 1, null, MotionSegListener(activity))
+
+    Divider.horizontal(ctx)
+
+    # Font scale
+    val fsRow = KoraLayout.row(ctx, gapDp = 8.0f, mainAlign = NodePool.AL_SPACE_BETWEEN, crossAlign = NodePool.AL_CENTER)
+    ctx.pool.setSize(fsRow, -2.0f, -1.0f)
+    ctx.pushParent(fsRow)
+    Text.create(ctx, "Text size", typeRole = Md3eStyle.TYPE_TITLE_SMALL, colorRole = Md3eStyle.ROLE_PRIMARY)
+    val fsPct = Math.round((activity.fontScaleMult * 100.0f) as f64) as i32
+    activity.fontScaleLabelId = Text.create(ctx, f"{fsPct}%", typeRole = Md3eStyle.TYPE_LABEL_LARGE, colorRole = Md3eStyle.ROLE_ON_SURFACE_VARIANT)
+    ctx.popParent()
+    activity.fontScaleSliderId = Slider.create(ctx, Md3eStyle.clampF(activity.fontScaleMult, 0.85f, 1.40f), 0.85f, 1.40f, 0, true, true, FontScaleSliderListener(activity))
+
+    Divider.horizontal(ctx)
+
+    # Catalog options
+    Text.create(ctx, "Catalog options", typeRole = Md3eStyle.TYPE_TITLE_SMALL, colorRole = Md3eStyle.ROLE_PRIMARY)
+    activity.markExprSwitchId = Switch.create(ctx, activity.markExpressive, true, "Mark expressive components", true, ToggleMarkExprRunnable(activity))
+    activity.onlyExprSwitchId = Switch.create(ctx, activity.showOnlyExpressive, true, "Show only expressive", true, ToggleOnlyExprRunnable(activity))
+
+    Divider.horizontal(ctx)
+
+    # Developer options (FPS overlay off by default!)
+    Text.create(ctx, "Developer options", typeRole = Md3eStyle.TYPE_TITLE_SMALL, colorRole = Md3eStyle.ROLE_ON_SURFACE_VARIANT)
+    activity.fpsSwitchId = Switch.create(ctx, activity.showFpsHud, true, "Show FPS overlay", true, ToggleFpsRunnable(activity))
+
+    val resetWrap = KoraLayout.row(ctx, gapDp = 0.0f, mainAlign = NodePool.AL_CENTER)
+    ctx.pool.setSize(resetWrap, -2.0f, -1.0f)
+    ctx.pushParent(resetWrap)
+    Button.create(ctx, "Reset all", Button.VARIANT_TONAL, Md3eStyle.SIZE_S, Symbol.REFRESH, -1, Button.SHAPE_ROUND, true, ResetAllThemeRunnable(activity))
+    ctx.popParent()
+
+    ctx.popParent()
+    return scroll
+
+@activity(launcher = true, exported = true, label = "Kora Material 3")
+class MainActivity extends KoraActivity:
+    var rootId: i32 = -1
+    var appBarId: i32 = -1
+    var pageSlotId: i32 = -1
+    var navScrimId: i32 = -1
+    var navBarId: i32 = -1
+    var fpsHudId: i32 = -1
+    var snackHostId: i32 = -1
+    var menuScrimId: i32 = -1
+    var overflowMenuId: i32 = -1
+    var themeSheetId: i32 = -1
+    var aboutDialogId: i32 = -1
+    var resetDialogId: i32 = -1
+    var dateDialogId: i32 = -1
+    var timeDialogId: i32 = -1
+    var drawerId: i32 = -1
+    var drawerItems: [i32] = null
+
+    # ThemePicker controls
+    var appearanceSegId: i32 = -1
+    var contrastSegId: i32 = -1
+    var motionSegId: i32 = -1
+    var fontScaleLabelId: i32 = -1
+    var fontScaleSliderId: i32 = -1
+    var dynamicChipId: i32 = -1
+    var swatchNodeIds: [i32] = null
+    var markExprSwitchId: i32 = -1
+    var onlyExprSwitchId: i32 = -1
+    var fpsSwitchId: i32 = -1
+
+    # Navigation & state
+    var pageNodes: [i32] = null
+    var detailNodeId: i32 = -1
+    var homeState: HomePageState = null
+    var examplesHolder: ExamplesPageHolder = ExamplesPageHolder()
+    var currentPage: i32 = 0
+    var detailActive: bool = false
+    var activeComponentId: i32 = 0
+
+    # Theme state
+    var appearanceMode: i32 = 2  # 0=Light, 1=Dark, 2=System
+    var contrastMode: i32 = 0    # 0=Standard, 1=Medium, 2=High
+    var fontScaleMult: f32 = 1.0f
+    var baseFontScale: f32 = 1.0f
+    var firstPageMounted: bool = false
+    var useDynamicColor: bool = true
+    var customSeed: i32 = 0xFF6750A4
+    var markExpressive: bool = true
+    var showOnlyExpressive: bool = false
+    var showFpsHud: bool = false
+    var overflowOpen: bool = false
+
+    init():
+        super()
+
+    fn buildAppBarActions(dark: bool) -> ArrayList:
+        val list = ArrayList()
+        list.add(ToolbarAction.of(dark ? Symbol.LIGHT_MODE : Symbol.DARK_MODE, dark ? "Light mode" : "Dark mode"))
+        list.add(ToolbarAction.of(Symbol.PALETTE, "Theme"))
+        list.add(ToolbarAction.of(Symbol.MORE_VERT, "More options"))
+        return list
+
+    fn syncAppBar() -> void:
+        val ctx = getKoraContext()
+        if ctx == null || appBarId < 0:
+            return
+        val del = ctx.pool.getDelegate(appBarId) as? AppBarDelegate
+        if del == null:
+            return
+        if detailActive:
+            del.navIcon = Symbol.ARROW_BACK
+            del.title = CatalogData.findById(activeComponentId).name
+        else:
+            del.navIcon = Symbol.MENU
+            var nextTitle = "Adaptive"
+            if currentPage == 0:
+                nextTitle = "Kora Material 3"
+            elif currentPage == 1:
+                nextTitle = "Examples"
+            elif currentPage == 2:
+                nextTitle = "Motion"
+            del.title = nextTitle
+        del.actionIcons = buildAppBarActions(ctx.dark)
+        ctx.markDirty(appBarId, NodePool.DF_DRAW)
+
+    fn resolveDarkForMode(mode: i32) -> bool:
+        if mode == 0:
+            return false
+        if mode == 1:
+            return true
+        return isSystemDark()
+
+    fn applyResolvedTheme() -> void:
+        val ctx = getKoraContext()
+        if ctx == null:
+            return
+        val nextDark = resolveDarkForMode(appearanceMode)
+        ctx.dark = nextDark
+        val cLevel = contrastMode == 1 ? 0.5f : (contrastMode == 2 ? 1.0f : 0.0f)
+        val cs = useDynamicColor ? DynamicColor.systemSchemeWithContrast(self, nextDark, cLevel) : HctColor.schemeFromSeed(customSeed, nextDark, cLevel)
+        ctx.setColors(cs)
+        syncSystemBars()
+        syncAppBar()
+        if dynamicChipId >= 0:
+            Chip.setSelected(ctx, dynamicChipId, useDynamicColor)
+        if swatchNodeIds != null:
+            for i in 0..swatchNodeIds.length:
+                if swatchNodeIds[i] >= 0:
+                    ctx.markDirty(swatchNodeIds[i], NodePool.DF_DRAW)
+        ctx.requestFrame()
+
+    override fn onCreateUi(ctx: KoraContext) -> i32:
+        val prevActive = KoraContext.setActive(ctx)
+        defer KoraContext.setActive(prevActive)
+        baseFontScale = ctx.fontScale > 0.0f ? ctx.fontScale : 1.0f
+        val p = ctx.pool
+        rootId = p.alloc(NodePool.NK_CUSTOM)
+        p.setDelegate(rootId, RootShellDelegate(self))
+        p.setSize(rootId, -2.0f, -2.0f)
+        ctx.pushParent(rootId)
+        defer ctx.popParent()
+
+        pageSlotId = NavTransitionHost.create(ctx, null)
+        pageNodes = [-1, -1, -1, -1]
+
+        appBarId = AppBar.create(
+            ctx,
+            "Kora Material 3",
+            AppBar.SMALL,
+            "",
+            Symbol.MENU,
+            buildAppBarActions(ctx.dark),
+            NavIconClickRunnable(self),
+            CatalogActionListener(self)
+        )
+
+        # Soft fade gradient scrim directly beneath FloatingNavigationBar
+        navScrimId = p.alloc(NodePool.NK_CUSTOM)
+        p.setDelegate(navScrimId, BottomNavScrimDelegate())
+        p.appendChild(rootId, navScrimId)
+
+        # Exactly 4 destinations (no More, no red dot badge!)
+        val navItems = ArrayList()
+        navItems.add(NavDestination.of("Home", Symbol.HOME))
+        navItems.add(NavDestination.of("Examples", Symbol.WIDGETS))
+        navItems.add(NavDestination.of("Motion", Symbol.ANIMATION))
+        navItems.add(NavDestination.of("Adaptive", Symbol.TABLET))
+        navBarId = FloatingNavigationBar.create(ctx, navItems, 0, false, CatalogNavListener(self))
+
+        # Hidden by default — only toggled inside ThemePicker Developer options or MoreVert menu
+        fpsHudId = p.alloc(NodePool.NK_CUSTOM)
+        p.setDelegate(fpsHudId, FpsHudDelegate())
+        p.setFlag(fpsHudId, NodePool.NF_VISIBLE, false)
+        p.appendChild(rootId, fpsHudId)
+
+        snackHostId = SnackbarHost.create(ctx)
+
+        # Overflow menu dismiss scrim + anchored KoraMenu
+        menuScrimId = p.alloc(NodePool.NK_CUSTOM)
+        p.setDelegate(menuScrimId, MenuDismissLayerDelegate(self))
+        p.setFlag(menuScrimId, NodePool.NF_VISIBLE, false)
+        p.appendChild(rootId, menuScrimId)
+
+        val moreItems = ArrayList()
+        moreItems.add(KoraMenuItem.of(0, "About Kora", Symbol.INFO, 0))
+        moreItems.add(KoraMenuItem.of(1, "Toggle FPS overlay", Symbol.SPEED, 0))
+        moreItems.add(KoraMenuItem.of(2, "Reset theme", Symbol.REFRESH, 1))
+        overflowMenuId = KoraMenu.create(ctx, moreItems, KoraMenu.STANDARD, false, CatalogOverflowMenuListener(self))
+
+        val sheetBody = BuildThemePickerBody(ctx, self)
+        themeSheetId = ModalBottomSheet.create(ctx, sheetBody, 0.82f, 0.94f, null)
+
+        aboutDialogId = KoraAlertDialog.create(
+            ctx,
+            "About Kora Material 3",
+            buildAboutMessage(),
+            "Done",
+            "",
+            Symbol.WAND_STARS,
+            DismissAboutRunnable(self),
+            DismissAboutRunnable(self)
+        )
+
+        resetDialogId = KoraAlertDialog.create(
+            ctx,
+            "Reset preferences?",
+            "Your display name, email, and audio quality will return to their defaults.",
+            "Reset",
+            "Cancel",
+            Symbol.REFRESH,
+            ResetConfirmRunnable(self, true),
+            ResetConfirmRunnable(self, false)
+        )
+
+        dateDialogId = DatePickerDialog.create(ctx, "Select date", false, "OK", "Cancel", CatalogDateConfirmListener(self), null, null)
+        timeDialogId = TimePickerDialog.create(ctx, "Select time", TimePicker.MODE_DIAL, 9, 30, false, "OK", "Cancel", CatalogTimeConfirmListener(self), null)
+
+        # ModalNavigationDrawer with exact 12dp active pill horizontal margin (sheet padL/R = 0, col padL/R = 0)
+        val dSheet = DrawerSheet.create(ctx, true, 300.0f, 12.0f, null)
+        ctx.pool.setPadding(dSheet, 0.0f, ctx.dp(56.0f), 0.0f, ctx.dp(28.0f))
+        ctx.pushParent(dSheet)
+        val dCol = KoraLayout.column(ctx, gapDp = 4.0f, padDp = 0.0f, align = NodePool.AL_STRETCH)
+        ctx.pool.setSize(dCol, -2.0f, -1.0f)
+        ctx.pushParent(dCol)
+
+        val dHead = KoraLayout.column(ctx, gapDp = 2.0f, padDp = 0.0f)
+        ctx.pool.setSize(dHead, -2.0f, -1.0f)
+        ctx.pool.setPadding(dHead, ctx.dp(28.0f), 0.0f, ctx.dp(20.0f), ctx.dp(8.0f))
+        ctx.pushParent(dHead)
+        Text.create(ctx, "Kora Material 3", typeRole = Md3eStyle.TYPE_TITLE_MEDIUM_EMP, colorRole = Md3eStyle.ROLE_PRIMARY, maxLines = 1)
+        Text.create(ctx, "Components, motion & examples", typeRole = Md3eStyle.TYPE_BODY_SMALL, colorRole = Md3eStyle.ROLE_ON_SURFACE_VARIANT, maxLines = 1)
+        ctx.popParent()
+
+        Divider.horizontal(ctx)
+        val di0 = NavigationDrawerItem.create(ctx, "Home", Symbol.HOME, true, Symbol.HOME, "", 0, true, DrawerNavRunnable(self, 0))
+        val di1 = NavigationDrawerItem.create(ctx, "Examples", Symbol.WIDGETS, false, Symbol.WIDGETS, "", 0, true, DrawerNavRunnable(self, 1))
+        val di2 = NavigationDrawerItem.create(ctx, "Motion", Symbol.ANIMATION, false, Symbol.ANIMATION, "", 0, true, DrawerNavRunnable(self, 2))
+        val di3 = NavigationDrawerItem.create(ctx, "Adaptive", Symbol.TABLET, false, Symbol.TABLET, "", 0, true, DrawerNavRunnable(self, 3))
+        drawerItems = [di0, di1, di2, di3]
+        Divider.horizontal(ctx)
+        NavigationDrawerItem.create(ctx, "Theme", Symbol.PALETTE, false, Symbol.PALETTE, "", 0, true, OpenSheetRunnable(self))
+        NavigationDrawerItem.create(ctx, "About Kora", Symbol.INFO, false, Symbol.INFO, "", 0, true, OpenAboutRunnable(self))
+        ctx.popParent()
+        ctx.popParent()
+        val dummyBg = KoraLayout.spacer(ctx, 0.0f, 0.0f, 0.0f)
+        drawerId = ModalNavigationDrawer.create(ctx, dummyBg, dSheet, false, 300.0f, false, null)
+
+        switchPage(0)
+
+        if getHostView() != null:
+            KoraInsets.applySystemInsets(getHostView(), ctx, rootId)
+
+        return rootId
+
+    fn hideKeyboard() -> void:
+        try:
+            val hv = getHostView()
+            if hv != null:
+                val imm = self.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
+                if imm != null:
+                    imm.hideSoftInputFromWindow(hv.getWindowToken(), 0)
+        catch e:
+            pass
+
+    fn getOrBuildPage(idx: i32) -> i32:
+        val ctx = getKoraContext()
+        if idx < 0 || idx >= pageNodes.length:
+            return -1
+        val existing = pageNodes[idx]
+        if existing >= 0:
+            return existing
+        val prevActive = KoraContext.setActive(ctx)
+        defer KoraContext.setActive(prevActive)
+        ctx.pushParent(pageSlotId)
+        defer ctx.popParent()
+        var built = -1
+        if idx == 0:
+            homeState = HomePageState(ctx, CatalogOpenComponentListener(self))
+            homeState.markExpressive = markExpressive
+            homeState.showOnlyExpressive = showOnlyExpressive
+            built = HomePage.build(ctx, homeState)
+        elif idx == 1:
+            built = ExamplesPage.build(ctx, snackHostId, OpenResetDialogRunnable(self), examplesHolder)
+        elif idx == 2:
+            built = MotionPage.build(ctx, snackHostId)
+        else:
+            built = AdaptivePage.build(ctx, snackHostId)
+        pageNodes[idx] = built
+        return built
+
+    fn switchPage(idx: i32) -> void:
+        val ctx = getKoraContext()
+        if ctx == null:
+            return
+        closeOverflowMenu()
+        val wasDetail = detailActive
+        detailActive = false
+        val clamped = idx < 0 ? 0 : (idx > 3 ? 3 : idx)
+        val target = getOrBuildPage(clamped)
+        if target >= 0 && pageSlotId >= 0:
+            if !firstPageMounted:
+                firstPageMounted = true
+                NavTransitionHost.switchToDir(ctx, pageSlotId, target, NavTransitionHost.MODE_NONE, true)
+            elif wasDetail:
+                NavTransitionHost.switchToDir(ctx, pageSlotId, target, NavTransitionHost.MODE_SHARED_AXIS_X, false)
+            else:
+                NavTransitionHost.switchToDir(ctx, pageSlotId, target, NavTransitionHost.MODE_FADE_THROUGH, clamped >= currentPage)
+        currentPage = clamped
+        hideKeyboard()
+        if navBarId >= 0:
+            ctx.pool.setFlag(navBarId, NodePool.NF_VISIBLE, true)
+            FloatingNavigationBar.setSelected(ctx, navBarId, clamped)
+        if navScrimId >= 0:
+            ctx.pool.setFlag(navScrimId, NodePool.NF_VISIBLE, true)
+        if drawerItems != null:
+            for di in 0..drawerItems.length:
+                NavigationDrawerItem.setSelected(ctx, drawerItems[di], di == clamped)
+        syncAppBar()
+        if target >= 0:
+            ctx.markDirty(rootId, (NodePool.DF_MEASURE | NodePool.DF_LAYOUT | NodePool.DF_DRAW))
+        ctx.requestFrame()
+
+    fn openComponentDetail(componentId: i32) -> void:
+        val ctx = getKoraContext()
+        if ctx == null:
+            return
+        closeOverflowMenu()
+        hideKeyboard()
+        activeComponentId = componentId
+        detailActive = true
+        if detailNodeId >= 0 && ctx.pool.isValid(detailNodeId):
+            val st = ctx.pool.getPayload(pageSlotId) as? NavTransitionHostState
+            if st != null:
+                if st.outgoingChildId == detailNodeId:
+                    st.outgoingChildId = -1
+                if st.activeChildId == detailNodeId:
+                    st.activeChildId = -1
+            ctx.pool.removeChild(detailNodeId)
+            ctx.pool.free(detailNodeId)
+            detailNodeId = -1
+        val prevActive = KoraContext.setActive(ctx)
+        defer KoraContext.setActive(prevActive)
+        ctx.pushParent(pageSlotId)
+        detailNodeId = ComponentDetailPage.build(
+            ctx,
+            componentId,
+            snackHostId,
+            dateDialogId,
+            timeDialogId,
+            OpenAboutRunnable(self),
+            OpenSheetRunnable(self)
+        )
+        ctx.popParent()
+        if detailNodeId >= 0 && pageSlotId >= 0:
+            NavTransitionHost.switchToDir(ctx, pageSlotId, detailNodeId, NavTransitionHost.MODE_SHARED_AXIS_X, true)
+        if navBarId >= 0:
+            ctx.pool.setFlag(navBarId, NodePool.NF_VISIBLE, false)
+        if navScrimId >= 0:
+            ctx.pool.setFlag(navScrimId, NodePool.NF_VISIBLE, false)
+        syncAppBar()
+        ctx.markDirty(rootId, (NodePool.DF_MEASURE | NodePool.DF_LAYOUT | NodePool.DF_DRAW))
+        ctx.requestFrame()
+
+    fn closeComponentDetail() -> void:
+        switchPage(0)
+
+    fn toggleDarkMode() -> void:
+        val ctx = getKoraContext()
+        if ctx == null:
+            return
+        appearanceMode = ctx.dark ? 0 : 1
+        if appearanceSegId >= 0:
+            SingleChoiceSegmentedButtonRow.setSelected(ctx, appearanceSegId, appearanceMode)
+        applyResolvedTheme()
+
+    fn setAppearanceMode(mode: i32) -> void:
+        appearanceMode = mode < 0 ? 0 : (mode > 2 ? 2 : mode)
+        applyResolvedTheme()
+
+    fn setContrastMode(mode: i32) -> void:
+        contrastMode = mode < 0 ? 0 : (mode > 2 ? 2 : mode)
+        applyResolvedTheme()
+
+    fn setFontScaleMult(mult: f32) -> void:
+        val ctx = getKoraContext()
+        if ctx == null:
+            return
+        fontScaleMult = Md3eStyle.clampF(mult, 0.85f, 1.40f)
+        ctx.fontScale = baseFontScale * fontScaleMult
+        if fontScaleLabelId >= 0:
+            val pct = Math.round((fontScaleMult * 100.0f) as f64) as i32
+            Text.setText(ctx, fontScaleLabelId, f"{pct}%")
+        ctx.pool.markDirtySubtree(rootId, (NodePool.DF_MEASURE | NodePool.DF_LAYOUT | NodePool.DF_DRAW | NodePool.DF_LAYER))
+        ctx.requestFrame()
+
+    fn selectDynamicColor() -> void:
+        useDynamicColor = true
+        applyResolvedTheme()
+
+    fn applyColorSwatch(seedArgb: i32, label: String) -> void:
+        useDynamicColor = false
+        customSeed = seedArgb
+        applyResolvedTheme()
+
+    fn setMotionMode(expressive: bool) -> void:
+        val ctx = getKoraContext()
+        if ctx == null:
+            return
+        ctx.setMotionScheme(expressive ? MotionScheme.expressive() : MotionScheme.standard())
+
+    fn toggleMarkExpressive() -> void:
+        val ctx = getKoraContext()
+        if ctx == null:
+            return
+        markExpressive = markExprSwitchId >= 0 ? Switch.isChecked(ctx, markExprSwitchId) : !markExpressive
+        if homeState != null:
+            homeState.setThemeOptions(markExpressive, showOnlyExpressive)
+
+    fn toggleOnlyExpressive() -> void:
+        val ctx = getKoraContext()
+        if ctx == null:
+            return
+        showOnlyExpressive = onlyExprSwitchId >= 0 ? Switch.isChecked(ctx, onlyExprSwitchId) : !showOnlyExpressive
+        if homeState != null:
+            homeState.setThemeOptions(markExpressive, showOnlyExpressive)
+
+    fn toggleFpsHud() -> void:
+        val ctx = getKoraContext()
+        if ctx == null:
+            return
+        showFpsHud = !showFpsHud
+        if fpsSwitchId >= 0:
+            Switch.setChecked(ctx, fpsSwitchId, showFpsHud)
+        if fpsHudId >= 0:
+            ctx.pool.setFlag(fpsHudId, NodePool.NF_VISIBLE, showFpsHud)
+        ctx.markDirty(rootId, (NodePool.DF_MEASURE | NodePool.DF_LAYOUT | NodePool.DF_DRAW))
+        ctx.requestFrame()
+
+    fn resetAllThemeSettings() -> void:
+        val ctx = getKoraContext()
+        if ctx == null:
+            return
+        appearanceMode = 2
+        contrastMode = 0
+        fontScaleMult = 1.0f
+        ctx.fontScale = baseFontScale
+        useDynamicColor = true
+        customSeed = 0xFF6750A4
+        markExpressive = true
+        showOnlyExpressive = false
+        showFpsHud = false
+        if appearanceSegId >= 0:
+            SingleChoiceSegmentedButtonRow.setSelected(ctx, appearanceSegId, 2)
+        if contrastSegId >= 0:
+            SingleChoiceSegmentedButtonRow.setSelected(ctx, contrastSegId, 0)
+        if fontScaleLabelId >= 0:
+            Text.setText(ctx, fontScaleLabelId, "100%")
+        if fontScaleSliderId >= 0:
+            Slider.setValue(ctx, fontScaleSliderId, 1.0f)
+        if motionSegId >= 0:
+            SingleChoiceSegmentedButtonRow.setSelected(ctx, motionSegId, 0)
+        if markExprSwitchId >= 0:
+            Switch.setChecked(ctx, markExprSwitchId, true)
+        if onlyExprSwitchId >= 0:
+            Switch.setChecked(ctx, onlyExprSwitchId, false)
+        if fpsSwitchId >= 0:
+            Switch.setChecked(ctx, fpsSwitchId, false)
+        if fpsHudId >= 0:
+            ctx.pool.setFlag(fpsHudId, NodePool.NF_VISIBLE, false)
+        ctx.setMotionScheme(MotionScheme.expressive())
+        if homeState != null:
+            homeState.setThemeOptions(true, false)
+        applyResolvedTheme()
+        if snackHostId >= 0:
+            SnackbarHost.show(ctx, snackHostId, "Theme reset to defaults", "", null, 2.0f)
+
+    fn toggleOverflowMenu() -> void:
+        overflowOpen = !overflowOpen
+        val ctx = getKoraContext()
+        if ctx == null:
+            return
+        if menuScrimId >= 0:
+            ctx.pool.setFlag(menuScrimId, NodePool.NF_VISIBLE, overflowOpen)
+        if overflowMenuId >= 0:
+            KoraMenu.setExpanded(ctx, overflowMenuId, overflowOpen)
+        ctx.markDirty(rootId, (NodePool.DF_MEASURE | NodePool.DF_LAYOUT | NodePool.DF_DRAW))
+        ctx.requestFrame()
+
+    fn closeOverflowMenu() -> void:
+        if !overflowOpen:
+            return
+        overflowOpen = false
+        val ctx = getKoraContext()
+        if ctx == null:
+            return
+        if menuScrimId >= 0:
+            ctx.pool.setFlag(menuScrimId, NodePool.NF_VISIBLE, false)
+        if overflowMenuId >= 0:
+            KoraMenu.setExpanded(ctx, overflowMenuId, false)
+        ctx.requestFrame()
+
+    fn openThemeSheet() -> void:
+        closeOverflowMenu()
+        val ctx = getKoraContext()
+        if ctx != null && themeSheetId >= 0:
+            if motionSegId >= 0:
+                SingleChoiceSegmentedButtonRow.setSelected(ctx, motionSegId, ctx.motionScheme.isExpressive ? 0 : 1)
+            ModalBottomSheet.show(ctx, themeSheetId, false)
+
+    fn parseReportStat(report: String, key: String) -> i32:
+        if report == null:
+            return 0
+        val token = key + "="
+        val idx = report.indexOf(token)
+        if idx < 0:
+            return 0
+        val start = idx + token.length()
+        var end = start
+        val len = report.length()
+        while end < len:
+            val ch = report.charAt(end)
+            if ch >= '0' && ch <= '9':
+                end += 1
+            else:
+                break
+        if end == start:
+            return 0
+        try:
+            return Integer.parseInt(report.substring(start, end))
+        catch e:
+            return 0
+
+    fn buildAboutMessage() -> String:
+        val mods = [
+            "mainactivity",
+            "home_page",
+            "examples_page",
+            "motion_page",
+            "adaptive_page",
+            "component_detail_page",
+            "catalogbanner",
+            "catalogcomponents"
+        ]
+        var comps = 0
+        var prevs = 0
+        var bounds = 0
+        var states = 0
+        var draws = 0
+        var meas = 0
+        var hots = 0
+        try:
+            val res = self.getResources()
+            val pkg = self.getPackageName()
+            for i in 0..mods.length:
+                val id = res.getIdentifier("kora_report_" + mods[i], "string", pkg)
+                if id != 0:
+                    val s = res.getString(id)
+                    comps += parseReportStat(s, "c")
+                    prevs += parseReportStat(s, "p")
+                    bounds += parseReportStat(s, "eb")
+                    states += parseReportStat(s, "st")
+                    draws += parseReportStat(s, "d")
+                    meas += parseReportStat(s, "m")
+                    hots += parseReportStat(s, "h")
+        catch e:
+            pass
+        val statsLine = comps > 0 || draws > 0 ? f"\n\nWasm plugin v1.1.0:\n{comps} components · {prevs} previews · {bounds} error guards\n{states} states · {draws} draw · {meas} measure · {hots} hot hooks" : ""
+        return "Explore Material 3 Expressive components, dynamic color, spring motion, rounded icons, and adaptive layouts built with Kora." + statsLine
+
+    fn showAboutDialog() -> void:
+        val ctx = getKoraContext()
+        if ctx != null && aboutDialogId >= 0:
+            KoraAlertDialog.show(ctx, aboutDialogId)
+
+    fn dismissAboutDialog() -> void:
+        val ctx = getKoraContext()
+        if ctx != null && aboutDialogId >= 0:
+            KoraAlertDialog.dismiss(ctx, aboutDialogId)
+
+    fn showResetDialog() -> void:
+        val ctx = getKoraContext()
+        if ctx != null && resetDialogId >= 0:
+            KoraAlertDialog.show(ctx, resetDialogId)
+
+    fn handleResetDialog(confirm: bool) -> void:
+        val ctx = getKoraContext()
+        if ctx != null && resetDialogId >= 0:
+            KoraAlertDialog.dismiss(ctx, resetDialogId)
+        if confirm && examplesHolder != null && examplesHolder.state != null:
+            examplesHolder.state.resetSettings()
+
+    fn toggleDrawer() -> void:
+        closeOverflowMenu()
+        val ctx = getKoraContext()
+        if ctx != null && drawerId >= 0:
+            ModalNavigationDrawer.toggle(ctx, drawerId)
+            ctx.markDirty(rootId, (NodePool.DF_MEASURE | NodePool.DF_LAYOUT | NodePool.DF_DRAW))
+            ctx.requestFrame()
+
+    fn closeDrawerIfOpen() -> void:
+        val ctx = getKoraContext()
+        if ctx != null && drawerId >= 0 && ModalNavigationDrawer.isOpen(ctx, drawerId):
+            ModalNavigationDrawer.close(ctx, drawerId)
+
+    fn selectFromDrawer(idx: i32) -> void:
+        closeDrawerIfOpen()
+        switchPage(idx)
+
+    override fn onPredictiveBackStarted(edge: i32):
+        val ctx = getKoraContext()
+        if ctx != null && drawerId >= 0 && ModalNavigationDrawer.isOpen(ctx, drawerId):
+            ModalNavigationDrawer.setPredictiveBackProgress(ctx, drawerId, 0.0f, edge == 0)
+
+    override fn onPredictiveBackProgress(progress: f32, edge: i32):
+        val ctx = getKoraContext()
+        if ctx != null && drawerId >= 0 && ModalNavigationDrawer.isOpen(ctx, drawerId):
+            ModalNavigationDrawer.setPredictiveBackProgress(ctx, drawerId, progress, edge == 0)
+
+    override fn onPredictiveBackCancelled():
+        val ctx = getKoraContext()
+        if ctx != null && drawerId >= 0 && ModalNavigationDrawer.isOpen(ctx, drawerId):
+            ModalNavigationDrawer.cancelPredictiveBack(ctx, drawerId)
+
+    override fn onBackNavigate() -> bool:
+        val ctx = getKoraContext()
+        if ctx == null:
+            return false
+        if overflowOpen:
+            closeOverflowMenu()
+            return true
+        if timeDialogId >= 0 && ctx.pool.hasFlag(timeDialogId, NodePool.NF_VISIBLE):
+            TimePickerDialog.dismiss(ctx, timeDialogId)
+            return true
+        if dateDialogId >= 0 && ctx.pool.hasFlag(dateDialogId, NodePool.NF_VISIBLE):
+            DatePickerDialog.dismiss(ctx, dateDialogId)
+            return true
+        if resetDialogId >= 0 && ctx.pool.hasFlag(resetDialogId, NodePool.NF_VISIBLE):
+            KoraAlertDialog.dismiss(ctx, resetDialogId)
+            return true
+        if aboutDialogId >= 0 && ctx.pool.hasFlag(aboutDialogId, NodePool.NF_VISIBLE):
+            KoraAlertDialog.dismiss(ctx, aboutDialogId)
+            return true
+        if themeSheetId >= 0 && ctx.pool.hasFlag(themeSheetId, NodePool.NF_VISIBLE):
+            ModalBottomSheet.dismiss(ctx, themeSheetId)
+            return true
+        if drawerId >= 0 && ModalNavigationDrawer.isOpen(ctx, drawerId):
+            ModalNavigationDrawer.close(ctx, drawerId)
+            return true
+        if detailActive:
+            closeComponentDetail()
+            return true
+        if currentPage != 0:
+            switchPage(0)
+            return true
+        return false

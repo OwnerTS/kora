@@ -1,0 +1,16 @@
+package kora.catalog
+
+# Declarative catalog hero banner component (2026 Wrapped borderless tonal MD3e)
+@kora_error_boundary
+component KoraCatalogBanner(title: String):
+    Surface(role=surfaceContainer, corner=24, width=fill):
+        Column(gap=12, padding=20, width=fill):
+            Row(gap=10):
+                Icon(symbol=Symbol.WAND_STARS, filled=true, role=primary)
+                Badge("2026", role=primaryContainer)
+            Text(title, style=headlineSmallEmp, role=onSurface, maxLines=2)
+            Text("Dynamic color, spring motion & adaptive layouts", style=bodyMedium, role=onSurfaceVariant)
+            Divider()
+            Row(gap=12):
+                Button("Explore", variant=tonal, size=s, symbol=Symbol.ARROW_FORWARD)
+            LinearWavyProgress(0.68f)

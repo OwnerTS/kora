@@ -1,0 +1,55 @@
+package kora.motion
+
+# Exact MD3e MotionScheme matching ExpressiveMotionTokens.kt and StandardMotionTokens.kt.
+# Zero-dependency package kora.motion.
+
+class MotionScheme:
+    var defaultSpatialDamping: f32 = 0.8f
+    var defaultSpatialStiffness: f32 = 380.0f
+    var fastSpatialDamping: f32 = 0.6f
+    var fastSpatialStiffness: f32 = 800.0f
+    var slowSpatialDamping: f32 = 0.8f
+    var slowSpatialStiffness: f32 = 200.0f
+
+    var defaultEffectsDamping: f32 = 1.0f
+    var defaultEffectsStiffness: f32 = 1600.0f
+    var fastEffectsDamping: f32 = 1.0f
+    var fastEffectsStiffness: f32 = 3800.0f
+    var slowEffectsDamping: f32 = 1.0f
+    var slowEffectsStiffness: f32 = 800.0f
+
+    var isExpressive: bool = true
+
+    static fn expressive() -> MotionScheme:
+        val m = MotionScheme()
+        m.defaultSpatialDamping = 0.8f
+        m.defaultSpatialStiffness = 380.0f
+        m.fastSpatialDamping = 0.6f
+        m.fastSpatialStiffness = 800.0f
+        m.slowSpatialDamping = 0.8f
+        m.slowSpatialStiffness = 200.0f
+        m.defaultEffectsDamping = 1.0f
+        m.defaultEffectsStiffness = 1600.0f
+        m.fastEffectsDamping = 1.0f
+        m.fastEffectsStiffness = 3800.0f
+        m.slowEffectsDamping = 1.0f
+        m.slowEffectsStiffness = 800.0f
+        m.isExpressive = true
+        return m
+
+    static fn standard() -> MotionScheme:
+        val m = MotionScheme()
+        m.defaultSpatialDamping = 0.9f
+        m.defaultSpatialStiffness = 700.0f
+        m.fastSpatialDamping = 0.9f
+        m.fastSpatialStiffness = 1400.0f
+        m.slowSpatialDamping = 0.9f
+        m.slowSpatialStiffness = 300.0f
+        m.defaultEffectsDamping = 1.0f
+        m.defaultEffectsStiffness = 1600.0f
+        m.fastEffectsDamping = 1.0f
+        m.fastEffectsStiffness = 3800.0f
+        m.slowEffectsDamping = 1.0f
+        m.slowEffectsStiffness = 800.0f
+        m.isExpressive = false
+        return m

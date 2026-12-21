@@ -1,0 +1,930 @@
+package kora.catalog
+
+import:
+    android:
+        graphics: Canvas, Paint, Path, RectF
+        view.MotionEvent
+    java:
+        lang: Math, Runnable
+        util.ArrayList
+    kora:
+        core: HeightBounds, KoraContext, NodeDelegate, NodePool, Size2i, WidthBounds
+        gfx: KoraIcons, MaterialShapesLib, RippleState, ShapeMorph, Symbol
+        layout.KoraLayout
+        md3e:
+            Button, Card, Chip, CircularWavyProgress, ContainedLoadingIndicator
+            Divider, FloatChangeListener, LinearWavyProgress, LoadingIndicator
+            Md3eStyle, SearchBar, SearchQueryCallback, SegmentedSelectCallback
+            SingleChoiceSegmentedButtonRow, Slider, Text
+        motion.MotionScheme
+        tokens.ColorArgb
+
+# Dual bouncing cards showing Expressive vs Standard spring feel side-by-side.
+class SpringCompareCardDelegate implements NodeDelegate:
+    static const SLOT_BOUNCE: i32 = 1
+
+    var label: String
+    var expressive: bool
+    var emphasized: bool = true
+    var progress: f32 = 1.0f
+    var animHandle: i32 = -1
+    var animating: bool = false
+    var bgPaint: Paint = Paint(Paint.ANTI_ALIAS_FLAG)
+    var pillPaint: Paint = Paint(Paint.ANTI_ALIAS_FLAG)
+    var strokePaint: Paint = Paint(Paint.ANTI_ALIAS_FLAG)
+    var textPaint: Paint = Paint(Paint.ANTI_ALIAS_FLAG)
+    var subPaint: Paint = Paint(Paint.ANTI_ALIAS_FLAG)
+    var rect: RectF = RectF()
+
+    init(label: String, expressive: bool, emphasized: bool):
+        self.label = label
+        self.expressive = expressive
+        self.emphasized = emphasized
+        bgPaint.setStyle(Paint.Style.FILL)
+        pillPaint.setStyle(Paint.Style.FILL)
+        strokePaint.setStyle(Paint.Style.STROKE)
+
+    fn replay(ctx: KoraContext, nodeId: i32) -> void:
+        val scheme = expressive ? MotionScheme.expressive() : MotionScheme.standard()
+        progress = 0.0f
+        animating = true
+        animHandle = ctx.springs.animateWithVelocity(nodeId, SLOT_BOUNCE, 0.0f, 0.0f, 1.0f, scheme.fastSpatialStiffness, scheme.fastSpatialDamping)
+        ctx.requestTick(nodeId)
+        ctx.markDirty(nodeId, NodePool.DF_DRAW)
+
+    fn setEmphasized(ctx: KoraContext, nodeId: i32, active: bool) -> void:
+        emphasized = active
+        ctx.markDirty(nodeId, NodePool.DF_DRAW)
+
+    @kora_measure
+    override fn onMeasure(ctx: KoraContext, nodeId: i32, wBounds: WidthBounds, hBounds: HeightBounds) -> Size2i:
+        val d = ctx.density
+        val w = wBounds.hasMax() ? wBounds.max : (ctx.dp(148.0f) as i32)
+        val h = Math.ceil((116.0f * d) as f64) as i32
+        return Size2i(wBounds.constrain(w), hBounds.constrain(h))
+
+    override fn onLayout(ctx: KoraContext, nodeId: i32, w: i32, h: i32) -> void:
+        return
+
+    @kora_draw
+    override fn onDraw(ctx: KoraContext, nodeId: i32, canvas: Canvas, w: f32, h: f32) -> void:
+        if canvas == null || w <= 0.0f || h <= 0.0f:
+            return
+        val d = ctx.density
+        val cs = ctx.colors
+        val r = 16.0f * d
+        rect.left = 0.0f
+        rect.top = 0.0f
+        rect.right = w
+        rect.bottom = h
+        bgPaint.setColor(emphasized ? cs.primaryContainer : cs.surfaceContainerHigh)
+        canvas.drawRoundRect(rect, r, r, bgPaint)
+
+        if emphasized:
+            # Borderless tonal emphasis (2026 Wrapped / MD3e look — color shift, zero wireframe stroke).
+            val _noBorder = 0
+
+        ctx.typeScale.applyToPaint(textPaint, ctx.typeScale.labelLarge, d, ctx.fontScale)
+        textPaint.setColor(emphasized ? cs.onPrimaryContainer : cs.onSurface)
+        textPaint.setTextAlign(Paint.Align.LEFT)
+        canvas.drawText(label, 12.0f * d, 22.0f * d, textPaint)
+
+        ctx.typeScale.applyToPaint(subPaint, ctx.typeScale.labelSmall, d, ctx.fontScale)
+        subPaint.setColor(emphasized ? cs.onPrimaryContainer : cs.onSurfaceVariant)
+        canvas.drawText(expressive ? "Bouncy overshoot" : "Crisp settle", 12.0f * d, 37.0f * d, subPaint)
+
+        # Animated bar showing overshoot beyond the target marker line.
+        val trackL = 12.0f * d
+        val trackR = w - (18.0f * d)
+        val trackY = 66.0f * d
+        val targetX = trackL + ((trackR - trackL) * 0.78f)
+        strokePaint.setStrokeWidth(1.0f * d)
+        strokePaint.setColor(ColorArgb.withAlpha(cs.outline, 0.5f))
+        canvas.drawLine(targetX, trackY - (14.0f * d), targetX, trackY + (14.0f * d), strokePaint)
+
+        val pillStartX = trackL
+        val pillX = pillStartX + ((targetX - pillStartX - (26.0f * d)) * progress)
+        val clampedL = Math.max(trackL, pillX)
+        val clampedW = 28.0f * d
+        val clampedH = 22.0f * d
+        val sc = 0.92f + (0.08f * progress)
+        val cx = clampedL + (clampedW * 0.5f)
+        val cy = trackY
+        val hw = clampedW * 0.5f * sc
+        val hh = clampedH * 0.5f * sc
+        rect.left = cx - hw
+        rect.top = cy - hh
+        rect.right = cx + hw
+        rect.bottom = cy + hh
+        pillPaint.setColor(expressive ? cs.primary : cs.secondary)
+        canvas.drawRoundRect(rect, 11.0f * d, 11.0f * d, pillPaint)
+
+    override fn onTouch(ctx: KoraContext, nodeId: i32, action: i32, x: f32, y: f32, rawX: f32, rawY: f32) -> bool:
+        if action == MotionEvent.ACTION_UP:
+            replay(ctx, nodeId)
+            return true
+        return action == MotionEvent.ACTION_DOWN
+
+    override fn onClick(ctx: KoraContext, nodeId: i32) -> void:
+        return
+
+    @kora_frame_hot
+    override fn onTick(ctx: KoraContext, nodeId: i32, dtSec: f32) -> bool:
+        if !animating || animHandle < 0:
+            return false
+        progress = ctx.springs.getValue(animHandle, 1.0f)
+        ctx.markDirty(nodeId, NodePool.DF_DRAW)
+        if ctx.springs.isSettled(animHandle):
+            progress = 1.0f
+            animating = false
+            animHandle = -1
+            return false
+        return true
+
+    override fn onDetach(ctx: KoraContext, nodeId: i32) -> void:
+        ctx.springs.cancelNode(nodeId)
+
+# Shared state for Motion lab.
+@kora_state
+class MotionLabState:
+    var ctx: KoraContext
+    var snackHostId: i32
+
+    # Spring A/B
+    var motionSegId: i32 = -1
+    var exprCardId: i32 = -1
+    var stdCardId: i32 = -1
+
+    # Shape Morph
+    var pairIndex: i32 = 0
+    var fromShape: i32 = MaterialShapesLib.SHAPE_HEART
+    var toShape: i32 = MaterialShapesLib.SHAPE_SUNNY
+    var loadAsFromNext: bool = true
+    var morphNodeId: i32 = -1
+    var morphSliderId: i32 = -1
+    var pairTitleId: i32 = -1
+    var morphReadoutId: i32 = -1
+    var shapeTileIds: [i32] = null
+
+    # Icons gallery
+    var filledIcons: bool = false
+    var iconQuery: String = ""
+    var selectedIcon: i32 = Symbol.WAND_STARS
+    var selectedIconLabelId: i32 = -1
+    var iconGridColId: i32 = -1
+
+    # Download progress (starts at 68% matching chip!)
+    var progress: f32 = 0.68f
+    var progressLabelId: i32 = -1
+    var progressSliderId: i32 = -1
+    var detLoadingId: i32 = -1
+    var detContainedId: i32 = -1
+    var detLinearId: i32 = -1
+    var detCircularId: i32 = -1
+    var presetChipIds: [i32] = null
+
+    init(ctx: KoraContext, snackHostId: i32):
+        self.ctx = ctx
+        self.snackHostId = snackHostId
+        self.shapeTileIds = [i32; 35]
+        for i in 0..35:
+            self.shapeTileIds[i] = -1
+        self.presetChipIds = [-1, -1, -1, -1]
+
+    fn replayComparison() -> void:
+        if exprCardId >= 0:
+            val d1 = ctx.pool.getDelegate(exprCardId) as? SpringCompareCardDelegate
+            if d1 != null:
+                d1.replay(ctx, exprCardId)
+        if stdCardId >= 0:
+            val d2 = ctx.pool.getDelegate(stdCardId) as? SpringCompareCardDelegate
+            if d2 != null:
+                d2.replay(ctx, stdCardId)
+
+    fn syncMotionSchemeUi() -> void:
+        val useExpr = ctx.motionScheme.isExpressive
+        if motionSegId >= 0:
+            SingleChoiceSegmentedButtonRow.setSelected(ctx, motionSegId, useExpr ? 0 : 1)
+        if exprCardId >= 0:
+            val d1 = ctx.pool.getDelegate(exprCardId) as? SpringCompareCardDelegate
+            if d1 != null && d1.emphasized != useExpr:
+                d1.setEmphasized(ctx, exprCardId, useExpr)
+        if stdCardId >= 0:
+            val d2 = ctx.pool.getDelegate(stdCardId) as? SpringCompareCardDelegate
+            if d2 != null && d2.emphasized != !useExpr:
+                d2.setEmphasized(ctx, stdCardId, !useExpr)
+
+    fn selectSpringMode(idx: i32) -> void:
+        val useExpr = idx == 0
+        ctx.setMotionScheme(useExpr ? MotionScheme.expressive() : MotionScheme.standard())
+        syncMotionSchemeUi()
+        replayComparison()
+
+    fn setProgress(v: f32) -> void:
+        progress = Md3eStyle.clampF(v, 0.0f, 1.0f)
+        val pct = Math.round((progress * 100.0f) as f64) as i32
+        if progressLabelId >= 0:
+            Text.setText(ctx, progressLabelId, f"{pct}%")
+        if detLoadingId >= 0:
+            LoadingIndicator.setProgress(ctx, detLoadingId, progress)
+        if detContainedId >= 0:
+            LoadingIndicator.setProgress(ctx, detContainedId, progress)
+        if detLinearId >= 0:
+            LinearWavyProgress.setProgress(ctx, detLinearId, progress)
+        if detCircularId >= 0:
+            CircularWavyProgress.setProgress(ctx, detCircularId, progress)
+        if presetChipIds != null:
+            val targets = [0, 35, 68, 100]
+            for i in 0..4:
+                if presetChipIds[i] >= 0:
+                    Chip.setSelected(ctx, presetChipIds[i], pct == targets[i])
+
+    fn setMorphReadout(tVal: f32) -> void:
+        if morphReadoutId >= 0:
+            val pct = Math.round((tVal * 100.0f) as f64) as i32
+            Text.setText(ctx, morphReadoutId, f"Morph {pct}%")
+
+    fn applyPair(nextFrom: i32, nextTo: i32, animate: bool) -> void:
+        fromShape = nextFrom
+        toShape = nextTo
+        if morphNodeId >= 0:
+            val d = ctx.pool.getDelegate(morphNodeId) as? LabMorphDelegate
+            if d != null:
+                d.setPair(ctx, morphNodeId, fromShape, toShape, animate)
+        if animate && morphSliderId >= 0:
+            Slider.setValue(ctx, morphSliderId, 1.0f)
+        if pairTitleId >= 0:
+            Text.setText(ctx, pairTitleId, f"{MaterialShapesLib.nameOf(fromShape)} to {MaterialShapesLib.nameOf(toShape)}")
+        for i in 0..35:
+            if shapeTileIds[i] >= 0:
+                ctx.markDirty(shapeTileIds[i], NodePool.DF_DRAW)
+
+    fn nextPair() -> void:
+        pairIndex = (pairIndex + 1) % 6
+        var fId = MaterialShapesLib.SHAPE_HEART
+        var tId = MaterialShapesLib.SHAPE_SUNNY
+        when pairIndex:
+            0 ->
+                fId = MaterialShapesLib.SHAPE_HEART
+                tId = MaterialShapesLib.SHAPE_SUNNY
+            1 ->
+                fId = MaterialShapesLib.SHAPE_COOKIE_9_SIDED
+                tId = MaterialShapesLib.SHAPE_FLOWER
+            2 ->
+                fId = MaterialShapesLib.SHAPE_CLOVER_4_LEAF
+                tId = MaterialShapesLib.SHAPE_BOOM
+            3 ->
+                fId = MaterialShapesLib.SHAPE_PILL
+                tId = MaterialShapesLib.SHAPE_GEM
+            4 ->
+                fId = MaterialShapesLib.SHAPE_ARCH
+                tId = MaterialShapesLib.SHAPE_SOFT_BURST
+            else ->
+                fId = MaterialShapesLib.SHAPE_GHOSTISH
+                tId = MaterialShapesLib.SHAPE_PUFFY_DIAMOND
+        applyPair(fId, tId, true)
+
+    fn selectShape(shapeId: i32) -> void:
+        if loadAsFromNext:
+            applyPair(shapeId, toShape, true)
+            loadAsFromNext = false
+        else:
+            applyPair(fromShape, shapeId, true)
+            loadAsFromNext = true
+
+    fn rebuildIconGrid() -> void:
+        if iconGridColId < 0 || !ctx.pool.isValid(iconGridColId):
+            return
+        val pool = ctx.pool
+        var child = pool.firstChild[iconGridColId]
+        while child >= 0:
+            val next = pool.nextSibling[child]
+            pool.removeChild(child)
+            pool.free(child)
+            child = next
+        val total = KoraIcons.count()
+        val q = iconQuery.trim().toLowerCase()
+        val matched = [i32; total]
+        var count = 0
+        for i in 0..total:
+            val rawName = Symbol.nameOf(i).toLowerCase()
+            if q.length() == 0 || rawName.contains(q):
+                matched[count] = i
+                count += 1
+        ctx.pushParent(iconGridColId)
+        defer ctx.popParent()
+        if count == 0:
+            Text.create(ctx, "No matching icons.", typeRole = Md3eStyle.TYPE_BODY_MEDIUM, colorRole = Md3eStyle.ROLE_ON_SURFACE_VARIANT)
+        else:
+            val maxShow = count < 212 ? count : 212
+            var idx = 0
+            while idx < maxShow:
+                val row = KoraLayout.row(ctx, gapDp = 6.0f, mainAlign = NodePool.AL_START, crossAlign = NodePool.AL_CENTER)
+                pool.setSize(row, -2.0f, -1.0f)
+                ctx.pushParent(row)
+                var c = 0
+                while c < 6:
+                    if idx + c < maxShow:
+                        val tid = pool.alloc(NodePool.NK_CUSTOM)
+                        pool.setDelegate(tid, LabIconTileDelegate(self, matched[idx + c]))
+                        pool.setFlag(tid, (NodePool.NF_INTERACTIVE | NodePool.NF_CLICKABLE), true)
+                        pool.setA11y(tid, "button", Symbol.nameOf(matched[idx + c]))
+                        ctx.attachToParent(tid)
+                        KoraLayout.setWeight(ctx, tid, 1.0f)
+                    else:
+                        KoraLayout.spacer(ctx, 0.0f, 1.0f, 1.0f)
+                    c += 1
+                ctx.popParent()
+                idx += 6
+        ctx.markDirty(iconGridColId, (NodePool.DF_MEASURE | NodePool.DF_LAYOUT | NodePool.DF_DRAW))
+        ctx.requestFrame()
+
+class LabMorphDelegate implements NodeDelegate:
+    static const SLOT_MORPH: i32 = 1
+
+    var state: MotionLabState
+    var morph: ShapeMorph
+    var fromId: i32
+    var toId: i32
+    var progress: f32 = 0.55f
+    var animHandle: i32 = -1
+    var animating: bool = false
+    var bgPaint: Paint = Paint(Paint.ANTI_ALIAS_FLAG)
+    var fillPaint: Paint = Paint(Paint.ANTI_ALIAS_FLAG)
+    var strokePaint: Paint = Paint(Paint.ANTI_ALIAS_FLAG)
+    var ghostPaint: Paint = Paint(Paint.ANTI_ALIAS_FLAG)
+    var rect: RectF = RectF()
+    var morphPath: Path = Path()
+    var ghostPath: Path = Path()
+
+    init(state: MotionLabState, fromId: i32, toId: i32):
+        self.state = state
+        self.fromId = fromId
+        self.toId = toId
+        self.morph = ShapeMorph(fromId, toId)
+        bgPaint.setStyle(Paint.Style.FILL)
+        fillPaint.setStyle(Paint.Style.FILL)
+        strokePaint.setStyle(Paint.Style.STROKE)
+        strokePaint.setStrokeCap(Paint.Cap.ROUND)
+        strokePaint.setStrokeJoin(Paint.Join.ROUND)
+        ghostPaint.setStyle(Paint.Style.FILL)
+
+    fn setPair(ctx: KoraContext, nodeId: i32, nextFrom: i32, nextTo: i32, animate: bool) -> void:
+        fromId = nextFrom
+        toId = nextTo
+        morph = ShapeMorph(nextFrom, nextTo)
+        if animate:
+            triggerSpring(ctx, nodeId)
+        else:
+            ctx.markDirty(nodeId, NodePool.DF_DRAW)
+
+    fn setManualProgress(ctx: KoraContext, nodeId: i32, tVal: f32) -> void:
+        animating = false
+        ctx.springs.cancelSlot(nodeId, SLOT_MORPH)
+        animHandle = -1
+        progress = tVal
+        state.setMorphReadout(progress)
+        ctx.markDirty(nodeId, NodePool.DF_DRAW)
+
+    fn triggerSpring(ctx: KoraContext, nodeId: i32) -> void:
+        val ms = ctx.motionScheme
+        progress = 0.0f
+        animating = true
+        animHandle = ctx.springs.animateWithVelocity(nodeId, SLOT_MORPH, 0.0f, 0.0f, 1.0f, ms.slowSpatialStiffness, ms.slowSpatialDamping)
+        if state.morphSliderId >= 0:
+            Slider.setValue(ctx, state.morphSliderId, 1.0f)
+        state.setMorphReadout(progress)
+        ctx.requestTick(nodeId)
+        ctx.markDirty(nodeId, NodePool.DF_DRAW)
+
+    @kora_measure
+    override fn onMeasure(ctx: KoraContext, nodeId: i32, wBounds: WidthBounds, hBounds: HeightBounds) -> Size2i:
+        val w = wBounds.hasMax() ? wBounds.max : (ctx.dp(300.0f) as i32)
+        val h = Math.ceil((176.0f * ctx.density) as f64) as i32
+        return Size2i(wBounds.constrain(w), hBounds.constrain(h))
+
+    override fn onLayout(ctx: KoraContext, nodeId: i32, w: i32, h: i32) -> void:
+        return
+
+    @kora_draw
+    override fn onDraw(ctx: KoraContext, nodeId: i32, canvas: Canvas, w: f32, h: f32) -> void:
+        if canvas == null || w <= 0.0f || h <= 0.0f:
+            return
+        val d = ctx.density
+        val cs = ctx.colors
+        rect.left = 0.0f
+        rect.top = 0.0f
+        rect.right = w
+        rect.bottom = h
+        bgPaint.setColor(cs.surfaceContainerHighest)
+        canvas.drawRoundRect(rect, 20.0f * d, 20.0f * d, bgPaint)
+
+        val cx = w * 0.5f
+        val cy = h * 0.5f
+        val heroSz = Math.min(w * 0.44f, h * 0.72f)
+        val thumbSz = Math.min(34.0f * d, w * 0.12f)
+        ghostPaint.setColor(ColorArgb.withAlpha(cs.secondary, 0.25f))
+        MaterialShapesLib.writePath(fromId, ghostPath, 30.0f * d, cy, thumbSz, 0.0f)
+        canvas.drawPath(ghostPath, ghostPaint)
+        ghostPaint.setColor(ColorArgb.withAlpha(cs.tertiary, 0.25f))
+        MaterialShapesLib.writePath(toId, ghostPath, w - (30.0f * d), cy, thumbSz, 0.0f)
+        canvas.drawPath(ghostPath, ghostPaint)
+
+        morph.writeMorphedPath(progress, morphPath, cx, cy, heroSz, (progress - 0.5f) * 32.0f)
+        val blendT = Md3eStyle.clampF(progress, 0.0f, 1.0f)
+        fillPaint.setColor(ColorArgb.lerpColor(cs.secondaryContainer, cs.primaryContainer, blendT))
+        canvas.drawPath(morphPath, fillPaint)
+        strokePaint.setStrokeWidth(2.5f * d)
+        strokePaint.setColor(ColorArgb.lerpColor(cs.secondary, cs.primary, blendT))
+        canvas.drawPath(morphPath, strokePaint)
+
+    override fn onTouch(ctx: KoraContext, nodeId: i32, action: i32, x: f32, y: f32, rawX: f32, rawY: f32) -> bool:
+        if action == MotionEvent.ACTION_UP:
+            triggerSpring(ctx, nodeId)
+            return true
+        return action == MotionEvent.ACTION_DOWN
+
+    override fn onClick(ctx: KoraContext, nodeId: i32) -> void:
+        return
+
+    @kora_frame_hot
+    override fn onTick(ctx: KoraContext, nodeId: i32, dtSec: f32) -> bool:
+        if !animating || animHandle < 0:
+            return false
+        progress = ctx.springs.getValue(animHandle, 1.0f)
+        state.setMorphReadout(progress)
+        ctx.markDirty(nodeId, NodePool.DF_DRAW)
+        if ctx.springs.isSettled(animHandle):
+            progress = 1.0f
+            animating = false
+            animHandle = -1
+            state.setMorphReadout(1.0f)
+            return false
+        return true
+
+    override fn onDetach(ctx: KoraContext, nodeId: i32) -> void:
+        ctx.springs.cancelNode(nodeId)
+
+class LabShapeTileDelegate implements NodeDelegate:
+    var state: MotionLabState
+    var shapeId: i32
+    var shapeName: String
+    var ripple: RippleState = RippleState(true)
+    var bgPaint: Paint = Paint(Paint.ANTI_ALIAS_FLAG)
+    var fillPaint: Paint = Paint(Paint.ANTI_ALIAS_FLAG)
+    var strokePaint: Paint = Paint(Paint.ANTI_ALIAS_FLAG)
+    var textPaint: Paint = Paint(Paint.ANTI_ALIAS_FLAG)
+    var rect: RectF = RectF()
+    var clipPath: Path = Path()
+    var shapePath: Path = Path()
+    var cachedLabel: String = ""
+    var cachedLabelW: f32 = -1.0f
+    var cachedLabelFs: f32 = -1.0f
+    var cachedLabelSize: f32 = 11.0f
+    var cachedSz: f32 = -1.0f
+    var cachedCx: f32 = -1.0f
+    var cachedCy: f32 = -1.0f
+
+    init(state: MotionLabState, shapeId: i32):
+        self.state = state
+        self.shapeId = shapeId
+        self.shapeName = MaterialShapesLib.nameOf(shapeId)
+        bgPaint.setStyle(Paint.Style.FILL)
+        fillPaint.setStyle(Paint.Style.FILL)
+        strokePaint.setStyle(Paint.Style.STROKE)
+        textPaint.setTextAlign(Paint.Align.CENTER)
+
+    @kora_measure
+    override fn onMeasure(ctx: KoraContext, nodeId: i32, wBounds: WidthBounds, hBounds: HeightBounds) -> Size2i:
+        val d = ctx.density
+        val w = wBounds.hasMax() ? wBounds.max : (ctx.dp(72.0f) as i32)
+        val h = Math.ceil((74.0f * d) as f64) as i32
+        return Size2i(wBounds.constrain(w), hBounds.constrain(h))
+
+    override fn onLayout(ctx: KoraContext, nodeId: i32, w: i32, h: i32) -> void:
+        return
+
+    @kora_draw
+    override fn onDraw(ctx: KoraContext, nodeId: i32, canvas: Canvas, w: f32, h: f32) -> void:
+        if canvas == null || w <= 0.0f || h <= 0.0f:
+            return
+        val d = ctx.density
+        val cs = ctx.colors
+        val sel = state.fromShape == shapeId || state.toShape == shapeId
+        val r = 12.0f * d
+        rect.left = 0.0f
+        rect.top = 0.0f
+        rect.right = w
+        rect.bottom = h
+        bgPaint.setColor(sel ? cs.primaryContainer : cs.surfaceContainerHigh)
+        canvas.drawRoundRect(rect, r, r, bgPaint)
+        if ripple.active:
+            clipPath.reset()
+            clipPath.addRoundRect(rect, r, r, Path.Direction.CW)
+            ripple.draw(canvas, w, h, d, sel ? cs.onPrimaryContainer : cs.onSurface, clipPath)
+
+        val sz = Math.min(34.0f * d, w * 0.56f)
+        val scx = w * 0.5f
+        val scy = h * 0.39f
+        if Math.abs(sz - cachedSz) > 0.5f || Math.abs(scx - cachedCx) > 0.5f || Math.abs(scy - cachedCy) > 0.5f:
+            cachedSz = sz
+            cachedCx = scx
+            cachedCy = scy
+            MaterialShapesLib.writePath(shapeId, shapePath, scx, scy, sz, 0.0f)
+        fillPaint.setColor(sel ? cs.primary : cs.secondary)
+        canvas.drawPath(shapePath, fillPaint)
+
+        ctx.typeScale.applyToPaint(textPaint, ctx.typeScale.labelSmall, d, ctx.fontScale)
+        textPaint.setColor(sel ? cs.onPrimaryContainer : cs.onSurfaceVariant)
+        val maxW = w - (6.0f * d)
+        if Math.abs(maxW - cachedLabelW) > 0.5f || Math.abs(ctx.fontScale - cachedLabelFs) > 0.001f || cachedLabel.length() == 0:
+            cachedLabelW = maxW
+            cachedLabelFs = ctx.fontScale
+            cachedLabelSize = ctx.typeScale.labelSmall.sizeSp
+            var lbl = shapeName
+            if textPaint.measureText(lbl) > maxW:
+                cachedLabelSize = 9.5f
+                textPaint.setTextSize(9.5f * d * ctx.fontScale)
+            if textPaint.measureText(lbl) > maxW && lbl.length() > 3:
+                var cut = lbl.length()
+                while cut > 3 && textPaint.measureText(f"{lbl.substring(0, cut)}.") > maxW:
+                    cut -= 1
+                lbl = f"{lbl.substring(0, cut)}."
+            cachedLabel = lbl
+        if cachedLabelSize != ctx.typeScale.labelSmall.sizeSp:
+            textPaint.setTextSize(cachedLabelSize * d * ctx.fontScale)
+        canvas.drawText(cachedLabel, w * 0.5f, h - (10.0f * d), textPaint)
+
+    override fn onTouch(ctx: KoraContext, nodeId: i32, action: i32, x: f32, y: f32, rawX: f32, rawY: f32) -> bool:
+        if action == MotionEvent.ACTION_DOWN:
+            ripple.press(x, y)
+            ctx.requestTick(nodeId)
+            return true
+        elif action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL:
+            ripple.release()
+            ctx.requestTick(nodeId)
+            return true
+        return false
+
+    override fn onClick(ctx: KoraContext, nodeId: i32) -> void:
+        state.selectShape(shapeId)
+
+    @kora_frame_hot
+    override fn onTick(ctx: KoraContext, nodeId: i32, dtSec: f32) -> bool:
+        return ripple.step(dtSec)
+
+    override fn onDetach(ctx: KoraContext, nodeId: i32) -> void:
+        ripple.cancel()
+
+class LabIconTileDelegate implements NodeDelegate:
+    var state: MotionLabState
+    var symId: i32
+    var ripple: RippleState = RippleState(true)
+    var bgPaint: Paint = Paint(Paint.ANTI_ALIAS_FLAG)
+    var strokePaint: Paint = Paint(Paint.ANTI_ALIAS_FLAG)
+    var rect: RectF = RectF()
+    var clipPath: Path = Path()
+
+    init(state: MotionLabState, symId: i32):
+        self.state = state
+        self.symId = symId
+        bgPaint.setStyle(Paint.Style.FILL)
+        strokePaint.setStyle(Paint.Style.STROKE)
+
+    @kora_measure
+    override fn onMeasure(ctx: KoraContext, nodeId: i32, wBounds: WidthBounds, hBounds: HeightBounds) -> Size2i:
+        val sz = Math.ceil((44.0f * ctx.density) as f64) as i32
+        return Size2i(wBounds.constrain(sz), hBounds.constrain(sz))
+
+    override fn onLayout(ctx: KoraContext, nodeId: i32, w: i32, h: i32) -> void:
+        return
+
+    @kora_draw
+    override fn onDraw(ctx: KoraContext, nodeId: i32, canvas: Canvas, w: f32, h: f32) -> void:
+        if canvas == null || w <= 0.0f || h <= 0.0f:
+            return
+        val d = ctx.density
+        val cs = ctx.colors
+        val sel = state.selectedIcon == symId
+        val r = 10.0f * d
+        rect.left = 0.0f
+        rect.top = 0.0f
+        rect.right = w
+        rect.bottom = h
+        bgPaint.setColor(sel ? cs.primaryContainer : cs.surfaceContainerHigh)
+        canvas.drawRoundRect(rect, r, r, bgPaint)
+        clipPath.reset()
+        clipPath.addRoundRect(rect, r, r, Path.Direction.CW)
+        if ripple.active:
+            ripple.draw(canvas, w, h, d, sel ? cs.onPrimaryContainer : cs.onSurface, clipPath)
+        KoraIcons.draw(canvas, symId, state.filledIcons, w * 0.5f, h * 0.5f, 22.0f * d, sel ? cs.primary : cs.onSurface)
+
+    override fn onTouch(ctx: KoraContext, nodeId: i32, action: i32, x: f32, y: f32, rawX: f32, rawY: f32) -> bool:
+        if action == MotionEvent.ACTION_DOWN:
+            ripple.press(x, y)
+            ctx.requestTick(nodeId)
+            return true
+        elif action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL:
+            ripple.release()
+            ctx.requestTick(nodeId)
+            return true
+        return false
+
+    override fn onClick(ctx: KoraContext, nodeId: i32) -> void:
+        state.selectedIcon = symId
+        if state.selectedIconLabelId >= 0:
+            val niceName = Symbol.nameOf(symId).replace("_", " ")
+            Text.setText(ctx, state.selectedIconLabelId, f"Selected: {niceName}")
+        ctx.markDirty(state.iconGridColId, NodePool.DF_DRAW)
+
+    @kora_frame_hot
+    override fn onTick(ctx: KoraContext, nodeId: i32, dtSec: f32) -> bool:
+        return ripple.step(dtSec)
+
+    override fn onDetach(ctx: KoraContext, nodeId: i32) -> void:
+        ripple.cancel()
+
+class LabMotionSyncRunnable implements Runnable:
+    var state: MotionLabState
+
+    init(state: MotionLabState):
+        self.state = state
+
+    override fn run() -> void:
+        state.syncMotionSchemeUi()
+
+class LabSpringSegListener implements SegmentedSelectCallback:
+    var state: MotionLabState
+
+    init(state: MotionLabState):
+        self.state = state
+
+    override fn onSegmentChanged(index: i32, checked: bool) -> void:
+        if checked:
+            state.selectSpringMode(index)
+
+class LabReplaySpringRunnable implements Runnable:
+    var state: MotionLabState
+
+    init(state: MotionLabState):
+        self.state = state
+
+    override fn run() -> void:
+        state.replayComparison()
+
+class LabMorphSliderListener implements FloatChangeListener:
+    var state: MotionLabState
+
+    init(state: MotionLabState):
+        self.state = state
+
+    override fn onValueChange(value: f32) -> void:
+        if state.morphNodeId >= 0:
+            val d = state.ctx.pool.getDelegate(state.morphNodeId) as? LabMorphDelegate
+            if d != null:
+                d.setManualProgress(state.ctx, state.morphNodeId, value)
+
+class LabNextPairRunnable implements Runnable:
+    var state: MotionLabState
+
+    init(state: MotionLabState):
+        self.state = state
+
+    override fn run() -> void:
+        state.nextPair()
+
+class LabIconStyleListener implements SegmentedSelectCallback:
+    var state: MotionLabState
+
+    init(state: MotionLabState):
+        self.state = state
+
+    override fn onSegmentChanged(index: i32, checked: bool) -> void:
+        if checked:
+            state.filledIcons = (index == 1)
+            if state.iconGridColId >= 0:
+                state.ctx.markDirty(state.iconGridColId, NodePool.DF_DRAW)
+
+class LabIconSearchListener implements SearchQueryCallback:
+    var state: MotionLabState
+
+    init(state: MotionLabState):
+        self.state = state
+
+    override fn onQueryChanged(query: String) -> void:
+        state.iconQuery = query != null ? query : ""
+        state.rebuildIconGrid()
+
+    override fn onSubmitted(query: String) -> void:
+        state.iconQuery = query != null ? query : ""
+        state.rebuildIconGrid()
+
+class LabDownloadSliderListener implements FloatChangeListener:
+    var state: MotionLabState
+
+    init(state: MotionLabState):
+        self.state = state
+
+    override fn onValueChange(value: f32) -> void:
+        state.setProgress(value)
+
+class LabPresetProgressRunnable implements Runnable:
+    var state: MotionLabState
+    var target: f32
+
+    init(state: MotionLabState, target: f32):
+        self.state = state
+        self.target = target
+
+    override fn run() -> void:
+        state.setProgress(target)
+        if state.progressSliderId >= 0:
+            Slider.setValue(state.ctx, state.progressSliderId, target)
+
+object MotionPage:
+    @kora_component
+    @kora_error_boundary
+    static fn build(ctx: KoraContext, snackHostId: i32) -> i32:
+        val state = MotionLabState(ctx, snackHostId)
+        val scroll = KoraLayout.vScroll(ctx)
+        ctx.pool.setSize(scroll, -2.0f, -2.0f)
+        ctx.pushParent(scroll)
+        defer ctx.popParent()
+
+        val col = KoraLayout.column(ctx, gapDp = 16.0f, padDp = 0.0f)
+        ctx.pool.setSize(col, -2.0f, -1.0f)
+        ctx.pool.setPadding(col, ctx.dp(16.0f), ctx.dp(8.0f), ctx.dp(16.0f), ctx.dp(120.0f))
+        ctx.pushParent(col)
+
+        # 1. A/B Motion Comparison: Expressive vs Standard
+        val abCard = Card.create(ctx, Card.VARIANT_FILLED, 16.0f, 24.0f, null, false, -2.0f, -1.0f, null)
+        ctx.pushParent(abCard)
+        val abCol = KoraLayout.column(ctx, gapDp = 12.0f)
+        ctx.pool.setSize(abCol, -2.0f, -1.0f)
+        ctx.pushParent(abCol)
+        Text.create(ctx, "Motion Physics", typeRole = Md3eStyle.TYPE_TITLE_MEDIUM_EMP, colorRole = Md3eStyle.ROLE_ON_SURFACE)
+        Text.create(ctx, "Compare lively expressive springs with calm standard damping.", typeRole = Md3eStyle.TYPE_BODY_SMALL, colorRole = Md3eStyle.ROLE_ON_SURFACE_VARIANT)
+
+        val modeLabels = ArrayList()
+        modeLabels.add("Expressive")
+        modeLabels.add("Standard")
+        val isExpr = ctx.motionScheme.isExpressive
+        state.motionSegId = SingleChoiceSegmentedButtonRow.create(ctx, modeLabels, isExpr ? 0 : 1, null, LabSpringSegListener(state))
+
+        val abRow = KoraLayout.row(ctx, gapDp = 8.0f, crossAlign = NodePool.AL_STRETCH)
+        ctx.pool.setSize(abRow, -2.0f, -1.0f)
+        ctx.pushParent(abRow)
+        val c1 = ctx.pool.alloc(NodePool.NK_CUSTOM)
+        ctx.pool.setDelegate(c1, SpringCompareCardDelegate("Expressive", true, isExpr))
+        ctx.pool.setFlag(c1, (NodePool.NF_INTERACTIVE | NodePool.NF_CLICKABLE), true)
+        ctx.attachToParent(c1)
+        KoraLayout.setWeight(ctx, c1, 1.0f)
+        state.exprCardId = c1
+
+        val c2 = ctx.pool.alloc(NodePool.NK_CUSTOM)
+        ctx.pool.setDelegate(c2, SpringCompareCardDelegate("Standard", false, !isExpr))
+        ctx.pool.setFlag(c2, (NodePool.NF_INTERACTIVE | NodePool.NF_CLICKABLE), true)
+        ctx.attachToParent(c2)
+        KoraLayout.setWeight(ctx, c2, 1.0f)
+        state.stdCardId = c2
+        ctx.popParent()
+        ctx.onThemeChanged(LabMotionSyncRunnable(state))
+
+        Button.create(ctx, "Replay", Button.VARIANT_FILLED, Md3eStyle.SIZE_S, Symbol.REPLAY, -1, Button.SHAPE_ROUND, true, LabReplaySpringRunnable(state))
+        ctx.popParent()
+        ctx.popParent()
+
+        # 2. Download Progress Scenario (20dp gaps!)
+        val dlCard = Card.create(ctx, Card.VARIANT_FILLED, 16.0f, 24.0f, null, false, -2.0f, -1.0f, null)
+        ctx.pushParent(dlCard)
+        val dlCol = KoraLayout.column(ctx, gapDp = 20.0f)
+        ctx.pool.setSize(dlCol, -2.0f, -1.0f)
+        ctx.pushParent(dlCol)
+
+        val dlHead = KoraLayout.row(ctx, gapDp = 8.0f, mainAlign = NodePool.AL_SPACE_BETWEEN, crossAlign = NodePool.AL_CENTER)
+        ctx.pool.setSize(dlHead, -2.0f, -1.0f)
+        ctx.pushParent(dlHead)
+        val dlTitleCol = KoraLayout.column(ctx, gapDp = 2.0f)
+        ctx.pushParent(dlTitleCol)
+        Text.create(ctx, "Download progress", typeRole = Md3eStyle.TYPE_TITLE_MEDIUM_EMP, colorRole = Md3eStyle.ROLE_ON_SURFACE)
+        Text.create(ctx, "Offline map pack · 42 MB", typeRole = Md3eStyle.TYPE_BODY_SMALL, colorRole = Md3eStyle.ROLE_ON_SURFACE_VARIANT)
+        ctx.popParent()
+        state.progressLabelId = Text.create(ctx, "68%", typeRole = Md3eStyle.TYPE_TITLE_MEDIUM_EMP, colorRole = Md3eStyle.ROLE_PRIMARY)
+        ctx.popParent()
+
+        val indRow = KoraLayout.row(ctx, gapDp = 16.0f, mainAlign = NodePool.AL_SPACE_AROUND, crossAlign = NodePool.AL_CENTER)
+        ctx.pool.setSize(indRow, -2.0f, -1.0f)
+        ctx.pushParent(indRow)
+        state.detContainedId = ContainedLoadingIndicator.createDeterminate(ctx, state.progress, 48.0f, Md3eStyle.ROLE_ON_PRIMARY_CONTAINER, Md3eStyle.ROLE_PRIMARY_CONTAINER)
+        state.detLoadingId = LoadingIndicator.createDeterminate(ctx, state.progress, 48.0f, Md3eStyle.ROLE_PRIMARY, 0)
+        state.detCircularId = CircularWavyProgress.determinate(ctx, state.progress, 48.0f, Md3eStyle.ROLE_PRIMARY, Md3eStyle.ROLE_SECONDARY_CONTAINER)
+        ctx.popParent()
+
+        state.detLinearId = LinearWavyProgress.determinate(ctx, state.progress, false, Md3eStyle.ROLE_PRIMARY, Md3eStyle.ROLE_SECONDARY_CONTAINER)
+        state.progressSliderId = Slider.create(ctx, state.progress, 0.0f, 1.0f, 0, true, true, LabDownloadSliderListener(state))
+
+        val presetScroll = KoraLayout.hScroll(ctx)
+        ctx.pool.setSize(presetScroll, -2.0f, -1.0f)
+        ctx.pushParent(presetScroll)
+        val presetRow = KoraLayout.row(ctx, gapDp = 8.0f, mainAlign = NodePool.AL_START, crossAlign = NodePool.AL_CENTER)
+        ctx.pushParent(presetRow)
+        val vals = [0.0f, 0.35f, 0.68f, 1.0f]
+        val lbls = ["0%", "35%", "68%", "100%"]
+        for i in 0..4:
+            state.presetChipIds[i] = Chip.filter(ctx, lbls[i], i == 2, -1, LabPresetProgressRunnable(state, vals[i]))
+        ctx.popParent()
+        ctx.popParent()
+
+        state.setProgress(0.68f)
+        ctx.popParent()
+        ctx.popParent()
+
+        KoraReactivePulseCard("Declarative .kora card")
+
+        # 3. Shape Morph & 35 MaterialShapes 4-column grid
+        val shCard = Card.create(ctx, Card.VARIANT_FILLED, 16.0f, 24.0f, null, false, -2.0f, -1.0f, null)
+        ctx.pushParent(shCard)
+        val shCol = KoraLayout.column(ctx, gapDp = 20.0f)
+        ctx.pool.setSize(shCol, -2.0f, -1.0f)
+        ctx.pushParent(shCol)
+
+        val shHead = KoraLayout.row(ctx, gapDp = 8.0f, mainAlign = NodePool.AL_SPACE_BETWEEN, crossAlign = NodePool.AL_CENTER)
+        ctx.pool.setSize(shHead, -2.0f, -1.0f)
+        ctx.pushParent(shHead)
+        val stCol = KoraLayout.column(ctx, gapDp = 2.0f)
+        ctx.pushParent(stCol)
+        Text.create(ctx, "Shape Morph", typeRole = Md3eStyle.TYPE_TITLE_MEDIUM_EMP, colorRole = Md3eStyle.ROLE_ON_SURFACE)
+        state.pairTitleId = Text.create(ctx, "Heart to Sunny", typeRole = Md3eStyle.TYPE_BODY_SMALL, colorRole = Md3eStyle.ROLE_ON_SURFACE_VARIANT)
+        ctx.popParent()
+        state.morphReadoutId = Text.create(ctx, "Morph 55%", typeRole = Md3eStyle.TYPE_LABEL_LARGE, colorRole = Md3eStyle.ROLE_PRIMARY)
+        ctx.popParent()
+
+        val morphId = ctx.pool.alloc(NodePool.NK_CUSTOM)
+        ctx.pool.setDelegate(morphId, LabMorphDelegate(state, state.fromShape, state.toShape))
+        ctx.pool.setFlag(morphId, (NodePool.NF_INTERACTIVE | NodePool.NF_CLICKABLE), true)
+        ctx.attachToParent(morphId)
+        state.morphNodeId = morphId
+
+        state.morphSliderId = Slider.create(ctx, 0.55f, 0.0f, 1.0f, 0, true, true, LabMorphSliderListener(state))
+
+        val pairRow = KoraLayout.row(ctx, gapDp = 8.0f)
+        ctx.pushParent(pairRow)
+        Button.create(ctx, "Next pair", Button.VARIANT_TONAL, Md3eStyle.SIZE_S, Symbol.REFRESH, -1, Button.SHAPE_ROUND, true, LabNextPairRunnable(state))
+        ctx.popParent()
+
+        Divider.horizontal(ctx)
+        Text.create(ctx, "35 Material Shapes", typeRole = Md3eStyle.TYPE_TITLE_SMALL, colorRole = Md3eStyle.ROLE_ON_SURFACE)
+
+        val gridCol = KoraLayout.column(ctx, gapDp = 6.0f, padDp = 0.0f)
+        ctx.pool.setSize(gridCol, -2.0f, -1.0f)
+        ctx.pushParent(gridCol)
+        var sIdx = 0
+        while sIdx < 35:
+            val sRow = KoraLayout.row(ctx, gapDp = 6.0f, mainAlign = NodePool.AL_START, crossAlign = NodePool.AL_CENTER)
+            ctx.pool.setSize(sRow, -2.0f, -1.0f)
+            ctx.pushParent(sRow)
+            var c = 0
+            while c < 4:
+                val cur = sIdx + c
+                if cur < 35:
+                    val tileId = ctx.pool.alloc(NodePool.NK_CUSTOM)
+                    ctx.pool.setDelegate(tileId, LabShapeTileDelegate(state, cur))
+                    ctx.pool.setFlag(tileId, (NodePool.NF_INTERACTIVE | NodePool.NF_CLICKABLE), true)
+                    ctx.attachToParent(tileId)
+                    KoraLayout.setWeight(ctx, tileId, 1.0f)
+                    state.shapeTileIds[cur] = tileId
+                else:
+                    KoraLayout.spacer(ctx, 0.0f, 1.0f, 1.0f)
+                c += 1
+            ctx.popParent()
+            sIdx += 4
+        ctx.popParent()
+        ctx.popParent()
+        ctx.popParent()
+
+        # 4. 212 Material Symbols Rounded Gallery
+        val icCard = Card.create(ctx, Card.VARIANT_FILLED, 16.0f, 24.0f, null, false, -2.0f, -1.0f, null)
+        ctx.pushParent(icCard)
+        val icCol = KoraLayout.column(ctx, gapDp = 12.0f)
+        ctx.pool.setSize(icCol, -2.0f, -1.0f)
+        ctx.pushParent(icCol)
+        Text.create(ctx, "Material Symbols Rounded", typeRole = Md3eStyle.TYPE_TITLE_MEDIUM_EMP, colorRole = Md3eStyle.ROLE_ON_SURFACE)
+        state.selectedIconLabelId = Text.create(ctx, "Tap any icon to see its name.", typeRole = Md3eStyle.TYPE_BODY_SMALL, colorRole = Md3eStyle.ROLE_ON_SURFACE_VARIANT)
+
+        SearchBar.create(ctx, "Search 212 icons...", -1, null, LabIconSearchListener(state), null)
+
+        val styleLabels = ArrayList()
+        styleLabels.add("Outlined")
+        styleLabels.add("Filled")
+        val styleIcons = [Symbol.STARS, Symbol.PALETTE]
+        SingleChoiceSegmentedButtonRow.create(ctx, styleLabels, 0, styleIcons, LabIconStyleListener(state))
+
+        val icGrid = KoraLayout.column(ctx, gapDp = 6.0f)
+        ctx.pool.setSize(icGrid, -2.0f, -1.0f)
+        state.iconGridColId = icGrid
+        state.rebuildIconGrid()
+        ctx.popParent()
+        ctx.popParent()
+
+        ctx.popParent()
+        return scroll

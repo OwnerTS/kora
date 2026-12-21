@@ -1,0 +1,460 @@
+package kora.layout
+
+import:
+    android.graphics.Canvas
+    kora.core: BoundsConst, HeightBounds, KoraContext, NodeDelegate, NodePool, Size2i, WidthBounds
+    std.col
+
+# Adapter contract for virtualized KeyedList, KeyedGrid, and KoraPager.
+interface KeyedAdapter:
+    fn count() -> i32
+    fn keyAt(idx: i32) -> i32
+    fn kindAt(idx: i32) -> i32
+    fn createView(ctx: KoraContext, kind: i32) -> i32
+    fn bindView(ctx: KoraContext, nodeId: i32, idx: i32) -> void
+
+@kora_state
+class KeyedListState:
+    var adapter: KeyedAdapter = null
+    var physics: ScrollPhysics = ScrollPhysics(true)
+    var itemGapPx: f32 = 0.0f
+    var overscanPx: f32 = 240.0f
+    var estItemH: f32 = 56.0f
+    var measuredHeightSum: f32 = 0.0f
+    var measuredCount: i32 = 0
+    var innerW: i32 = 0
+    var viewportH: i32 = 0
+    var lastLayoutW: i32 = -1
+    var lastLayoutH: i32 = -1
+    var lastFirstIdx: i32 = -1
+    var lastLastIdx: i32 = -1
+    var dataDirty: bool = true
+
+    # Per-item height cache & prefix offsets
+    var itemCount: i32 = 0
+    var itemHeights: [f32] = [f32; 0]
+    var itemOffsets: [f32] = [f32; 0]
+    var itemMeasured: [bool] = [bool; 0]
+
+    # Attached active window
+    var activeIndices: IntList = IntList(32)
+    var activeNodes: IntList = IntList(32)
+    var activeKeys: IntList = IntList(32)
+    var activeKinds: IntList = IntList(32)
+
+    # Detached view recycle pools keyed by view kind (kind -> IntList of nodeIds)
+    var recyclePools: IntObjMap = IntObjMap(8)
+    var recycleKinds: IntList = IntList(8)
+
+    fn ensureCapacity(n: i32, ctx: KoraContext):
+        val defEst = ctx.dp(56.0f)
+        if estItemH <= 1.0f:
+            estItemH = defEst
+        if !dataDirty && n == itemCount:
+            return
+        val nh = [f32; n]
+        val no = [f32; n]
+        val nm = [bool; n]
+        var cursor: f32 = 0.0f
+        for i in 0..n:
+            nh[i] = estItemH
+            no[i] = cursor
+            nm[i] = false
+            cursor = cursor + estItemH
+            if i < n - 1:
+                cursor = cursor + itemGapPx
+        itemHeights = nh
+        itemOffsets = no
+        itemMeasured = nm
+        itemCount = n
+        dataDirty = false
+
+    fn rebuildOffsetsFrom(startIdx: i32):
+        if itemCount <= 0:
+            return
+        val start = startIdx < 0 ? 0 : startIdx
+        if start >= itemCount:
+            return
+        var cursor: f32 = start == 0 ? 0.0f : (itemOffsets[start - 1] + itemHeights[start - 1] + itemGapPx)
+        for i in start..itemCount:
+            itemOffsets[i] = cursor
+            cursor = cursor + itemHeights[i]
+            if i < itemCount - 1:
+                cursor = cursor + itemGapPx
+
+    fn totalContentHeight(padT: f32, padB: f32) -> f32:
+        if itemCount <= 0:
+            return padT + padB
+        val last = itemCount - 1
+        return padT + itemOffsets[last] + itemHeights[last] + padB
+
+    fn pushToPool(kind: i32, nodeId: i32):
+        var list = recyclePools.get(kind) as IntList
+        if list == null:
+            list = IntList(16)
+            recyclePools.put(kind, list)
+            recycleKinds.add(kind)
+        list.add(nodeId)
+
+    fn popFromPool(kind: i32) -> i32:
+        val list = recyclePools.get(kind) as IntList
+        if list == null || list.isEmpty():
+            return -1
+        return list.pop() orelse -1
+
+    fn pooledTotal() -> i32:
+        var total = 0
+        val nk = recycleKinds.len()
+        for i in 0..nk:
+            val list = recyclePools.get(recycleKinds.get(i)) as IntList
+            if list != null:
+                total = total + list.len()
+        return total
+
+    fn findActiveSlotByIndex(idx: i32) -> i32:
+        val n = activeIndices.len()
+        for i in 0..n:
+            if activeIndices.get(i) == idx:
+                return i
+        return -1
+
+    fn recycleAll(pool: NodePool):
+        var i = activeNodes.len() - 1
+        while i >= 0:
+            val nid = activeNodes.get(i)
+            val kd = activeKinds.get(i)
+            if pool.isValid(nid):
+                pool.removeChild(nid)
+                pushToPool(kd, nid)
+            i = i - 1
+        activeIndices.clear()
+        activeNodes.clear()
+        activeKeys.clear()
+        activeKinds.clear()
+        lastFirstIdx = -1
+        lastLastIdx = -1
+
+    fn binarySearchFirstVisible(targetY: f32) -> i32:
+        if itemCount <= 0:
+            return 0
+        var lo = 0
+        var hi = itemCount - 1
+        var ans = 0
+        while lo <= hi:
+            val mid = lo + ((hi - lo) / 2)
+            val bottom = itemOffsets[mid] + itemHeights[mid]
+            if bottom >= targetY:
+                ans = mid
+                hi = mid - 1
+            else:
+                lo = mid + 1
+        return ans
+
+    fn syncWindowIfNeeded(ctx: KoraContext, listId: i32):
+        val pool = ctx.pool
+        if adapter == null || !pool.isValid(listId):
+            return
+        if dataDirty || innerW != lastLayoutW || viewportH != lastLayoutH || itemCount <= 0 || lastFirstIdx < 0:
+            syncWindow(ctx, listId)
+            return
+        val pt = pool.padT[listId]
+        val visTop = LayoutHelper.maxF(0.0f, physics.scrollPos - pt - overscanPx)
+        val visBot = LayoutHelper.maxF(0.0f, physics.scrollPos - pt + (viewportH as f32) + overscanPx)
+        var firstIdx = binarySearchFirstVisible(visTop)
+        if firstIdx >= itemCount:
+            firstIdx = itemCount - 1
+        var lastIdx = firstIdx
+        while lastIdx < itemCount - 1 && itemOffsets[lastIdx] <= visBot:
+            lastIdx = lastIdx + 1
+        if firstIdx != lastFirstIdx || lastIdx != lastLastIdx:
+            syncWindow(ctx, listId)
+
+    fn syncWindow(ctx: KoraContext, listId: i32):
+        val pool = ctx.pool
+        if adapter == null || !pool.isValid(listId):
+            return
+        val n = adapter.count()
+        val safeN = n > 0 ? n : 0
+        ensureCapacity(safeN, ctx)
+        val pl = pool.padL[listId]
+        val pt = pool.padT[listId]
+        val pb = pool.padB[listId]
+        if safeN == 0 || innerW <= 0 || viewportH <= 0:
+            recycleAll(pool)
+            physics.contentSize = pt + pb
+            physics.maxScroll = 0.0f
+            physics.scrollPos = 0.0f
+            physics.syncPoolScroll(ctx, listId)
+            return
+
+        val visTop = LayoutHelper.maxF(0.0f, physics.scrollPos - pt - overscanPx)
+        val visBot = LayoutHelper.maxF(0.0f, physics.scrollPos - pt + (viewportH as f32) + overscanPx)
+        var firstIdx = binarySearchFirstVisible(visTop)
+        if firstIdx >= safeN:
+            firstIdx = safeN - 1
+        var lastIdx = firstIdx
+        while lastIdx < safeN - 1 && itemOffsets[lastIdx] <= visBot:
+            lastIdx = lastIdx + 1
+
+        # 1. Recycle detached or mismatched active nodes
+        var ai = activeIndices.len() - 1
+        while ai >= 0:
+            val idx = activeIndices.get(ai)
+            val nid = activeNodes.get(ai)
+            val oldKey = activeKeys.get(ai)
+            val oldKind = activeKinds.get(ai)
+            val outOfRange = idx < firstIdx || idx > lastIdx || idx >= safeN
+            val mismatched = !outOfRange && (adapter.keyAt(idx) != oldKey || adapter.kindAt(idx) != oldKind)
+            if outOfRange || mismatched:
+                if pool.isValid(nid):
+                    pool.removeChild(nid)
+                    pushToPool(oldKind, nid)
+                val last = activeIndices.len() - 1
+                if ai < last:
+                    activeIndices.set(ai, activeIndices.get(last))
+                    activeNodes.set(ai, activeNodes.get(last))
+                    activeKeys.set(ai, activeKeys.get(last))
+                    activeKinds.set(ai, activeKinds.get(last))
+                activeIndices.pop() orelse -1
+                activeNodes.pop() orelse -1
+                activeKeys.pop() orelse -1
+                activeKinds.pop() orelse -1
+            ai = ai - 1
+
+        # 2. Bind & measure only newly attached, dirty, or resized indices
+        val widthChanged = innerW != lastLayoutW
+        var earliestChanged = safeN
+        val chb = HeightBounds.unbounded()
+        for idx in firstIdx..=lastIdx:
+            val key = adapter.keyAt(idx)
+            val kind = adapter.kindAt(idx)
+            var slot = findActiveSlotByIndex(idx)
+            var nid = -1
+            var newlyBound = false
+            if slot >= 0:
+                nid = activeNodes.get(slot)
+            else:
+                nid = popFromPool(kind)
+                if nid < 0 || !pool.isValid(nid):
+                    nid = adapter.createView(ctx, kind)
+                if pool.isValid(nid):
+                    adapter.bindView(ctx, nid, idx)
+                    pool.markDirty(nid, (NodePool.DF_MEASURE | NodePool.DF_LAYOUT | NodePool.DF_DRAW))
+                    pool.appendChild(listId, nid)
+                    activeIndices.add(idx)
+                    activeNodes.add(nid)
+                    activeKeys.add(key)
+                    activeKinds.add(kind)
+                    newlyBound = true
+
+            if pool.isValid(nid) && (newlyBound || widthChanged || !itemMeasured[idx] || ((pool.dirtyFlags[nid] & NodePool.DF_MEASURE) != 0)):
+                val marX = pool.marL[nid] + pool.marR[nid]
+                val itemW = LayoutHelper.maxI(0, ((innerW as f32) - marX) as i32)
+                val sz = LayoutHelper.measureNode(ctx, nid, WidthBounds.exact(itemW), chb)
+                val mhRaw = (sz.h as f32) + pool.marT[nid] + pool.marB[nid]
+                val mh = mhRaw > 0.0f ? mhRaw : 0.0f
+                val prevH = itemHeights[idx]
+                if !itemMeasured[idx] || LayoutHelper.absF(mh - prevH) > 0.5f:
+                    if !itemMeasured[idx]:
+                        itemMeasured[idx] = true
+                        measuredHeightSum = measuredHeightSum + mh
+                        measuredCount = measuredCount + 1
+                        if measuredCount > 0 && measuredHeightSum > 1.0f:
+                            estItemH = measuredHeightSum / (measuredCount as f32)
+                    else:
+                        measuredHeightSum = measuredHeightSum + (mh - prevH)
+                    itemHeights[idx] = mh
+                    if idx < earliestChanged:
+                        earliestChanged = idx
+
+        if earliestChanged < safeN:
+            rebuildOffsetsFrom(earliestChanged)
+
+        # 3. Position/layout only active nodes whose geometry actually changed
+        val actN = activeIndices.len()
+        for i in 0..actN:
+            val idx = activeIndices.get(i)
+            val nid = activeNodes.get(i)
+            if pool.isValid(nid) && idx >= 0 && idx < itemCount:
+                val nx = pl + pool.marL[nid]
+                val ny = pt + itemOffsets[idx] + pool.marT[nid]
+                val posChanged = (pool.x[nid] != nx) || (pool.y[nid] != ny)
+                pool.x[nid] = nx
+                pool.y[nid] = ny
+                if widthChanged || posChanged || idx >= earliestChanged || ((pool.dirtyFlags[nid] & NodePool.DF_LAYOUT) != 0):
+                    LayoutHelper.layoutNode(ctx, nid, pool.measuredW[nid], pool.measuredH[nid])
+
+        lastLayoutW = innerW
+        lastLayoutH = viewportH
+        lastFirstIdx = firstIdx
+        lastLastIdx = lastIdx
+
+        # 4. Update scroll bounds
+        physics.viewportSize = viewportH as f32
+        physics.crossSize = pool.w[listId]
+        physics.contentSize = totalContentHeight(pt, pb)
+        physics.maxScroll = LayoutHelper.maxF(0.0f, physics.contentSize - physics.viewportSize)
+        physics.scrollPos = LayoutHelper.clampF(physics.scrollPos, 0.0f, physics.maxScroll)
+        physics.syncPoolScroll(ctx, listId)
+
+    fn detach(ctx: KoraContext):
+        physics.detach()
+        val pool = ctx.pool
+        val nk = recycleKinds.len()
+        for i in 0..nk:
+            val list = recyclePools.get(recycleKinds.get(i)) as IntList
+            if list != null:
+                val m = list.len()
+                for j in 0..m:
+                    val nid = list.get(j)
+                    if pool.isValid(nid):
+                        pool.free(nid)
+                list.clear()
+        recyclePools.clear()
+        recycleKinds.clear()
+        activeIndices.clear()
+        activeNodes.clear()
+        activeKeys.clear()
+        activeKinds.clear()
+        lastFirstIdx = -1
+        lastLastIdx = -1
+
+class KeyedListDelegate implements NodeDelegate:
+    static var instance: KeyedListDelegate = KeyedListDelegate()
+
+    @kora_measure
+    override fn onMeasure(ctx: KoraContext, nodeId: i32, wBounds: WidthBounds, hBounds: HeightBounds) -> Size2i:
+        val pool = ctx.pool
+        val st = pool.getPayload(nodeId) as KeyedListState
+        var outW = wBounds.hasMax() ? wBounds.max : (ctx.dp(360.0f) as i32)
+        var outH = hBounds.hasMax() ? hBounds.max : (ctx.dp(400.0f) as i32)
+        if pool.prefW[nodeId] >= 0.0f:
+            outW = pool.prefW[nodeId] as i32
+        elif pool.prefW[nodeId] == BoundsConst.SIZE_FILL && wBounds.hasMax():
+            outW = wBounds.max
+        if pool.prefH[nodeId] >= 0.0f:
+            outH = pool.prefH[nodeId] as i32
+        elif pool.prefH[nodeId] == BoundsConst.SIZE_FILL && hBounds.hasMax():
+            outH = hBounds.max
+        if st != null:
+            st.overscanPx = ctx.dp(240.0f)
+        outW = LayoutHelper.applyMinMaxI(outW, pool.minW[nodeId], pool.maxW[nodeId])
+        outH = LayoutHelper.applyMinMaxI(outH, pool.minH[nodeId], pool.maxH[nodeId])
+        return Size2i(wBounds.constrain(outW), hBounds.constrain(outH))
+
+    override fn onLayout(ctx: KoraContext, nodeId: i32, w: i32, h: i32):
+        val pool = ctx.pool
+        val st = pool.getPayload(nodeId) as KeyedListState
+        if st == null:
+            return
+        st.innerW = LayoutHelper.maxI(0, w - ((pool.padL[nodeId] + pool.padR[nodeId]) as i32))
+        st.viewportH = h
+        st.physics.viewportSize = h as f32
+        st.physics.crossSize = w as f32
+        st.physics.ensureEdges(ctx)
+        st.syncWindow(ctx, nodeId)
+
+    @kora_draw
+    override fn onDraw(ctx: KoraContext, nodeId: i32, canvas: Canvas, w: f32, h: f32):
+        LayoutHelper.drawBoxDecor(ctx, nodeId, canvas, w, h)
+        val st = ctx.pool.getPayload(nodeId) as KeyedListState
+        if st != null:
+            st.physics.applyStretchCanvas(canvas, w, h)
+
+    override fn onTouch(ctx: KoraContext, nodeId: i32, action: i32, x: f32, y: f32, rawX: f32, rawY: f32) -> bool:
+        val st = ctx.pool.getPayload(nodeId) as KeyedListState
+        if st == null:
+            return false
+        val prevPos = st.physics.scrollPos
+        val handled = st.physics.handleTouch(ctx, nodeId, action, x, y, rawX, rawY)
+        if st.physics.scrollPos != prevPos:
+            st.syncWindowIfNeeded(ctx, nodeId)
+        return handled
+
+    override fn onClick(ctx: KoraContext, nodeId: i32):
+        return
+
+    @kora_frame_hot
+    override fn onTick(ctx: KoraContext, nodeId: i32, dtSec: f32) -> bool:
+        val st = ctx.pool.getPayload(nodeId) as KeyedListState
+        if st == null:
+            return false
+        val prevPos = st.physics.scrollPos
+        val alive = st.physics.tick(ctx, nodeId, dtSec)
+        if st.physics.scrollPos != prevPos:
+            st.syncWindowIfNeeded(ctx, nodeId)
+        return alive
+
+    override fn onDetach(ctx: KoraContext, nodeId: i32):
+        val st = ctx.pool.getPayload(nodeId) as KeyedListState
+        if st != null:
+            st.detach(ctx)
+
+# Public virtualized KeyedList API.
+object KeyedList:
+    static fn create(ctx: KoraContext, adapter: KeyedAdapter, itemGapDp: f32 = 0.0f, padDp: f32 = 0.0f) -> i32:
+        val pool = ctx.pool
+        val id = pool.alloc(NodePool.NK_LIST)
+        val st = KeyedListState()
+        st.adapter = adapter
+        st.itemGapPx = itemGapDp > 0.0f ? ctx.dp(itemGapDp) : 0.0f
+        st.overscanPx = ctx.dp(240.0f)
+        st.estItemH = ctx.dp(56.0f)
+        if padDp > 0.0f:
+            pool.setPaddingAll(id, ctx.dp(padDp))
+        pool.setPayload(id, st)
+        pool.setDelegate(id, KeyedListDelegate.instance)
+        pool.setFlag(id, (NodePool.NF_CLIP | NodePool.NF_SCROLLABLE | NodePool.NF_RELAYOUT_BOUNDARY), true)
+        pool.setSize(id, BoundsConst.SIZE_FILL, BoundsConst.SIZE_FILL)
+        ctx.attachToParent(id)
+        return id
+
+    static fn notifyDataChanged(ctx: KoraContext, listId: i32):
+        val st = ctx.pool.getPayload(listId) as KeyedListState
+        if st == null:
+            return
+        st.recycleAll(ctx.pool)
+        st.dataDirty = true
+        st.measuredHeightSum = 0.0f
+        st.measuredCount = 0
+        if st.innerW > 0 && st.viewportH > 0:
+            st.syncWindow(ctx, listId)
+        ctx.markDirty(listId, (NodePool.DF_MEASURE | NodePool.DF_LAYOUT | NodePool.DF_DRAW))
+
+    static fn scrollTo(ctx: KoraContext, listId: i32, pos: f32):
+        val st = ctx.pool.getPayload(listId) as KeyedListState
+        if st == null:
+            return
+        st.physics.stopFling()
+        st.physics.scrollPos = LayoutHelper.clampF(pos, 0.0f, st.physics.maxScroll)
+        st.syncWindow(ctx, listId)
+        ctx.markDirty(listId, (NodePool.DF_DRAW | NodePool.DF_LAYER))
+
+    static fn scrollToIndex(ctx: KoraContext, listId: i32, index: i32):
+        val st = ctx.pool.getPayload(listId) as KeyedListState
+        if st == null || st.itemCount <= 0:
+            return
+        val clamped = LayoutHelper.clampI(index, 0, st.itemCount - 1)
+        scrollTo(ctx, listId, st.itemOffsets[clamped])
+
+    static fn getScrollOffset(ctx: KoraContext, listId: i32) -> f32:
+        val st = ctx.pool.getPayload(listId) as KeyedListState
+        return st != null ? st.physics.scrollPos : 0.0f
+
+    static fn getMaxScroll(ctx: KoraContext, listId: i32) -> f32:
+        val st = ctx.pool.getPayload(listId) as KeyedListState
+        return st != null ? st.physics.maxScroll : 0.0f
+
+    static fn getScrollProgress(ctx: KoraContext, listId: i32) -> f32:
+        val st = ctx.pool.getPayload(listId) as KeyedListState
+        if st == null || st.physics.maxScroll <= 0.0f:
+            return 0.0f
+        return LayoutHelper.clampF(st.physics.scrollPos / st.physics.maxScroll, 0.0f, 1.0f)
+
+    static fn getActiveCount(ctx: KoraContext, listId: i32) -> i32:
+        val st = ctx.pool.getPayload(listId) as KeyedListState
+        return st != null ? st.activeNodes.len() : 0
+
+    static fn getPooledCount(ctx: KoraContext, listId: i32) -> i32:
+        val st = ctx.pool.getPayload(listId) as KeyedListState
+        return st != null ? st.pooledTotal() : 0

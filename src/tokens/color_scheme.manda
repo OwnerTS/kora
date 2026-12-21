@@ -1,0 +1,345 @@
+package kora.tokens
+
+import:
+    java.lang.Math
+
+class ColorScheme:
+    var primary: i32 = 0xFF6750A4
+    var onPrimary: i32 = 0xFFFFFFFF
+    var primaryContainer: i32 = 0xFFEADDFF
+    var onPrimaryContainer: i32 = 0xFF21005D
+    var inversePrimary: i32 = 0xFFD0BCFF
+    var secondary: i32 = 0xFF625B71
+    var onSecondary: i32 = 0xFFFFFFFF
+    var secondaryContainer: i32 = 0xFFE8DEF8
+    var onSecondaryContainer: i32 = 0xFF1D192B
+    var tertiary: i32 = 0xFF7D5260
+    var onTertiary: i32 = 0xFFFFFFFF
+    var tertiaryContainer: i32 = 0xFFFFD8E4
+    var onTertiaryContainer: i32 = 0xFF31111D
+    var background: i32 = 0xFFFEF7FF
+    var onBackground: i32 = 0xFF1D1B20
+    var surface: i32 = 0xFFFEF7FF
+    var onSurface: i32 = 0xFF1D1B20
+    var surfaceVariant: i32 = 0xFFE7E0EC
+    var onSurfaceVariant: i32 = 0xFF49454F
+    var surfaceTint: i32 = 0xFF6750A4
+    var inverseSurface: i32 = 0xFF322F35
+    var inverseOnSurface: i32 = 0xFFF5EFF7
+    var error: i32 = 0xFFB3261E
+    var onError: i32 = 0xFFFFFFFF
+    var errorContainer: i32 = 0xFFF9DEDC
+    var onErrorContainer: i32 = 0xFF410E0B
+    var outline: i32 = 0xFF79747E
+    var outlineVariant: i32 = 0xFFCAC4D0
+    var scrim: i32 = 0xFF000000
+    var surfaceBright: i32 = 0xFFFEF7FF
+    var surfaceDim: i32 = 0xFFDED8E1
+    var surfaceContainerLowest: i32 = 0xFFFFFFFF
+    var surfaceContainerLow: i32 = 0xFFF7F2FA
+    var surfaceContainer: i32 = 0xFFF3EDF7
+    var surfaceContainerHigh: i32 = 0xFFECE6F0
+    var surfaceContainerHighest: i32 = 0xFFE6E0E9
+    var primaryFixed: i32 = 0xFFEADDFF
+    var primaryFixedDim: i32 = 0xFFD0BCFF
+    var onPrimaryFixed: i32 = 0xFF21005D
+    var onPrimaryFixedVariant: i32 = 0xFF4F378B
+    var secondaryFixed: i32 = 0xFFE8DEF8
+    var secondaryFixedDim: i32 = 0xFFCCC2DC
+    var onSecondaryFixed: i32 = 0xFF1D192B
+    var onSecondaryFixedVariant: i32 = 0xFF4A4458
+    var tertiaryFixed: i32 = 0xFFFFD8E4
+    var tertiaryFixedDim: i32 = 0xFFEFB8C8
+    var onTertiaryFixed: i32 = 0xFF31111D
+    var onTertiaryFixedVariant: i32 = 0xFF633B48
+
+    init():
+        return
+
+    static fn lightBaseline() -> ColorScheme:
+        val s = ColorScheme()
+        s.primary = 0xFF6750A4
+        s.onPrimary = 0xFFFFFFFF
+        s.primaryContainer = 0xFFEADDFF
+        s.onPrimaryContainer = 0xFF21005D
+        s.inversePrimary = 0xFFD0BCFF
+        s.secondary = 0xFF625B71
+        s.onSecondary = 0xFFFFFFFF
+        s.secondaryContainer = 0xFFE8DEF8
+        s.onSecondaryContainer = 0xFF1D192B
+        s.tertiary = 0xFF7D5260
+        s.onTertiary = 0xFFFFFFFF
+        s.tertiaryContainer = 0xFFFFD8E4
+        s.onTertiaryContainer = 0xFF31111D
+        s.background = 0xFFFEF7FF
+        s.onBackground = 0xFF1D1B20
+        s.surface = 0xFFFEF7FF
+        s.onSurface = 0xFF1D1B20
+        s.surfaceVariant = 0xFFE7E0EC
+        s.onSurfaceVariant = 0xFF49454F
+        s.surfaceTint = 0xFF6750A4
+        s.inverseSurface = 0xFF322F35
+        s.inverseOnSurface = 0xFFF5EFF7
+        s.error = 0xFFB3261E
+        s.onError = 0xFFFFFFFF
+        s.errorContainer = 0xFFF9DEDC
+        s.onErrorContainer = 0xFF410E0B
+        s.outline = 0xFF79747E
+        s.outlineVariant = 0xFFCAC4D0
+        s.scrim = 0xFF000000
+        s.surfaceBright = 0xFFFEF7FF
+        s.surfaceDim = 0xFFDED8E1
+        s.surfaceContainerLowest = 0xFFFFFFFF
+        s.surfaceContainerLow = 0xFFF7F2FA
+        s.surfaceContainer = 0xFFF3EDF7
+        s.surfaceContainerHigh = 0xFFECE6F0
+        s.surfaceContainerHighest = 0xFFE6E0E9
+        s.primaryFixed = 0xFFEADDFF
+        s.primaryFixedDim = 0xFFD0BCFF
+        s.onPrimaryFixed = 0xFF21005D
+        s.onPrimaryFixedVariant = 0xFF4F378B
+        s.secondaryFixed = 0xFFE8DEF8
+        s.secondaryFixedDim = 0xFFCCC2DC
+        s.onSecondaryFixed = 0xFF1D192B
+        s.onSecondaryFixedVariant = 0xFF4A4458
+        s.tertiaryFixed = 0xFFFFD8E4
+        s.tertiaryFixedDim = 0xFFEFB8C8
+        s.onTertiaryFixed = 0xFF31111D
+        s.onTertiaryFixedVariant = 0xFF633B48
+        return s
+
+    static fn darkBaseline() -> ColorScheme:
+        val s = ColorScheme()
+        s.primary = 0xFFD0BCFF
+        s.onPrimary = 0xFF381E72
+        s.primaryContainer = 0xFF4F378B
+        s.onPrimaryContainer = 0xFFEADDFF
+        s.inversePrimary = 0xFF6750A4
+        s.secondary = 0xFFCCC2DC
+        s.onSecondary = 0xFF332D41
+        s.secondaryContainer = 0xFF4A4458
+        s.onSecondaryContainer = 0xFFE8DEF8
+        s.tertiary = 0xFFEFB8C8
+        s.onTertiary = 0xFF492532
+        s.tertiaryContainer = 0xFF633B48
+        s.onTertiaryContainer = 0xFFFFD8E4
+        s.background = 0xFF141218
+        s.onBackground = 0xFFE6E0E9
+        s.surface = 0xFF141218
+        s.onSurface = 0xFFE6E0E9
+        s.surfaceVariant = 0xFF49454F
+        s.onSurfaceVariant = 0xFFCAC4D0
+        s.surfaceTint = 0xFFD0BCFF
+        s.inverseSurface = 0xFFE6E0E9
+        s.inverseOnSurface = 0xFF322F35
+        s.error = 0xFFF2B8B5
+        s.onError = 0xFF601410
+        s.errorContainer = 0xFF8C1D18
+        s.onErrorContainer = 0xFFF9DEDC
+        s.outline = 0xFF938F99
+        s.outlineVariant = 0xFF49454F
+        s.scrim = 0xFF000000
+        s.surfaceBright = 0xFF3B383E
+        s.surfaceDim = 0xFF141218
+        s.surfaceContainerLowest = 0xFF0F0D13
+        s.surfaceContainerLow = 0xFF1D1B20
+        s.surfaceContainer = 0xFF211F26
+        s.surfaceContainerHigh = 0xFF2B2930
+        s.surfaceContainerHighest = 0xFF36343B
+        s.primaryFixed = 0xFFEADDFF
+        s.primaryFixedDim = 0xFFD0BCFF
+        s.onPrimaryFixed = 0xFF21005D
+        s.onPrimaryFixedVariant = 0xFF4F378B
+        s.secondaryFixed = 0xFFE8DEF8
+        s.secondaryFixedDim = 0xFFCCC2DC
+        s.onSecondaryFixed = 0xFF1D192B
+        s.onSecondaryFixedVariant = 0xFF4A4458
+        s.tertiaryFixed = 0xFFFFD8E4
+        s.tertiaryFixedDim = 0xFFEFB8C8
+        s.onTertiaryFixed = 0xFF31111D
+        s.onTertiaryFixedVariant = 0xFF633B48
+        return s
+
+    static fn expressiveLightBaseline() -> ColorScheme:
+        val s = lightBaseline()
+        # Matches ColorScheme.kt expressive light baseline container foregrounds (Tone 30).
+        s.onPrimaryContainer = 0xFF4F378B
+        s.onSecondaryContainer = 0xFF4A4458
+        s.onTertiaryContainer = 0xFF633B48
+        s.onErrorContainer = 0xFF8C1D18
+        return s
+
+    static fn lightMediumContrast() -> ColorScheme:
+        return HctColor.schemeFromSeed(0xFF6750A4, false, 0.5f)
+
+    static fn lightHighContrast() -> ColorScheme:
+        return HctColor.schemeFromSeed(0xFF6750A4, false, 1.0f)
+
+    static fn darkMediumContrast() -> ColorScheme:
+        return HctColor.schemeFromSeed(0xFF6750A4, true, 0.5f)
+
+    static fn darkHighContrast() -> ColorScheme:
+        return HctColor.schemeFromSeed(0xFF6750A4, true, 1.0f)
+
+    fn copy() -> ColorScheme:
+        val c = ColorScheme()
+        c.primary = primary
+        c.onPrimary = onPrimary
+        c.primaryContainer = primaryContainer
+        c.onPrimaryContainer = onPrimaryContainer
+        c.inversePrimary = inversePrimary
+        c.secondary = secondary
+        c.onSecondary = onSecondary
+        c.secondaryContainer = secondaryContainer
+        c.onSecondaryContainer = onSecondaryContainer
+        c.tertiary = tertiary
+        c.onTertiary = onTertiary
+        c.tertiaryContainer = tertiaryContainer
+        c.onTertiaryContainer = onTertiaryContainer
+        c.background = background
+        c.onBackground = onBackground
+        c.surface = surface
+        c.onSurface = onSurface
+        c.surfaceVariant = surfaceVariant
+        c.onSurfaceVariant = onSurfaceVariant
+        c.surfaceTint = surfaceTint
+        c.inverseSurface = inverseSurface
+        c.inverseOnSurface = inverseOnSurface
+        c.error = error
+        c.onError = onError
+        c.errorContainer = errorContainer
+        c.onErrorContainer = onErrorContainer
+        c.outline = outline
+        c.outlineVariant = outlineVariant
+        c.scrim = scrim
+        c.surfaceBright = surfaceBright
+        c.surfaceDim = surfaceDim
+        c.surfaceContainerLowest = surfaceContainerLowest
+        c.surfaceContainerLow = surfaceContainerLow
+        c.surfaceContainer = surfaceContainer
+        c.surfaceContainerHigh = surfaceContainerHigh
+        c.surfaceContainerHighest = surfaceContainerHighest
+        c.primaryFixed = primaryFixed
+        c.primaryFixedDim = primaryFixedDim
+        c.onPrimaryFixed = onPrimaryFixed
+        c.onPrimaryFixedVariant = onPrimaryFixedVariant
+        c.secondaryFixed = secondaryFixed
+        c.secondaryFixedDim = secondaryFixedDim
+        c.onSecondaryFixed = onSecondaryFixed
+        c.onSecondaryFixedVariant = onSecondaryFixedVariant
+        c.tertiaryFixed = tertiaryFixed
+        c.tertiaryFixedDim = tertiaryFixedDim
+        c.onTertiaryFixed = onTertiaryFixed
+        c.onTertiaryFixedVariant = onTertiaryFixedVariant
+        return c
+
+    fn copyWithAccents(newPrimary: i32, newSecondary: i32, newTertiary: i32) -> ColorScheme:
+        val c = copy()
+        val dark = isDark()
+        val pHue = HctColor.argbToHue(newPrimary)
+        val pChroma = HctColor.argbToChroma(newPrimary)
+        val sHue = HctColor.argbToHue(newSecondary)
+        val sChroma = HctColor.argbToChroma(newSecondary)
+        val tHue = HctColor.argbToHue(newTertiary)
+        val tChroma = HctColor.argbToChroma(newTertiary)
+
+        c.primary = newPrimary
+        c.surfaceTint = newPrimary
+        c.onPrimary = HctColor.argbToTone(newPrimary) < 50.0f ? 0xFFFFFFFF : HctColor.hctToArgb(pHue, pChroma, 15.0f)
+        c.primaryContainer = HctColor.hctToArgb(pHue, pChroma, dark ? 30.0f : 90.0f)
+        c.onPrimaryContainer = HctColor.hctToArgb(pHue, pChroma, dark ? 90.0f : 10.0f)
+        c.inversePrimary = HctColor.hctToArgb(pHue, pChroma, dark ? 40.0f : 80.0f)
+        c.primaryFixed = HctColor.hctToArgb(pHue, pChroma, 90.0f)
+        c.primaryFixedDim = HctColor.hctToArgb(pHue, pChroma, 80.0f)
+        c.onPrimaryFixed = HctColor.hctToArgb(pHue, pChroma, 10.0f)
+        c.onPrimaryFixedVariant = HctColor.hctToArgb(pHue, pChroma, 30.0f)
+
+        c.secondary = newSecondary
+        c.onSecondary = HctColor.argbToTone(newSecondary) < 50.0f ? 0xFFFFFFFF : HctColor.hctToArgb(sHue, sChroma, 15.0f)
+        c.secondaryContainer = HctColor.hctToArgb(sHue, sChroma, dark ? 30.0f : 90.0f)
+        c.onSecondaryContainer = HctColor.hctToArgb(sHue, sChroma, dark ? 90.0f : 10.0f)
+        c.secondaryFixed = HctColor.hctToArgb(sHue, sChroma, 90.0f)
+        c.secondaryFixedDim = HctColor.hctToArgb(sHue, sChroma, 80.0f)
+        c.onSecondaryFixed = HctColor.hctToArgb(sHue, sChroma, 10.0f)
+        c.onSecondaryFixedVariant = HctColor.hctToArgb(sHue, sChroma, 30.0f)
+
+        c.tertiary = newTertiary
+        c.onTertiary = HctColor.argbToTone(newTertiary) < 50.0f ? 0xFFFFFFFF : HctColor.hctToArgb(tHue, tChroma, 15.0f)
+        c.tertiaryContainer = HctColor.hctToArgb(tHue, tChroma, dark ? 30.0f : 90.0f)
+        c.onTertiaryContainer = HctColor.hctToArgb(tHue, tChroma, dark ? 90.0f : 10.0f)
+        c.tertiaryFixed = HctColor.hctToArgb(tHue, tChroma, 90.0f)
+        c.tertiaryFixedDim = HctColor.hctToArgb(tHue, tChroma, 80.0f)
+        c.onTertiaryFixed = HctColor.hctToArgb(tHue, tChroma, 10.0f)
+        c.onTertiaryFixedVariant = HctColor.hctToArgb(tHue, tChroma, 30.0f)
+        return c
+
+    fn surfaceColorAtElevation(elevationDp: f32) -> i32:
+        if elevationDp <= 0.0f:
+            return surface
+        val alpha = (((4.5 * Math.log((elevationDp + 1.0f) as f64)) + 2.0) / 100.0) as f32
+        val tintWithAlpha = ColorArgb.withAlpha(surfaceTint, alpha)
+        return ColorArgb.compositeOver(tintWithAlpha, surface)
+
+    fn isDark() -> bool:
+        val c = self.surface
+        # Exact sRGB relative luminance < 0.2 computed directly (avoids GrapeOpt inliner p0 bug).
+        val rn = (((c >>> 16) & 0xFF) as f64) / 255.0
+        val gn = (((c >>> 8) & 0xFF) as f64) / 255.0
+        val bn = ((c & 0xFF) as f64) / 255.0
+        val rl = rn <= 0.04045 ? (rn / 12.92) : Math.pow((rn + 0.055) / 1.055, 2.4)
+        val gl = gn <= 0.04045 ? (gn / 12.92) : Math.pow((gn + 0.055) / 1.055, 2.4)
+        val bl = bn <= 0.04045 ? (bn / 12.92) : Math.pow((bn + 0.055) / 1.055, 2.4)
+        val luma = (0.2126 * rl) + (0.7152 * gl) + (0.0722 * bl)
+        return luma < 0.2
+
+    static fn lerp(a: ColorScheme, b: ColorScheme, t: f32) -> ColorScheme:
+        val out = ColorScheme()
+        out.primary = ColorArgb.lerpColor(a.primary, b.primary, t)
+        out.onPrimary = ColorArgb.lerpColor(a.onPrimary, b.onPrimary, t)
+        out.primaryContainer = ColorArgb.lerpColor(a.primaryContainer, b.primaryContainer, t)
+        out.onPrimaryContainer = ColorArgb.lerpColor(a.onPrimaryContainer, b.onPrimaryContainer, t)
+        out.inversePrimary = ColorArgb.lerpColor(a.inversePrimary, b.inversePrimary, t)
+        out.secondary = ColorArgb.lerpColor(a.secondary, b.secondary, t)
+        out.onSecondary = ColorArgb.lerpColor(a.onSecondary, b.onSecondary, t)
+        out.secondaryContainer = ColorArgb.lerpColor(a.secondaryContainer, b.secondaryContainer, t)
+        out.onSecondaryContainer = ColorArgb.lerpColor(a.onSecondaryContainer, b.onSecondaryContainer, t)
+        out.tertiary = ColorArgb.lerpColor(a.tertiary, b.tertiary, t)
+        out.onTertiary = ColorArgb.lerpColor(a.onTertiary, b.onTertiary, t)
+        out.tertiaryContainer = ColorArgb.lerpColor(a.tertiaryContainer, b.tertiaryContainer, t)
+        out.onTertiaryContainer = ColorArgb.lerpColor(a.onTertiaryContainer, b.onTertiaryContainer, t)
+        out.background = ColorArgb.lerpColor(a.background, b.background, t)
+        out.onBackground = ColorArgb.lerpColor(a.onBackground, b.onBackground, t)
+        out.surface = ColorArgb.lerpColor(a.surface, b.surface, t)
+        out.onSurface = ColorArgb.lerpColor(a.onSurface, b.onSurface, t)
+        out.surfaceVariant = ColorArgb.lerpColor(a.surfaceVariant, b.surfaceVariant, t)
+        out.onSurfaceVariant = ColorArgb.lerpColor(a.onSurfaceVariant, b.onSurfaceVariant, t)
+        out.surfaceTint = ColorArgb.lerpColor(a.surfaceTint, b.surfaceTint, t)
+        out.inverseSurface = ColorArgb.lerpColor(a.inverseSurface, b.inverseSurface, t)
+        out.inverseOnSurface = ColorArgb.lerpColor(a.inverseOnSurface, b.inverseOnSurface, t)
+        out.error = ColorArgb.lerpColor(a.error, b.error, t)
+        out.onError = ColorArgb.lerpColor(a.onError, b.onError, t)
+        out.errorContainer = ColorArgb.lerpColor(a.errorContainer, b.errorContainer, t)
+        out.onErrorContainer = ColorArgb.lerpColor(a.onErrorContainer, b.onErrorContainer, t)
+        out.outline = ColorArgb.lerpColor(a.outline, b.outline, t)
+        out.outlineVariant = ColorArgb.lerpColor(a.outlineVariant, b.outlineVariant, t)
+        out.scrim = ColorArgb.lerpColor(a.scrim, b.scrim, t)
+        out.surfaceBright = ColorArgb.lerpColor(a.surfaceBright, b.surfaceBright, t)
+        out.surfaceDim = ColorArgb.lerpColor(a.surfaceDim, b.surfaceDim, t)
+        out.surfaceContainerLowest = ColorArgb.lerpColor(a.surfaceContainerLowest, b.surfaceContainerLowest, t)
+        out.surfaceContainerLow = ColorArgb.lerpColor(a.surfaceContainerLow, b.surfaceContainerLow, t)
+        out.surfaceContainer = ColorArgb.lerpColor(a.surfaceContainer, b.surfaceContainer, t)
+        out.surfaceContainerHigh = ColorArgb.lerpColor(a.surfaceContainerHigh, b.surfaceContainerHigh, t)
+        out.surfaceContainerHighest = ColorArgb.lerpColor(a.surfaceContainerHighest, b.surfaceContainerHighest, t)
+        out.primaryFixed = ColorArgb.lerpColor(a.primaryFixed, b.primaryFixed, t)
+        out.primaryFixedDim = ColorArgb.lerpColor(a.primaryFixedDim, b.primaryFixedDim, t)
+        out.onPrimaryFixed = ColorArgb.lerpColor(a.onPrimaryFixed, b.onPrimaryFixed, t)
+        out.onPrimaryFixedVariant = ColorArgb.lerpColor(a.onPrimaryFixedVariant, b.onPrimaryFixedVariant, t)
+        out.secondaryFixed = ColorArgb.lerpColor(a.secondaryFixed, b.secondaryFixed, t)
+        out.secondaryFixedDim = ColorArgb.lerpColor(a.secondaryFixedDim, b.secondaryFixedDim, t)
+        out.onSecondaryFixed = ColorArgb.lerpColor(a.onSecondaryFixed, b.onSecondaryFixed, t)
+        out.onSecondaryFixedVariant = ColorArgb.lerpColor(a.onSecondaryFixedVariant, b.onSecondaryFixedVariant, t)
+        out.tertiaryFixed = ColorArgb.lerpColor(a.tertiaryFixed, b.tertiaryFixed, t)
+        out.tertiaryFixedDim = ColorArgb.lerpColor(a.tertiaryFixedDim, b.tertiaryFixedDim, t)
+        out.onTertiaryFixed = ColorArgb.lerpColor(a.onTertiaryFixed, b.onTertiaryFixed, t)
+        out.onTertiaryFixedVariant = ColorArgb.lerpColor(a.onTertiaryFixedVariant, b.onTertiaryFixedVariant, t)
+        return out

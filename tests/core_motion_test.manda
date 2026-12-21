@@ -1,0 +1,371 @@
+package kora.tests
+
+import kora.core.BoundsConst
+import kora.core.ComputedF32
+import kora.core.ComputedI32
+import kora.core.CornerRadii
+import kora.core.FloatComputer
+import kora.core.HeightBounds
+import kora.core.IntComputer
+import kora.core.NodePool
+import kora.core.SignalBool
+import kora.core.SignalF32
+import kora.core.SignalI32
+import kora.core.SignalObj
+import kora.core.SignalStr
+import kora.core.Size2i
+import kora.core.Vec2f
+import kora.core.WidthBounds
+import kora.motion.BackTransformState
+import kora.motion.DecayMath
+import kora.motion.Easing
+import kora.motion.MotionScheme
+import kora.motion.NavTransitions
+import kora.motion.SpringBank
+import kora.motion.SpringMath
+
+fn approxEq(a: f32, b: f32, eps: f32) -> bool:
+    val d = a - b
+    val ad = d < 0.0f ? -d : d
+    return ad <= eps
+
+class DoubleComputer implements FloatComputer:
+    var src: SignalF32
+    init(s: SignalF32):
+        src = s
+    override fn compute() -> f32 = src.get() * 2.0f
+
+class AddTenComputer implements IntComputer:
+    var src: SignalI32
+    init(s: SignalI32):
+        src = s
+    override fn compute() -> i32 = src.get() + 10
+
+test "spring math analytical overdamped critically damped and underdamped":
+    # dt <= 0 returns initial state untouched
+    val s0 = SpringMath.stepSeconds(10.0f, 5.0f, 100.0f, 400.0f, 0.8f, 0.0f)
+    assert approxEq(s0.value, 10.0f, 0.0001f)
+    assert approxEq(s0.velocity, 5.0f, 0.0001f)
+
+    # Critically damped (d == 1.0): approaches target monotonically without overshoot
+    var cv: f32 = 0.0f
+    var cvel: f32 = 0.0f
+    var maxCrit: f32 = 0.0f
+    for i in 0..120:
+        val st = SpringMath.stepSeconds(cv, cvel, 1.0f, 1600.0f, 1.0f, 0.008f)
+        cv = st.value
+        cvel = st.velocity
+        if cv > maxCrit:
+            maxCrit = cv
+    assert approxEq(cv, 1.0f, 0.001f)
+    assert maxCrit <= 1.0005f
+
+    # Overdamped (d == 1.8): monotonic convergence, no overshoot
+    var ov: f32 = 0.0f
+    var ovel: f32 = 0.0f
+    var maxOver: f32 = 0.0f
+    for i in 0..240:
+        val st = SpringMath.stepSeconds(ov, ovel, 1.0f, 400.0f, 1.8f, 0.01f)
+        ov = st.value
+        ovel = st.velocity
+        if ov > maxOver:
+            maxOver = ov
+    assert approxEq(ov, 1.0f, 0.01f)
+    assert maxOver <= 1.0005f
+
+    # Underdamped (d == 0.6): overshoots target then settles
+    var uv: f32 = 0.0f
+    var uvel: f32 = 0.0f
+    var maxUnder: f32 = 0.0f
+    for i in 0..180:
+        val st = SpringMath.stepSeconds(uv, uvel, 1.0f, 800.0f, 0.6f, 0.008f)
+        uv = st.value
+        uvel = st.velocity
+        if uv > maxUnder:
+            maxUnder = uv
+    assert maxUnder > 1.05f
+    assert approxEq(uv, 1.0f, 0.005f)
+
+    # Undamped (d == 0.0): oscillates and conserves amplitude near 1.0
+    val halfPeriod = (3.141592653589793 / Math.sqrt(100.0)) as f32
+    val peak = SpringMath.stepSeconds(0.0f, 0.0f, 1.0f, 100.0f, 0.0f, halfPeriod)
+    assert approxEq(peak.value, 2.0f, 0.01f)
+
+test "spring bank soa retarget swap remove and growth":
+    val bank = SpringBank()
+    val h1 = bank.animate(1, 0, 0.0f, 100.0f, 380.0f, 0.8f)
+    val h2 = bank.animate(2, 0, 0.0f, 50.0f, 3800.0f, 1.0f)
+    assert bank.activeCount == 2
+    assert !bank.isSettled(h1)
+    assert !bank.isSettled(h2)
+
+    # Advance a few frames, then retarget node 1 preserving velocity
+    bank.tickAll(0.016f)
+    val velBefore = bank.getVelocity(h1)
+    assert velBefore > 0.0f
+    val h1b = bank.animate(1, 0, 0.0f, 200.0f, 380.0f, 0.8f)
+    assert h1b == h1
+    assert approxEq(bank.getVelocity(h1), velBefore, 0.0001f)
+
+    # Fast effects spring (h2) settles first and swap-removes cleanly
+    for i in 0..30:
+        bank.tickAll(0.016f)
+    assert bank.isSettled(h2)
+    assert approxEq(bank.getValue(h2, -1.0f), 50.0f, 0.001f)
+
+    # Settle remaining
+    for i in 0..200:
+        if !bank.tickAll(0.016f):
+            break
+    assert bank.activeCount == 0
+    assert bank.isSettled(h1)
+    assert approxEq(bank.getValue(h1, -1.0f), 200.0f, 0.001f)
+
+    # Stress dynamic growth beyond initial 32 active slots and 64 handles
+    for k in 0..80:
+        bank.animate(100 + k, 1, 0.0f, 10.0f + (k as f32), 800.0f, 0.9f)
+    assert bank.activeCount == 80
+    bank.cancelNode(105)
+    assert bank.activeCount == 79
+    bank.clear()
+    assert bank.activeCount == 0
+
+test "motion scheme exact md3e expressive and standard tokens":
+    val exp = MotionScheme.expressive()
+    assert exp.isExpressive
+    assert exp.defaultSpatialDamping == 0.8f
+    assert exp.defaultSpatialStiffness == 380.0f
+    assert exp.fastSpatialDamping == 0.6f
+    assert exp.fastSpatialStiffness == 800.0f
+    assert exp.slowSpatialDamping == 0.8f
+    assert exp.slowSpatialStiffness == 200.0f
+    assert exp.defaultEffectsDamping == 1.0f
+    assert exp.defaultEffectsStiffness == 1600.0f
+    assert exp.fastEffectsDamping == 1.0f
+    assert exp.fastEffectsStiffness == 3800.0f
+    assert exp.slowEffectsDamping == 1.0f
+    assert exp.slowEffectsStiffness == 800.0f
+
+    val std = MotionScheme.standard()
+    assert !std.isExpressive
+    assert std.defaultSpatialDamping == 0.9f
+    assert std.defaultSpatialStiffness == 700.0f
+    assert std.fastSpatialDamping == 0.9f
+    assert std.fastSpatialStiffness == 1400.0f
+    assert std.slowSpatialDamping == 0.9f
+    assert std.slowSpatialStiffness == 300.0f
+    assert std.defaultEffectsDamping == 1.0f
+    assert std.defaultEffectsStiffness == 1600.0f
+    assert std.fastEffectsDamping == 1.0f
+    assert std.fastEffectsStiffness == 3800.0f
+    assert std.slowEffectsDamping == 1.0f
+    assert std.slowEffectsStiffness == 800.0f
+
+test "easing cubic bezier endpoints monotonicity and md3 curves":
+    assert Easing.linear(0.0f) == 0.0f
+    assert Easing.linear(0.5f) == 0.5f
+    assert Easing.linear(1.0f) == 1.0f
+    assert Easing.emphasized(0.0f) == 0.0f
+    assert Easing.emphasized(1.0f) == 1.0f
+    assert Easing.emphasizedAccelerate(0.0f) == 0.0f
+    assert Easing.emphasizedAccelerate(1.0f) == 1.0f
+    assert Easing.emphasizedDecelerate(0.0f) == 0.0f
+    assert Easing.emphasizedDecelerate(1.0f) == 1.0f
+    assert Easing.legacy(0.0f) == 0.0f
+    assert Easing.legacy(1.0f) == 1.0f
+    assert Easing.legacyAccelerate(0.0f) == 0.0f
+    assert Easing.legacyAccelerate(1.0f) == 1.0f
+    assert Easing.legacyDecelerate(0.0f) == 0.0f
+    assert Easing.legacyDecelerate(1.0f) == 1.0f
+    assert Easing.standard(0.0f) == 0.0f
+    assert Easing.standard(1.0f) == 1.0f
+    assert Easing.standardAccelerate(0.0f) == 0.0f
+    assert Easing.standardAccelerate(1.0f) == 1.0f
+    assert Easing.standardDecelerate(0.0f) == 0.0f
+    assert Easing.standardDecelerate(1.0f) == 1.0f
+    assert Easing.fastOutSlowIn(0.5f) == Easing.legacy(0.5f)
+
+    # Decelerate curves move faster initially than accelerate curves
+    assert Easing.emphasizedDecelerate(0.25f) > Easing.emphasizedAccelerate(0.25f)
+    assert Easing.standardDecelerate(0.25f) > Easing.standardAccelerate(0.25f)
+
+    # Monotonic progression across emphasized curve
+    var prev: f32 = 0.0f
+    for i in 1..20:
+        val t = (i as f32) / 20.0f
+        val cur = Easing.emphasized(t)
+        assert cur >= prev
+        prev = cur
+    assert Easing.DURATION_SHORT_4 == 200
+    assert Easing.DURATION_MEDIUM_2 == 300
+    assert Easing.DURATION_LONG_2 == 500
+    assert Easing.DURATION_EXTRA_LONG_4 == 1000
+
+test "decay math spline fling distance duration and symmetry":
+    val dPos = DecayMath.flingDistance(2000.0f, 0.015f, 2.0f)
+    val dNeg = DecayMath.flingDistance(-2000.0f, 0.015f, 2.0f)
+    val durMs = DecayMath.flingDurationMs(2000.0f, 0.015f, 2.0f)
+    assert dPos > 0.0f
+    assert approxEq(dPos, -dNeg, 0.01f)
+    assert durMs > 100
+    assert approxEq(DecayMath.sampleFlingPos(2000.0f, 0, 0.015f, 2.0f), 0.0f, 0.01f)
+    assert approxEq(DecayMath.sampleFlingPos(2000.0f, durMs, 0.015f, 2.0f), dPos, 0.5f)
+    val midPos = DecayMath.sampleFlingPos(2000.0f, durMs / 2, 0.015f, 2.0f)
+    assert midPos > 0.0f && midPos < dPos
+    val vStart = DecayMath.sampleFlingVel(2000.0f, 0, 0.015f, 2.0f)
+    val vEnd = DecayMath.sampleFlingVel(2000.0f, durMs, 0.015f, 2.0f)
+    assert vStart > 0.0f
+    assert approxEq(vEnd, 0.0f, 0.01f)
+
+test "nav transitions shared axis fade through and predictive back":
+    assert NavTransitions.sharedAxisXProgress(0.0f) == 0.0f
+    assert NavTransitions.sharedAxisXProgress(1.0f) == 1.0f
+    assert approxEq(NavTransitions.sharedAxisXIncomingOffset(0.0f, 1000.0f, true), 200.0f, 0.1f)
+    assert approxEq(NavTransitions.sharedAxisXIncomingOffset(1.0f, 1000.0f, true), 0.0f, 0.1f)
+    assert approxEq(NavTransitions.sharedAxisXOutgoingOffset(1.0f, 1000.0f, true), -200.0f, 0.1f)
+
+    # FadeThrough: outgoing fades in first 90ms, incoming starts after 90ms
+    assert approxEq(NavTransitions.fadeThroughAlpha(0.0f, false), 1.0f, 0.001f)
+    assert approxEq(NavTransitions.fadeThroughAlpha(0.0f, true), 0.0f, 0.001f)
+    assert approxEq(NavTransitions.fadeThroughAlpha(0.3f, false), 0.0f, 0.01f)
+    assert approxEq(NavTransitions.fadeThroughAlpha(1.0f, true), 1.0f, 0.001f)
+    assert approxEq(NavTransitions.fadeThroughScale(0.0f, true), 0.8f, 0.001f)
+    assert approxEq(NavTransitions.fadeThroughScale(1.0f, true), 1.0f, 0.001f)
+
+    # PredictiveBack
+    val st = BackTransformState()
+    NavTransitions.predictiveBackTransform(0.0f, NavTransitions.EDGE_LEFT, 0.0f, 1000.0f, 2000.0f, 2.0f, false, st)
+    assert approxEq(st.scale, 1.0f, 0.001f)
+    assert approxEq(st.scrimAlpha, 0.2f, 0.001f)
+    assert approxEq(st.pivotFractionX, 0.9f, 0.001f)
+
+    NavTransitions.predictiveBackTransform(1.0f, NavTransitions.EDGE_RIGHT, 300.0f, 1000.0f, 2000.0f, 2.0f, true, st)
+    assert approxEq(st.scale, 0.85f, 0.001f)
+    assert approxEq(st.targetScale, 0.80f, 0.001f)
+    assert approxEq(st.scrimAlpha, 0.8f, 0.001f)
+    assert approxEq(st.pivotFractionX, 0.5f, 0.001f)
+    assert st.offsetY > 0.0f
+
+test "bounds value structs packing and corner radii":
+    val wb = WidthBounds.of(10, 200)
+    assert !wb.isFixed()
+    assert wb.hasMax()
+    assert wb.constrain(5) == 10
+    assert wb.constrain(300) == 200
+    val wb2 = WidthBounds.unpackRaw(wb.packRaw())
+    assert wb2.min == 10 && wb2.max == 200
+
+    val hb = HeightBounds.exact(48)
+    assert hb.isFixed()
+    assert hb.constrain(10) == 48
+    assert HeightBounds.unbounded().max == BoundsConst.INF
+
+    val v = Vec2f(3.0f, 4.0f)
+    assert approxEq(v.length(), 5.0f, 0.0001f)
+    assert approxEq(v.dot(Vec2f(2.0f, 1.0f)), 10.0f, 0.0001f)
+
+    val sz = Size2i.unpackRaw(Size2i.of(320, 640).packRaw())
+    assert sz.w == 320 && sz.h == 640
+
+    val c1 = CornerRadii.topOnly(16.0f)
+    assert c1.tl == 16.0f && c1.tr == 16.0f && c1.br == 0.0f && c1.bl == 0.0f
+    val c2 = CornerRadii.uniform(0.0f)
+    val mid = CornerRadii.lerp(c1, c2, 0.5f)
+    assert approxEq(mid.tl, 8.0f, 0.001f) && approxEq(mid.br, 0.0f, 0.001f)
+
+test "node pool tree dirty bubbling freelist and hittest":
+    val pool = NodePool()
+    val root = pool.alloc(NodePool.NK_COLUMN)
+    val boundary = pool.alloc(NodePool.NK_BOX)
+    val child = pool.alloc(NodePool.NK_SURFACE)
+    val topChild = pool.alloc(NodePool.NK_SURFACE)
+
+    pool.setFlag(boundary, NodePool.NF_RELAYOUT_BOUNDARY, true)
+    pool.appendChild(root, boundary)
+    pool.appendChild(boundary, child)
+    pool.appendChild(boundary, topChild)
+    assert pool.childCount(boundary) == 2
+
+    # Clear dirty flags and verify surgical bubbling stops at relayout boundary
+    pool.dirtyFlags[root] = NodePool.DF_NONE
+    pool.dirtyFlags[boundary] = NodePool.DF_NONE
+    pool.dirtyFlags[child] = NodePool.DF_NONE
+    pool.markDirty(child, NodePool.DF_MEASURE)
+    assert ((pool.dirtyFlags[child] & NodePool.DF_MEASURE) != 0)
+    assert ((pool.dirtyFlags[boundary] & NodePool.DF_MEASURE) != 0)
+    assert pool.dirtyFlags[root] == NodePool.DF_NONE
+
+    # Reverse z-order hitTest + scroll + clipping
+    pool.x[root] = 0.0f
+    pool.y[root] = 0.0f
+    pool.w[root] = 400.0f
+    pool.h[root] = 400.0f
+    pool.x[boundary] = 10.0f
+    pool.y[boundary] = 20.0f
+    pool.w[boundary] = 200.0f
+    pool.h[boundary] = 200.0f
+    pool.setFlag(boundary, NodePool.NF_CLIP, true)
+    pool.x[child] = 0.0f
+    pool.y[child] = 0.0f
+    pool.w[child] = 100.0f
+    pool.h[child] = 100.0f
+    pool.setFlag(child, NodePool.NF_CLICKABLE, true)
+    pool.x[topChild] = 20.0f
+    pool.y[topChild] = 20.0f
+    pool.w[topChild] = 100.0f
+    pool.h[topChild] = 100.0f
+    pool.setFlag(topChild, NodePool.NF_CLICKABLE, true)
+
+    assert pool.hitTest(root, 40.0f, 50.0f) == topChild
+    assert pool.hitTest(root, 15.0f, 25.0f) == child
+    assert pool.hitTest(root, 350.0f, 350.0f) == -1
+
+    # Scroll shifts child coordinates inside boundary (topChild local x in [20, 120))
+    pool.scrollX[boundary] = 50.0f
+    assert pool.hitTest(root, 40.0f, 50.0f) == topChild
+    assert pool.hitTest(root, 79.0f, 50.0f) == topChild
+    assert pool.hitTest(root, 80.0f, 50.0f) == -1
+
+    # Free list reuse
+    pool.free(topChild)
+    assert !pool.isValid(topChild)
+    val reused = pool.alloc(NodePool.NK_TEXT)
+    assert reused == topChild
+    assert pool.isValid(reused)
+
+    # A11y role code mapping
+    pool.setA11y(reused, "button", "Submit")
+    assert pool.a11yRoles.get(reused) == NodePool.A11Y_ROLE_BUTTON
+    assert pool.getA11yLabel(reused) == "Submit"
+
+test "signals and computed push pull versioning":
+    val si = SignalI32(1)
+    assert si.get() == 1
+    si.set(1)
+    assert si.version == 0
+    si.set(42)
+    assert si.get() == 42
+    assert si.version == 1
+
+    val sf = SignalF32(3.0f)
+    val compF = ComputedF32(DoubleComputer(sf))
+    assert approxEq(compF.get(), 6.0f, 0.001f)
+    sf.set(5.0f)
+    compF.invalidate()
+    assert approxEq(compF.get(), 10.0f, 0.001f)
+
+    val compI = ComputedI32(AddTenComputer(si))
+    assert compI.get() == 52
+    si.set(2)
+    compI.invalidate()
+    assert compI.get() == 12
+
+    val sb = SignalBool(false)
+    sb.toggle()
+    assert sb.get()
+    val ss = SignalStr("hi")
+    ss.set("kora")
+    assert ss.get() == "kora"
+    val so = SignalObj(null)
+    so.set("payload")
+    assert so.get() != null

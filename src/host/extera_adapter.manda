@@ -1,0 +1,64 @@
+package kora.host
+
+import:
+    android:
+        content.Context
+        view.ViewGroup
+    kora:
+        core: KoraContext, KoraHostView
+        tokens: ColorArgb, DynamicColor, HctColor
+
+# Strictly optional drop-in bridge for embedding Kora inside third-party host apps (e.g. exteraGram).
+# ZERO dependency on com.exteragram.* or org.telegram.* so every DEX stays universally portable.
+object KoraExteraAdapter:
+    static fn createContext(ctx: Context, seedColor: i32, dark: bool) -> KoraContext:
+        val koraCtx = KoraContext(ctx)
+        val scheme = DynamicColor.fromSeed(seedColor, dark)
+        koraCtx.setColors(scheme)
+        return koraCtx
+
+    static fn mountInto(parent: ViewGroup, koraCtx: KoraContext, rootId: i32) -> KoraHostView:
+        if parent == null || koraCtx == null || koraCtx.isDisposed:
+            return null
+        val hostCtx = koraCtx.androidContext != null ? koraCtx.androidContext : parent.getContext()
+        val hv = KoraHostView(hostCtx)
+        hv.autoDisposeOnDetach = false
+        hv.bindContext(koraCtx)
+        hv.mountRoot(rootId)
+        val lp = ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
+        parent.addView(hv, lp)
+        return hv
+
+    static fn syncThemeSeed(koraCtx: KoraContext, accentArgb: i32, bgArgb: i32):
+        if koraCtx == null || koraCtx.isDisposed:
+            return
+        val dark = bgArgb != 0 ? (ColorArgb.luminance(bgArgb) < 0.22f) : koraCtx.dark
+        syncFromColors(koraCtx, accentArgb, bgArgb, dark)
+
+    static fn syncFromColors(koraCtx: KoraContext, primaryArgb: i32, surfaceArgb: i32, dark: bool):
+        if koraCtx == null || koraCtx.isDisposed:
+            return
+        val seed = primaryArgb != 0 ? primaryArgb : 0xFF6750A4
+        val scheme = DynamicColor.fromSeed(seed, dark)
+        if surfaceArgb != 0:
+            val surfTone = HctColor.argbToTone(surfaceArgb)
+            scheme.background = surfaceArgb
+            scheme.surface = surfaceArgb
+            scheme.onBackground = surfTone < 50.0f ? 0xFFE6E0E9 : 0xFF1D1B20
+            scheme.onSurface = scheme.onBackground
+        koraCtx.setColors(scheme)
+
+    static fn detachAndDispose(koraCtx: KoraContext):
+        if koraCtx == null:
+            return
+        val hv = koraCtx.hostView
+        if hv != null:
+            if hv is KoraHostView:
+                val khv = hv as KoraHostView
+                khv.autoDisposeOnDetach = false
+            val p = hv.getParent()
+            if p != null && p is ViewGroup:
+                val vg = p as ViewGroup
+                vg.removeView(hv)
+        if !koraCtx.isDisposed:
+            koraCtx.dispose()

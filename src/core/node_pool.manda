@@ -1,0 +1,954 @@
+package kora.core
+
+import:
+    android.graphics: Canvas, RenderNode
+    std.col
+
+interface NodeDelegate:
+    fn onMeasure(ctx: KoraContext, nodeId: i32, wBounds: WidthBounds, hBounds: HeightBounds) -> Size2i
+    fn onLayout(ctx: KoraContext, nodeId: i32, w: i32, h: i32) -> void
+    fn onDraw(ctx: KoraContext, nodeId: i32, canvas: Canvas, w: f32, h: f32) -> void
+    fn onTouch(ctx: KoraContext, nodeId: i32, action: i32, x: f32, y: f32, rawX: f32, rawY: f32) -> bool
+    fn onClick(ctx: KoraContext, nodeId: i32) -> void
+    fn onTick(ctx: KoraContext, nodeId: i32, dtSec: f32) -> bool
+    fn onDetach(ctx: KoraContext, nodeId: i32) -> void
+
+class NodePool:
+    # Node kinds
+    static const NK_BOX: i32 = 0
+    static const NK_ROW: i32 = 1
+    static const NK_COLUMN: i32 = 2
+    static const NK_FLOW: i32 = 3
+    static const NK_SCROLL: i32 = 4
+    static const NK_LIST: i32 = 5
+    static const NK_GRID: i32 = 6
+    static const NK_PAGER: i32 = 7
+    static const NK_OVERLAY: i32 = 8
+    static const NK_SURFACE: i32 = 9
+    static const NK_TEXT: i32 = 10
+    static const NK_ICON: i32 = 11
+    static const NK_CUSTOM: i32 = 12
+    static const NK_HOST_VIEW: i32 = 13
+    static const NK_SPACER: i32 = 14
+    static const NK_DIVIDER: i32 = 15
+
+    # Dirty flags
+    static const DF_NONE: i32 = 0
+    static const DF_MEASURE: i32 = 1
+    static const DF_LAYOUT: i32 = 2
+    static const DF_DRAW: i32 = 4
+    static const DF_LAYER: i32 = 8
+    static const DF_SEMANTICS: i32 = 16
+    static const DF_CLIP: i32 = 32
+    static const DF_ALL: i32 = 63
+
+    # Node flags
+    static const NF_VISIBLE: i32 = 1
+    static const NF_CLIP: i32 = 2
+    static const NF_INTERACTIVE: i32 = 4
+    static const NF_ENABLED: i32 = 8
+    static const NF_CHECKED: i32 = 16
+    static const NF_SELECTED: i32 = 32
+    static const NF_FOCUSED: i32 = 64
+    static const NF_PRESSED: i32 = 128
+    static const NF_HOVERED: i32 = 256
+    static const NF_RELAYOUT_BOUNDARY: i32 = 512
+    static const NF_HAS_LAYER: i32 = 1024
+    static const NF_EXPAND_FILL: i32 = 2048
+    static const NF_DETACHED: i32 = 4096
+    static const NF_CLICKABLE: i32 = 8192
+    static const NF_LONG_CLICKABLE: i32 = 16384
+    static const NF_SCROLLABLE: i32 = 32768
+    static const NF_FULL_SPAN: i32 = 65536
+    static const NF_FOCUSABLE: i32 = 131072
+
+    # Alignment constants
+    static const AL_START: i32 = 0
+    static const AL_CENTER: i32 = 1
+    static const AL_END: i32 = 2
+    static const AL_STRETCH: i32 = 3
+    static const AL_SPACE_BETWEEN: i32 = 4
+    static const AL_SPACE_AROUND: i32 = 5
+    static const AL_SPACE_EVENLY: i32 = 6
+
+    # Accessibility role codes
+    static const A11Y_ROLE_NONE: i32 = 0
+    static const A11Y_ROLE_BUTTON: i32 = 1
+    static const A11Y_ROLE_TEXT: i32 = 2
+    static const A11Y_ROLE_CHECKBOX: i32 = 3
+    static const A11Y_ROLE_RADIO: i32 = 4
+    static const A11Y_ROLE_SWITCH: i32 = 5
+    static const A11Y_ROLE_SLIDER: i32 = 6
+    static const A11Y_ROLE_TAB: i32 = 7
+    static const A11Y_ROLE_HEADING: i32 = 8
+    static const A11Y_ROLE_IMAGE: i32 = 9
+    static const A11Y_ROLE_LIST: i32 = 10
+    static const A11Y_ROLE_PROGRESS: i32 = 11
+    static const A11Y_ROLE_DIALOG: i32 = 12
+    static const A11Y_ROLE_EDIT_TEXT: i32 = 13
+
+    # Intrusive tree links
+    var parent: [i32] = [i32; 64]
+    var firstChild: [i32] = [i32; 64]
+    var lastChild: [i32] = [i32; 64]
+    var prevSibling: [i32] = [i32; 64]
+    var nextSibling: [i32] = [i32; 64]
+
+    # Identity & state flags
+    var kind: [i32] = [i32; 64]
+    var flags: [i32] = [i32; 64]
+    var dirtyFlags: [i32] = [i32; 64]
+    var alive: [bool] = [bool; 64]
+
+    # Geometry & constraint memoization
+    var x: [f32] = [f32; 64]
+    var y: [f32] = [f32; 64]
+    var w: [f32] = [f32; 64]
+    var h: [f32] = [f32; 64]
+    var measuredW: [i32] = [i32; 64]
+    var measuredH: [i32] = [i32; 64]
+    var lastWB: [i64] = [i64; 64]
+    var lastHB: [i64] = [i64; 64]
+
+    # Box model
+    var padL: [f32] = [f32; 64]
+    var padT: [f32] = [f32; 64]
+    var padR: [f32] = [f32; 64]
+    var padB: [f32] = [f32; 64]
+    var marL: [f32] = [f32; 64]
+    var marT: [f32] = [f32; 64]
+    var marR: [f32] = [f32; 64]
+    var marB: [f32] = [f32; 64]
+    var minW: [f32] = [f32; 64]
+    var minH: [f32] = [f32; 64]
+    var maxW: [f32] = [f32; 64]
+    var maxH: [f32] = [f32; 64]
+    var prefW: [f32] = [f32; 64]
+    var prefH: [f32] = [f32; 64]
+    var weight: [f32] = [f32; 64]
+    var gap: [f32] = [f32; 64]
+    var crossGap: [f32] = [f32; 64]
+    var mainAlign: [i32] = [i32; 64]
+    var crossAlign: [i32] = [i32; 64]
+    var colSpan: [i32] = [i32; 64]
+
+    # Visual properties
+    var bgColor: [i32] = [i32; 64]
+    var fgColor: [i32] = [i32; 64]
+    var borderColor: [i32] = [i32; 64]
+    var borderWidth: [f32] = [f32; 64]
+    var cornerTL: [f32] = [f32; 64]
+    var cornerTR: [f32] = [f32; 64]
+    var cornerBR: [f32] = [f32; 64]
+    var cornerBL: [f32] = [f32; 64]
+    var elevation: [f32] = [f32; 64]
+
+    # Transforms & scroll
+    var alpha: [f32] = [f32; 64]
+    var scaleX: [f32] = [f32; 64]
+    var scaleY: [f32] = [f32; 64]
+    var transX: [f32] = [f32; 64]
+    var transY: [f32] = [f32; 64]
+    var rotDeg: [f32] = [f32; 64]
+    var scrollX: [f32] = [f32; 64]
+    var scrollY: [f32] = [f32; 64]
+    var shapeId: [i32] = [i32; 64]
+    var rippleIdx: [i32] = [i32; 64]
+
+    # Sparse reference maps & free list
+    var delegates: IntObjMap = IntObjMap(32)
+    var payloads: IntObjMap = IntObjMap(32)
+    var tags: IntObjMap = IntObjMap(16)
+    var renderNodes: IntObjMap = IntObjMap(16)
+    var a11yLabels: IntObjMap = IntObjMap(16)
+    var a11yRoleNames: IntObjMap = IntObjMap(16)
+    var a11yStateDescs: IntObjMap = IntObjMap(16)
+    var a11yRoles: IntList = IntList(64)
+    var clickHandlers: IntObjMap = IntObjMap(32)
+    var longClickHandlers: IntObjMap = IntObjMap(16)
+    var freeList: IntList = IntList(32)
+
+    var count: i32 = 0
+    var capacity: i32 = 64
+    var needsMeasurePass: bool = false
+    var needsLayoutPass: bool = false
+    var frameClockRef: FrameClock = null
+    var ctxRef: KoraContext = null
+
+    init():
+        for i in 0..64:
+            parent[i] = -1
+            firstChild[i] = -1
+            lastChild[i] = -1
+            prevSibling[i] = -1
+            nextSibling[i] = -1
+            lastWB[i] = -1
+            lastHB[i] = -1
+            a11yRoles.add(0)
+
+    fn grow(needed: i32):
+        if needed <= capacity:
+            return
+        var newCap = capacity < 32 ? 32 : capacity
+        while newCap < needed:
+            newCap = newCap * 2
+        val oldCap = capacity
+
+        val nParent = [i32; newCap]
+        val nFirst = [i32; newCap]
+        val nLast = [i32; newCap]
+        val nPrev = [i32; newCap]
+        val nNext = [i32; newCap]
+        val nKind = [i32; newCap]
+        val nFlags = [i32; newCap]
+        val nDirty = [i32; newCap]
+        val nAlive = [bool; newCap]
+
+        val nX = [f32; newCap]
+        val nY = [f32; newCap]
+        val nW = [f32; newCap]
+        val nH = [f32; newCap]
+        val nMW = [i32; newCap]
+        val nMH = [i32; newCap]
+        val nLWB = [i64; newCap]
+        val nLHB = [i64; newCap]
+
+        val nPadL = [f32; newCap]
+        val nPadT = [f32; newCap]
+        val nPadR = [f32; newCap]
+        val nPadB = [f32; newCap]
+        val nMarL = [f32; newCap]
+        val nMarT = [f32; newCap]
+        val nMarR = [f32; newCap]
+        val nMarB = [f32; newCap]
+        val nMinW = [f32; newCap]
+        val nMinH = [f32; newCap]
+        val nMaxW = [f32; newCap]
+        val nMaxH = [f32; newCap]
+        val nPrefW = [f32; newCap]
+        val nPrefH = [f32; newCap]
+        val nWeight = [f32; newCap]
+        val nGap = [f32; newCap]
+        val nCrossGap = [f32; newCap]
+        val nMainAlign = [i32; newCap]
+        val nCrossAlign = [i32; newCap]
+        val nColSpan = [i32; newCap]
+
+        val nBg = [i32; newCap]
+        val nFg = [i32; newCap]
+        val nBorderC = [i32; newCap]
+        val nBorderW = [f32; newCap]
+        val nCTL = [f32; newCap]
+        val nCTR = [f32; newCap]
+        val nCBR = [f32; newCap]
+        val nCBL = [f32; newCap]
+        val nElev = [f32; newCap]
+
+        val nAlpha = [f32; newCap]
+        val nSX = [f32; newCap]
+        val nSY = [f32; newCap]
+        val nTX = [f32; newCap]
+        val nTY = [f32; newCap]
+        val nRot = [f32; newCap]
+        val nScX = [f32; newCap]
+        val nScY = [f32; newCap]
+        val nShape = [i32; newCap]
+        val nRipple = [i32; newCap]
+
+        for i in 0..oldCap:
+            nParent[i] = parent[i]
+            nFirst[i] = firstChild[i]
+            nLast[i] = lastChild[i]
+            nPrev[i] = prevSibling[i]
+            nNext[i] = nextSibling[i]
+            nKind[i] = kind[i]
+            nFlags[i] = flags[i]
+            nDirty[i] = dirtyFlags[i]
+            nAlive[i] = alive[i]
+            nX[i] = x[i]
+            nY[i] = y[i]
+            nW[i] = w[i]
+            nH[i] = h[i]
+            nMW[i] = measuredW[i]
+            nMH[i] = measuredH[i]
+            nLWB[i] = lastWB[i]
+            nLHB[i] = lastHB[i]
+            nPadL[i] = padL[i]
+            nPadT[i] = padT[i]
+            nPadR[i] = padR[i]
+            nPadB[i] = padB[i]
+            nMarL[i] = marL[i]
+            nMarT[i] = marT[i]
+            nMarR[i] = marR[i]
+            nMarB[i] = marB[i]
+            nMinW[i] = minW[i]
+            nMinH[i] = minH[i]
+            nMaxW[i] = maxW[i]
+            nMaxH[i] = maxH[i]
+            nPrefW[i] = prefW[i]
+            nPrefH[i] = prefH[i]
+            nWeight[i] = weight[i]
+            nGap[i] = gap[i]
+            nCrossGap[i] = crossGap[i]
+            nMainAlign[i] = mainAlign[i]
+            nCrossAlign[i] = crossAlign[i]
+            nColSpan[i] = colSpan[i]
+            nBg[i] = bgColor[i]
+            nFg[i] = fgColor[i]
+            nBorderC[i] = borderColor[i]
+            nBorderW[i] = borderWidth[i]
+            nCTL[i] = cornerTL[i]
+            nCTR[i] = cornerTR[i]
+            nCBR[i] = cornerBR[i]
+            nCBL[i] = cornerBL[i]
+            nElev[i] = elevation[i]
+            nAlpha[i] = alpha[i]
+            nSX[i] = scaleX[i]
+            nSY[i] = scaleY[i]
+            nTX[i] = transX[i]
+            nTY[i] = transY[i]
+            nRot[i] = rotDeg[i]
+            nScX[i] = scrollX[i]
+            nScY[i] = scrollY[i]
+            nShape[i] = shapeId[i]
+            nRipple[i] = rippleIdx[i]
+
+        for i in oldCap..newCap:
+            nParent[i] = -1
+            nFirst[i] = -1
+            nLast[i] = -1
+            nPrev[i] = -1
+            nNext[i] = -1
+            nLWB[i] = -1
+            nLHB[i] = -1
+            a11yRoles.add(0)
+
+        parent = nParent
+        firstChild = nFirst
+        lastChild = nLast
+        prevSibling = nPrev
+        nextSibling = nNext
+        kind = nKind
+        flags = nFlags
+        dirtyFlags = nDirty
+        alive = nAlive
+        x = nX
+        y = nY
+        w = nW
+        h = nH
+        measuredW = nMW
+        measuredH = nMH
+        lastWB = nLWB
+        lastHB = nLHB
+        padL = nPadL
+        padT = nPadT
+        padR = nPadR
+        padB = nPadB
+        marL = nMarL
+        marT = nMarT
+        marR = nMarR
+        marB = nMarB
+        minW = nMinW
+        minH = nMinH
+        maxW = nMaxW
+        maxH = nMaxH
+        prefW = nPrefW
+        prefH = nPrefH
+        weight = nWeight
+        gap = nGap
+        crossGap = nCrossGap
+        mainAlign = nMainAlign
+        crossAlign = nCrossAlign
+        colSpan = nColSpan
+        bgColor = nBg
+        fgColor = nFg
+        borderColor = nBorderC
+        borderWidth = nBorderW
+        cornerTL = nCTL
+        cornerTR = nCTR
+        cornerBR = nCBR
+        cornerBL = nCBL
+        elevation = nElev
+        alpha = nAlpha
+        scaleX = nSX
+        scaleY = nSY
+        transX = nTX
+        transY = nTY
+        rotDeg = nRot
+        scrollX = nScX
+        scrollY = nScY
+        shapeId = nShape
+        rippleIdx = nRipple
+        capacity = newCap
+
+    fn alloc(nodeKind: i32) -> i32:
+        var id: i32 = -1
+        if !freeList.isEmpty():
+            id = freeList.pop() orelse -1
+        if id < 0:
+            id = count
+            count = count + 1
+            grow(count)
+        parent[id] = -1
+        firstChild[id] = -1
+        lastChild[id] = -1
+        prevSibling[id] = -1
+        nextSibling[id] = -1
+        kind[id] = nodeKind
+        flags[id] = (NF_VISIBLE | NF_ENABLED)
+        dirtyFlags[id] = DF_ALL
+        alive[id] = true
+        x[id] = 0.0f
+        y[id] = 0.0f
+        w[id] = 0.0f
+        h[id] = 0.0f
+        measuredW[id] = 0
+        measuredH[id] = 0
+        lastWB[id] = -1
+        lastHB[id] = -1
+        padL[id] = 0.0f
+        padT[id] = 0.0f
+        padR[id] = 0.0f
+        padB[id] = 0.0f
+        marL[id] = 0.0f
+        marT[id] = 0.0f
+        marR[id] = 0.0f
+        marB[id] = 0.0f
+        minW[id] = 0.0f
+        minH[id] = 0.0f
+        maxW[id] = -1.0f
+        maxH[id] = -1.0f
+        prefW[id] = -1.0f
+        prefH[id] = -1.0f
+        weight[id] = 0.0f
+        gap[id] = 0.0f
+        crossGap[id] = 0.0f
+        mainAlign[id] = AL_START
+        crossAlign[id] = AL_START
+        colSpan[id] = 1
+        bgColor[id] = 0
+        fgColor[id] = 0
+        borderColor[id] = 0
+        borderWidth[id] = 0.0f
+        cornerTL[id] = 0.0f
+        cornerTR[id] = 0.0f
+        cornerBR[id] = 0.0f
+        cornerBL[id] = 0.0f
+        elevation[id] = 0.0f
+        alpha[id] = 1.0f
+        scaleX[id] = 1.0f
+        scaleY[id] = 1.0f
+        transX[id] = 0.0f
+        transY[id] = 0.0f
+        rotDeg[id] = 0.0f
+        scrollX[id] = 0.0f
+        scrollY[id] = 0.0f
+        shapeId[id] = -1
+        rippleIdx[id] = -1
+        a11yRoles.set(id, A11Y_ROLE_NONE)
+        return id
+
+    fn isValid(id: i32) -> bool:
+        return id >= 0 && id < count && alive[id]
+
+    fn free(id: i32):
+        if !isValid(id) || ((flags[id] & NF_DETACHED) != 0):
+            return
+        if frameClockRef != null:
+            frameClockRef.removeTick(id)
+        removeChild(id)
+        flags[id] = (flags[id] | NF_DETACHED)
+        val del = delegates.get(id) as? NodeDelegate
+        if ctxRef != null && del != null:
+            try:
+                del.onDetach(ctxRef, id)
+            catch e:
+                ctxRef.errorCount = ctxRef.errorCount + 1
+        if ctxRef != null && kind[id] == NK_HOST_VIEW:
+            val hv = ctxRef.hostView as? KoraHostView
+            if hv != null:
+                hv.removeIslandView(id)
+        clearChildren(id)
+        val rn = renderNodes.get(id) as RenderNode
+        if rn != null:
+            rn.discardDisplayList()
+        delegates.remove(id)
+        payloads.remove(id)
+        tags.remove(id)
+        renderNodes.remove(id)
+        a11yLabels.remove(id)
+        a11yRoleNames.remove(id)
+        a11yStateDescs.remove(id)
+        a11yRoles.set(id, A11Y_ROLE_NONE)
+        clickHandlers.remove(id)
+        longClickHandlers.remove(id)
+        alive[id] = false
+        flags[id] = NF_DETACHED
+        dirtyFlags[id] = DF_NONE
+        freeList.add(id)
+
+    fn appendChild(parentId: i32, childId: i32):
+        if !isValid(parentId) || !isValid(childId) || parentId == childId:
+            return
+        removeChild(childId)
+        val tail = lastChild[parentId]
+        parent[childId] = parentId
+        prevSibling[childId] = tail
+        nextSibling[childId] = -1
+        if tail >= 0:
+            nextSibling[tail] = childId
+        else:
+            firstChild[parentId] = childId
+        lastChild[parentId] = childId
+        markDirty(parentId, (DF_MEASURE | DF_LAYOUT | DF_DRAW))
+
+    fn removeChild(childId: i32):
+        if !isValid(childId):
+            return
+        val p = parent[childId]
+        if p < 0:
+            return
+        val prev = prevSibling[childId]
+        val next = nextSibling[childId]
+        if prev >= 0:
+            nextSibling[prev] = next
+        elif isValid(p):
+            firstChild[p] = next
+        if next >= 0:
+            prevSibling[next] = prev
+        elif isValid(p):
+            lastChild[p] = prev
+        parent[childId] = -1
+        prevSibling[childId] = -1
+        nextSibling[childId] = -1
+        if isValid(p):
+            markDirty(p, (DF_MEASURE | DF_LAYOUT | DF_DRAW))
+
+    fn clearChildren(parentId: i32):
+        if !isValid(parentId):
+            return
+        while true:
+            val cur = firstChild[parentId]
+            if cur < 0:
+                break
+            val next = nextSibling[cur]
+            firstChild[parentId] = next
+            if next >= 0:
+                prevSibling[next] = -1
+            else:
+                lastChild[parentId] = -1
+            parent[cur] = -1
+            prevSibling[cur] = -1
+            nextSibling[cur] = -1
+            free(cur)
+        if ((flags[parentId] & NF_DETACHED) == 0):
+            markDirty(parentId, (DF_MEASURE | DF_LAYOUT | DF_DRAW))
+
+    fn childCount(parentId: i32) -> i32:
+        if !isValid(parentId):
+            return 0
+        var n = 0
+        var cur = firstChild[parentId]
+        while cur >= 0:
+            n = n + 1
+            cur = nextSibling[cur]
+        return n
+
+    fn markDirty(id: i32, mask: i32):
+        if !isValid(id) || mask == DF_NONE:
+            return
+        dirtyFlags[id] = (dirtyFlags[id] | mask)
+        if ((mask & DF_MEASURE) != 0):
+            needsMeasurePass = true
+            # Invalidate memoized bounds and bubble up to root
+            lastWB[id] = -1
+            lastHB[id] = -1
+            var cur = parent[id]
+            while cur >= 0 && isValid(cur):
+                dirtyFlags[cur] = (dirtyFlags[cur] | (DF_MEASURE | DF_LAYOUT | DF_DRAW))
+                lastWB[cur] = -1
+                lastHB[cur] = -1
+                cur = parent[cur]
+        elif ((mask & DF_LAYOUT) != 0):
+            needsLayoutPass = true
+            dirtyFlags[id] = (dirtyFlags[id] | DF_DRAW)
+            var cur = parent[id]
+            while cur >= 0 && isValid(cur):
+                dirtyFlags[cur] = (dirtyFlags[cur] | (DF_LAYOUT | DF_DRAW))
+                cur = parent[cur]
+        elif ((mask & (DF_DRAW | DF_LAYER | DF_CLIP)) != 0):
+            # Bubble DF_DRAW to RenderNode layer ancestors so nested updates never freeze
+            var cur = parent[id]
+            while cur >= 0 && isValid(cur):
+                if ((flags[cur] & NF_HAS_LAYER) != 0):
+                    dirtyFlags[cur] = (dirtyFlags[cur] | DF_DRAW)
+                cur = parent[cur]
+
+    fn markDirtySubtree(id: i32, mask: i32):
+        if !isValid(id) || mask == DF_NONE:
+            return
+        dirtyFlags[id] = (dirtyFlags[id] | mask)
+        var child = firstChild[id]
+        while child >= 0:
+            markDirtySubtree(child, mask)
+            child = nextSibling[child]
+
+    fn setFlag(id: i32, flag: i32, on: bool):
+        if !isValid(id):
+            return
+        if on:
+            flags[id] = (flags[id] | flag)
+        else:
+            flags[id] = (flags[id] & (~flag))
+
+    fn hasFlag(id: i32, flag: i32) -> bool:
+        if !isValid(id):
+            return false
+        return ((flags[id] & flag) != 0)
+
+    fn isEffectivelyVisible(id: i32) -> bool:
+        if !isValid(id):
+            return false
+        var cur = id
+        while cur >= 0 && isValid(cur):
+            if ((flags[cur] & NF_VISIBLE) == 0) || alpha[cur] <= 0.001f:
+                return false
+            cur = parent[cur]
+        return true
+
+    fn setPadding(id: i32, l: f32, t: f32, r: f32, b: f32):
+        if !isValid(id):
+            return
+        if padL[id] == l && padT[id] == t && padR[id] == r && padB[id] == b:
+            return
+        padL[id] = l
+        padT[id] = t
+        padR[id] = r
+        padB[id] = b
+        markDirty(id, (DF_MEASURE | DF_LAYOUT | DF_DRAW))
+
+    fn setPaddingAll(id: i32, v: f32):
+        setPadding(id, v, v, v, v)
+
+    fn setMarginAll(id: i32, v: f32):
+        if !isValid(id):
+            return
+        if marL[id] == v && marT[id] == v && marR[id] == v && marB[id] == v:
+            return
+        marL[id] = v
+        marT[id] = v
+        marR[id] = v
+        marB[id] = v
+        markDirty(id, (DF_MEASURE | DF_LAYOUT | DF_DRAW))
+
+    fn setSize(id: i32, width: f32, height: f32):
+        if !isValid(id):
+            return
+        if prefW[id] == width && prefH[id] == height:
+            return
+        prefW[id] = width
+        prefH[id] = height
+        markDirty(id, (DF_MEASURE | DF_LAYOUT | DF_DRAW))
+
+    fn setCorners(id: i32, tl: f32, tr: f32, br: f32, bl: f32):
+        if !isValid(id):
+            return
+        if cornerTL[id] == tl && cornerTR[id] == tr && cornerBR[id] == br && cornerBL[id] == bl:
+            return
+        cornerTL[id] = tl
+        cornerTR[id] = tr
+        cornerBR[id] = br
+        cornerBL[id] = bl
+        markDirty(id, (DF_DRAW | DF_LAYER | DF_CLIP))
+
+    fn setCornerAll(id: i32, r: f32):
+        setCorners(id, r, r, r, r)
+
+    fn setDelegate(id: i32, d: NodeDelegate):
+        if !isValid(id):
+            return
+        if d == null:
+            delegates.remove(id)
+        else:
+            delegates.put(id, d)
+
+    fn getDelegate(id: i32) -> NodeDelegate:
+        if !isValid(id):
+            return null
+        return delegates.get(id) as NodeDelegate
+
+    fn setPayload(id: i32, obj: Object):
+        if !isValid(id):
+            return
+        if obj == null:
+            payloads.remove(id)
+        else:
+            payloads.put(id, obj)
+
+    fn getPayload(id: i32) -> Object:
+        if !isValid(id):
+            return null
+        return payloads.get(id)
+
+    fn setTag(id: i32, tag: Object):
+        if !isValid(id):
+            return
+        if tag == null:
+            tags.remove(id)
+        else:
+            tags.put(id, tag)
+
+    fn getTag(id: i32) -> Object:
+        if !isValid(id):
+            return null
+        return tags.get(id)
+
+    fn setClick(id: i32, fnObj: Runnable):
+        if !isValid(id):
+            return
+        if fnObj == null:
+            clickHandlers.remove(id)
+            setFlag(id, NF_CLICKABLE, false)
+        else:
+            clickHandlers.put(id, fnObj)
+            setFlag(id, (NF_INTERACTIVE | NF_CLICKABLE), true)
+
+    fn getClick(id: i32) -> Runnable:
+        if !isValid(id):
+            return null
+        return clickHandlers.get(id) as Runnable
+
+    fn setLongClick(id: i32, fnObj: Runnable):
+        if !isValid(id):
+            return
+        if fnObj == null:
+            longClickHandlers.remove(id)
+            setFlag(id, NF_LONG_CLICKABLE, false)
+        else:
+            longClickHandlers.put(id, fnObj)
+            setFlag(id, (NF_INTERACTIVE | NF_LONG_CLICKABLE), true)
+
+    fn getLongClick(id: i32) -> Runnable:
+        if !isValid(id):
+            return null
+        return longClickHandlers.get(id) as Runnable
+
+    fn setA11y(id: i32, role: String, label: String):
+        if !isValid(id):
+            return
+        if role != null:
+            a11yRoleNames.put(id, role)
+            a11yRoles.set(id, NodePool.roleNameToCode(role))
+        else:
+            a11yRoleNames.remove(id)
+            a11yRoles.set(id, A11Y_ROLE_NONE)
+        if label != null:
+            a11yLabels.put(id, label)
+        else:
+            a11yLabels.remove(id)
+        markDirty(id, DF_SEMANTICS)
+
+    fn getA11yLabel(id: i32) -> String:
+        if !isValid(id):
+            return null
+        return a11yLabels.get(id) as String
+
+    fn getA11yRoleName(id: i32) -> String:
+        if !isValid(id):
+            return null
+        return a11yRoleNames.get(id) as String
+
+    fn setA11yStateDescription(id: i32, desc: String):
+        if !isValid(id):
+            return
+        if desc != null:
+            a11yStateDescs.put(id, desc)
+        else:
+            a11yStateDescs.remove(id)
+        markDirty(id, DF_SEMANTICS)
+
+    fn getA11yStateDescription(id: i32) -> String:
+        if !isValid(id):
+            return null
+        return a11yStateDescs.get(id) as String
+
+    fn setTransform(id: i32, tx: f32, ty: f32, sx: f32, sy: f32, rot: f32, a: f32):
+        if !isValid(id):
+            return
+        if transX[id] == tx && transY[id] == ty && scaleX[id] == sx && scaleY[id] == sy && rotDeg[id] == rot && alpha[id] == a:
+            return
+        transX[id] = tx
+        transY[id] = ty
+        scaleX[id] = sx
+        scaleY[id] = sy
+        rotDeg[id] = rot
+        alpha[id] = a
+        markDirty(id, DF_LAYER)
+
+    fn hitTest(rootId: i32, px: f32, py: f32) -> i32:
+        val mask = (NF_INTERACTIVE | NF_CLICKABLE | NF_LONG_CLICKABLE | NF_SCROLLABLE)
+        return hitTestWithMask(rootId, px, py, mask)
+
+    fn hitTestWithMask(nodeId: i32, px: f32, py: f32, flagMask: i32) -> i32:
+        if !isValid(nodeId):
+            return -1
+        val nf = flags[nodeId]
+        if ((nf & NF_VISIBLE) == 0) || alpha[nodeId] <= 0.001f:
+            return -1
+
+        var lx = px - (x[nodeId] + transX[nodeId])
+        var ly = py - (y[nodeId] + transY[nodeId])
+        val nw = w[nodeId]
+        val nh = h[nodeId]
+        val sx = scaleX[nodeId]
+        val sy = scaleY[nodeId]
+        val rot = rotDeg[nodeId]
+
+        # Inverse transform around node center (matches Canvas scale -> rotate order)
+        if rot != 0.0f || sx != 1.0f || sy != 1.0f:
+            if sx == 0.0f || sy == 0.0f:
+                return -1
+            val cx = nw * 0.5f
+            val cy = nh * 0.5f
+            var dx = (lx - cx) / sx
+            var dy = (ly - cy) / sy
+            if rot != 0.0f:
+                val rad: f64 = (-rot as f64) * 0.017453292519943295
+                val c = Math.cos(rad) as f32
+                val s = Math.sin(rad) as f32
+                val rx = dx * c - dy * s
+                val ry = dx * s + dy * c
+                dx = rx
+                dy = ry
+            lx = dx + cx
+            ly = dy + cy
+
+        val inside = lx >= 0.0f && ly >= 0.0f && lx < nw && ly < nh
+        if ((nf & NF_CLIP) != 0) && !inside:
+            return -1
+
+        # Reverse z-order child traversal accounting for scroll offset
+        val childX = lx + scrollX[nodeId]
+        val childY = ly + scrollY[nodeId]
+        var child = lastChild[nodeId]
+        while child >= 0:
+            val hit = hitTestWithMask(child, childX, childY, flagMask)
+            if hit >= 0:
+                return hit
+            child = prevSibling[child]
+
+        if inside && ((nf & flagMask) != 0) && ((nf & NF_ENABLED) != 0):
+            return nodeId
+        return -1
+
+    fn findAncestorWithFlag(nodeId: i32, flag: i32) -> i32:
+        var cur = nodeId
+        while cur >= 0 && isValid(cur):
+            if ((flags[cur] & flag) != 0) && ((flags[cur] & NF_ENABLED) != 0):
+                return cur
+            cur = parent[cur]
+        return -1
+
+    fn findParentWithFlag(nodeId: i32, flag: i32) -> i32:
+        if !isValid(nodeId):
+            return -1
+        var cur = parent[nodeId]
+        while cur >= 0 && isValid(cur):
+            if ((flags[cur] & flag) != 0) && ((flags[cur] & NF_ENABLED) != 0):
+                return cur
+            cur = parent[cur]
+        return -1
+
+    fn localToRootOffset(nodeId: i32) -> Vec2f:
+        var ox: f32 = 0.0f
+        var oy: f32 = 0.0f
+        var cur = nodeId
+        while cur >= 0 && isValid(cur):
+            ox = ox + x[cur] + transX[cur]
+            oy = oy + y[cur] + transY[cur]
+            val p = parent[cur]
+            if p >= 0 && isValid(p):
+                ox = ox - scrollX[p]
+                oy = oy - scrollY[p]
+            cur = p
+        return Vec2f(ox, oy)
+
+    fn notifyDetachAll(ctx: KoraContext):
+        for i in 0..count:
+            if alive[i] && ((flags[i] & NF_DETACHED) == 0):
+                flags[i] = (flags[i] | NF_DETACHED)
+                val d = delegates.get(i) as? NodeDelegate
+                if d != null:
+                    try:
+                        d.onDetach(ctx, i)
+                    catch e:
+                        if ctx != null:
+                            ctx.errorCount = ctx.errorCount + 1
+                if ctx != null && kind[i] == NK_HOST_VIEW:
+                    val hv = ctx.hostView as? KoraHostView
+                    if hv != null:
+                        hv.removeIslandView(i)
+
+    fn dispose():
+        delegates.clear()
+        payloads.clear()
+        tags.clear()
+        renderNodes.clear()
+        a11yLabels.clear()
+        a11yRoleNames.clear()
+        a11yStateDescs.clear()
+        clickHandlers.clear()
+        longClickHandlers.clear()
+        freeList.clear()
+        for i in 0..count:
+            alive[i] = false
+            parent[i] = -1
+            firstChild[i] = -1
+            lastChild[i] = -1
+            prevSibling[i] = -1
+            nextSibling[i] = -1
+            flags[i] = NF_DETACHED
+            dirtyFlags[i] = DF_NONE
+            lastWB[i] = -1
+            lastHB[i] = -1
+        needsMeasurePass = false
+        needsLayoutPass = false
+        frameClockRef = null
+        ctxRef = null
+        count = 0
+
+    static fn roleNameToCode(role: String) -> i32:
+        if role == null:
+            return NodePool.A11Y_ROLE_NONE
+        val r = role.toLowerCase()
+        when r:
+            "button" -> return NodePool.A11Y_ROLE_BUTTON
+            "text" -> return NodePool.A11Y_ROLE_TEXT
+            "checkbox" -> return NodePool.A11Y_ROLE_CHECKBOX
+            "radio" -> return NodePool.A11Y_ROLE_RADIO
+            "switch" -> return NodePool.A11Y_ROLE_SWITCH
+            "slider" -> return NodePool.A11Y_ROLE_SLIDER
+            "tab" -> return NodePool.A11Y_ROLE_TAB
+            "heading" -> return NodePool.A11Y_ROLE_HEADING
+            "image" -> return NodePool.A11Y_ROLE_IMAGE
+            "list" -> return NodePool.A11Y_ROLE_LIST
+            "progress" -> return NodePool.A11Y_ROLE_PROGRESS
+            "progressbar" -> return NodePool.A11Y_ROLE_PROGRESS
+            "dialog" -> return NodePool.A11Y_ROLE_DIALOG
+            "edittext" -> return NodePool.A11Y_ROLE_EDIT_TEXT
+            else -> return NodePool.A11Y_ROLE_NONE
+
+    static fn roleCodeToClassName(code: i32) -> String:
+        return when code:
+            NodePool.A11Y_ROLE_BUTTON -> "android.widget.Button"
+            NodePool.A11Y_ROLE_TEXT -> "android.widget.TextView"
+            NodePool.A11Y_ROLE_CHECKBOX -> "android.widget.CheckBox"
+            NodePool.A11Y_ROLE_RADIO -> "android.widget.RadioButton"
+            NodePool.A11Y_ROLE_SWITCH -> "android.widget.Switch"
+            NodePool.A11Y_ROLE_SLIDER -> "android.widget.SeekBar"
+            NodePool.A11Y_ROLE_TAB -> "android.widget.TabWidget"
+            NodePool.A11Y_ROLE_IMAGE -> "android.widget.ImageView"
+            NodePool.A11Y_ROLE_LIST -> "android.widget.ListView"
+            NodePool.A11Y_ROLE_PROGRESS -> "android.widget.ProgressBar"
+            NodePool.A11Y_ROLE_EDIT_TEXT -> "android.widget.EditText"
+            else -> "android.view.View"

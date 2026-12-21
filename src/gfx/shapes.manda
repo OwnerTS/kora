@@ -1,0 +1,292 @@
+package kora.gfx
+
+import:
+    android.graphics: Canvas, Paint, Path
+    java.lang: Float, Math
+
+# Flat normalized cubic Bezier loop in [0..1]x[0..1]: 8 floats per cubic [ax, ay, c1x, c1y, c2x, c2y, bx, by]
+class ShapePolygon:
+    var id: i32
+    var cubics: [f32]
+    var cachedUnitPath: Path = null
+
+    init(id: i32, cubics: [f32]):
+        self.id = id
+        self.cubics = cubics
+
+    fn cubicCount() -> i32 = cubics != null ? (cubics.length / 8) : 0
+
+    # Cached centered unit Path in [-0.5..0.5]x[-0.5..0.5] for zero-rebuild Canvas transform draws.
+    fn getUnitPath() -> Path:
+        if cachedUnitPath != null:
+            return cachedUnitPath
+        val p = Path()
+        writePath(p, 0.0f, 0.0f, 1.0f, 0.0f)
+        cachedUnitPath = p
+        return p
+
+    fn draw(canvas: Canvas, cx: f32, cy: f32, size: f32, rotDeg: f32, paint: Paint) -> void:
+        if canvas == null || paint == null || !(size > 0.0f) || (size - size) != 0.0f:
+            return
+        val unit = getUnitPath()
+        val sc = canvas.save()
+        canvas.translate(cx, cy)
+        if rotDeg != 0.0f:
+            canvas.rotate(rotDeg)
+        canvas.scale(size, size)
+        canvas.drawPath(unit, paint)
+        canvas.restoreToCount(sc)
+
+    fn writePath(outPath: Path, cx: f32, cy: f32, size: f32, rotDeg: f32) -> void:
+        if outPath == null:
+            return
+        outPath.reset()
+        if !(size > 0.0f) || (size - size) != 0.0f:
+            return
+        val c = cubics
+        val n = c != null ? (c.length / 8) : 0
+        if n <= 0:
+            outPath.addCircle(cx, cy, size * 0.5f, Path.Direction.CW)
+            return
+        if rotDeg == 0.0f:
+            val ox = cx - (0.5f * size)
+            val oy = cy - (0.5f * size)
+            var i = 0
+            while i < n:
+                val base = i * 8
+                if i == 0:
+                    outPath.moveTo(ox + (c[base] * size), oy + (c[base + 1] * size))
+                outPath.cubicTo(
+                    ox + (c[base + 2] * size),
+                    oy + (c[base + 3] * size),
+                    ox + (c[base + 4] * size),
+                    oy + (c[base + 5] * size),
+                    ox + (c[base + 6] * size),
+                    oy + (c[base + 7] * size)
+                )
+                i += 1
+        else:
+            val rad = Math.toRadians(rotDeg as f64)
+            val cosA = Math.cos(rad) as f32
+            val sinA = Math.sin(rad) as f32
+            val m00 = cosA * size
+            val m01 = -sinA * size
+            val m10 = sinA * size
+            val m11 = cosA * size
+            val ox = cx - (0.5f * (m00 + m01))
+            val oy = cy - (0.5f * (m10 + m11))
+            var i = 0
+            while i < n:
+                val base = i * 8
+                if i == 0:
+                    val ax = c[base]
+                    val ay = c[base + 1]
+                    outPath.moveTo(ox + (ax * m00) + (ay * m01), oy + (ax * m10) + (ay * m11))
+                val c1x = c[base + 2]
+                val c1y = c[base + 3]
+                val c2x = c[base + 4]
+                val c2y = c[base + 5]
+                val bx = c[base + 6]
+                val by = c[base + 7]
+                outPath.cubicTo(
+                    ox + (c1x * m00) + (c1y * m01),
+                    oy + (c1x * m10) + (c1y * m11),
+                    ox + (c2x * m00) + (c2y * m01),
+                    oy + (c2x * m10) + (c2y * m11),
+                    ox + (bx * m00) + (by * m01),
+                    oy + (bx * m10) + (by * m11)
+                )
+                i += 1
+        outPath.close()
+
+# Decoder for KSHP binary asset:
+# Header: 4B magic "KSHP" + u16 ver + u16 count(35)
+# Dir:    u32 offset + u16 cubicCount + u16 reserved (8B per shape)
+# Data:   cubicCount * 8 little-endian f32 values
+object MaterialShapesLib:
+    # Exact 35 Material 3 Expressive shapes matching MaterialShapes.kt ordering.
+    static const SHAPE_CIRCLE: i32 = 0
+    static const SHAPE_SQUARE: i32 = 1
+    static const SHAPE_SLANTED: i32 = 2
+    static const SHAPE_ARCH: i32 = 3
+    static const SHAPE_FAN: i32 = 4
+    static const SHAPE_ARROW: i32 = 5
+    static const SHAPE_SEMI_CIRCLE: i32 = 6
+    static const SHAPE_OVAL: i32 = 7
+    static const SHAPE_PILL: i32 = 8
+    static const SHAPE_TRIANGLE: i32 = 9
+    static const SHAPE_DIAMOND: i32 = 10
+    static const SHAPE_CLAM_SHELL: i32 = 11
+    static const SHAPE_PENTAGON: i32 = 12
+    static const SHAPE_GEM: i32 = 13
+    static const SHAPE_SUNNY: i32 = 14
+    static const SHAPE_VERY_SUNNY: i32 = 15
+    static const SHAPE_COOKIE_4_SIDED: i32 = 16
+    static const SHAPE_COOKIE_6_SIDED: i32 = 17
+    static const SHAPE_COOKIE_7_SIDED: i32 = 18
+    static const SHAPE_COOKIE_9_SIDED: i32 = 19
+    static const SHAPE_COOKIE_12_SIDED: i32 = 20
+    static const SHAPE_GHOSTISH: i32 = 21
+    static const SHAPE_CLOVER_4_LEAF: i32 = 22
+    static const SHAPE_CLOVER_8_LEAF: i32 = 23
+    static const SHAPE_BURST: i32 = 24
+    static const SHAPE_SOFT_BURST: i32 = 25
+    static const SHAPE_BOOM: i32 = 26
+    static const SHAPE_SOFT_BOOM: i32 = 27
+    static const SHAPE_FLOWER: i32 = 28
+    static const SHAPE_PUFFY: i32 = 29
+    static const SHAPE_PUFFY_DIAMOND: i32 = 30
+    static const SHAPE_PIXEL_CIRCLE: i32 = 31
+    static const SHAPE_PIXEL_TRIANGLE: i32 = 32
+    static const SHAPE_BUN: i32 = 33
+    static const SHAPE_HEART: i32 = 34
+
+    static var cache: [ShapePolygon] = null
+    static var shapeCount: i32 = 35
+    static var rawBytes: [i8] = null
+    static var cachedFallbackCircle: [f32] = null
+
+    static fn readU16Le(data: [i8], off: i32) -> i32:
+        val b0 = ((data[off] as i32) & 0xFF)
+        val b1 = ((data[off + 1] as i32) & 0xFF)
+        return (b0 | (b1 << 8))
+
+    static fn readU32Le(data: [i8], off: i32) -> i32:
+        val b0 = ((data[off] as i32) & 0xFF)
+        val b1 = ((data[off + 1] as i32) & 0xFF)
+        val b2 = ((data[off + 2] as i32) & 0xFF)
+        val b3 = ((data[off + 3] as i32) & 0xFF)
+        return (b0 | (b1 << 8) | (b2 << 16) | (b3 << 24))
+
+    static fn readF32Le(data: [i8], off: i32) -> f32:
+        return Float.intBitsToFloat(readU32Le(data, off))
+
+    static fn fallbackCircleCubics() -> [f32]:
+        if cachedFallbackCircle != null:
+            return cachedFallbackCircle
+        # 4-cubic standard Bezier circle in [0..1]x[0..1]
+        val k = 0.27614237f
+        cachedFallbackCircle = [
+            0.5f, 0.0f, 0.5f + k, 0.0f, 1.0f, 0.5f - k, 1.0f, 0.5f,
+            1.0f, 0.5f, 1.0f, 0.5f + k, 0.5f + k, 1.0f, 0.5f, 1.0f,
+            0.5f, 1.0f, 0.5f - k, 1.0f, 0.0f, 0.5f + k, 0.0f, 0.5f,
+            0.0f, 0.5f, 0.0f, 0.5f - k, 0.5f - k, 0.0f, 0.5f, 0.0f
+        ]
+        return cachedFallbackCircle
+
+    static fn ensureRaw() -> [i8]:
+        if rawBytes == null:
+            rawBytes = PackedAssets.decodeZlibB64(PackedAssets.shapes_z(), PackedAssets.SHAPES_RAW_LEN)
+        return rawBytes
+
+    static fn hasValidHeader(data: [i8]) -> bool:
+        if data == null || data.length < 8:
+            return false
+        val m0 = ((data[0] as i32) & 0xFF)
+        val m1 = ((data[1] as i32) & 0xFF)
+        val m2 = ((data[2] as i32) & 0xFF)
+        val m3 = ((data[3] as i32) & 0xFF)
+        return m0 == 75 && m1 == 83 && m2 == 72 && m3 == 80
+
+    static fn ensureCache() -> void:
+        if cache != null:
+            return
+        val data = ensureRaw()
+        if !hasValidHeader(data):
+            val fb = [ShapePolygon; 35]
+            val circleCubics = fallbackCircleCubics()
+            var i = 0
+            while i < 35:
+                fb[i] = ShapePolygon(i, circleCubics)
+                i += 1
+            shapeCount = 35
+            cache = fb
+            return
+        val cnt = readU16Le(data, 6)
+        shapeCount = cnt > 0 ? cnt : 35
+        cache = [ShapePolygon; shapeCount]
+
+    static fn count() -> i32:
+        ensureCache()
+        return shapeCount
+
+    static fn get(shapeId: i32) -> ShapePolygon:
+        ensureCache()
+        val id = shapeId < 0 ? 0 : (shapeId >= shapeCount ? 0 : shapeId)
+        val existing = cache[id]
+        if existing != null:
+            return existing
+        val data = ensureRaw()
+        if !hasValidHeader(data):
+            val fb = ShapePolygon(id, fallbackCircleCubics())
+            cache[id] = fb
+            return fb
+        val dirOff = 8 + (id * 8)
+        if dirOff + 8 > data.length:
+            val fb = ShapePolygon(id, fallbackCircleCubics())
+            cache[id] = fb
+            return fb
+        val dataOff = readU32Le(data, dirOff)
+        val numCubics = readU16Le(data, dirOff + 4)
+        val floatCount = numCubics * 8
+        val byteLen = floatCount * 4
+        if numCubics <= 0 || dataOff < 0 || dataOff + byteLen > data.length:
+            val fb = ShapePolygon(id, fallbackCircleCubics())
+            cache[id] = fb
+            return fb
+        val cubics = [f32; floatCount]
+        var i = 0
+        var off = dataOff
+        while i < floatCount:
+            cubics[i] = readF32Le(data, off)
+            i += 1
+            off += 4
+        val poly = ShapePolygon(id, cubics)
+        cache[id] = poly
+        return poly
+
+    static fn writePath(shapeId: i32, outPath: Path, cx: f32, cy: f32, size: f32, rotDeg: f32) -> void:
+        get(shapeId).writePath(outPath, cx, cy, size, rotDeg)
+
+    static fn draw(shapeId: i32, canvas: Canvas, cx: f32, cy: f32, size: f32, rotDeg: f32, paint: Paint) -> void:
+        get(shapeId).draw(canvas, cx, cy, size, rotDeg, paint)
+
+    static fn nameOf(shapeId: i32) -> String:
+        val name = when shapeId:
+            SHAPE_CIRCLE -> "Circle"
+            SHAPE_SQUARE -> "Square"
+            SHAPE_SLANTED -> "Slanted"
+            SHAPE_ARCH -> "Arch"
+            SHAPE_FAN -> "Fan"
+            SHAPE_ARROW -> "Arrow"
+            SHAPE_SEMI_CIRCLE -> "SemiCircle"
+            SHAPE_OVAL -> "Oval"
+            SHAPE_PILL -> "Pill"
+            SHAPE_TRIANGLE -> "Triangle"
+            SHAPE_DIAMOND -> "Diamond"
+            SHAPE_CLAM_SHELL -> "ClamShell"
+            SHAPE_PENTAGON -> "Pentagon"
+            SHAPE_GEM -> "Gem"
+            SHAPE_SUNNY -> "Sunny"
+            SHAPE_VERY_SUNNY -> "VerySunny"
+            SHAPE_COOKIE_4_SIDED -> "Cookie4Sided"
+            SHAPE_COOKIE_6_SIDED -> "Cookie6Sided"
+            SHAPE_COOKIE_7_SIDED -> "Cookie7Sided"
+            SHAPE_COOKIE_9_SIDED -> "Cookie9Sided"
+            SHAPE_COOKIE_12_SIDED -> "Cookie12Sided"
+            SHAPE_GHOSTISH -> "Ghostish"
+            SHAPE_CLOVER_4_LEAF -> "Clover4Leaf"
+            SHAPE_CLOVER_8_LEAF -> "Clover8Leaf"
+            SHAPE_BURST -> "Burst"
+            SHAPE_SOFT_BURST -> "SoftBurst"
+            SHAPE_BOOM -> "Boom"
+            SHAPE_SOFT_BOOM -> "SoftBoom"
+            SHAPE_FLOWER -> "Flower"
+            SHAPE_PUFFY -> "Puffy"
+            SHAPE_PUFFY_DIAMOND -> "PuffyDiamond"
+            SHAPE_PIXEL_CIRCLE -> "PixelCircle"
+            SHAPE_PIXEL_TRIANGLE -> "PixelTriangle"
+            SHAPE_BUN -> "Bun"
+            SHAPE_HEART -> "Heart"
+            else -> "Circle"
+        return name

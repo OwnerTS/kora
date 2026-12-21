@@ -1,0 +1,249 @@
+package kora.text
+
+import:
+    android:
+        graphics: Canvas, Paint, RectF, Typeface
+        text:
+            SpannableStringBuilder, Spanned, TextPaint
+            style: AbsoluteSizeSpan, BackgroundColorSpan, ClickableSpan, ForegroundColorSpan, MetricAffectingSpan, ReplacementSpan, StrikethroughSpan, StyleSpan, UnderlineSpan
+        view.View
+    java.lang: CharSequence, Math
+    kora.tokens.TypeScale
+
+interface LinkClickHandler:
+    fn onLinkClick(linkId: i32) -> void
+
+class KoraMetricSpan extends MetricAffectingSpan:
+    var letterSpacingEm: f32 = 0.0f
+    var hasLetterSpacing: bool = false
+    var baselineShift: f32 = 0.0f
+    var hasBaselineShift: bool = false
+    var fontWeight: i32 = 400
+    var hasWeight: bool = false
+    var varFontSettings: String = null
+
+    init(spec: SpanSpec):
+        if spec != null:
+            hasLetterSpacing = spec.hasLetterSpacing()
+            letterSpacingEm = spec.letterSpacingEm
+            hasBaselineShift = spec.hasBaselineShift()
+            baselineShift = spec.baselineShift
+            hasWeight = spec.hasWeight()
+            fontWeight = spec.fontWeight
+            varFontSettings = spec.buildVarFontSettings()
+
+    fn applyTo(tp: TextPaint) -> void:
+        if tp == null:
+            return
+        if hasLetterSpacing:
+            tp.setLetterSpacing(letterSpacingEm)
+        if hasWeight:
+            val cur = tp.getTypeface()
+            val italic = cur != null && cur.isItalic()
+            if !italic && TypeScale.hasSharedVariableFonts():
+                val szSp = tp.getTextSize() > 0.0f ? 16.0f : 16.0f
+                tp.setTypeface(TypeScale.resolveTypeface(fontWeight, 0.0f, szSp, "sans-serif"))
+            else:
+                val base = cur != null ? cur : Typeface.DEFAULT
+                tp.setTypeface(Typeface.create(base, fontWeight, italic))
+        if varFontSettings != null && !TypeScale.hasSharedVariableFonts():
+            try:
+                tp.setFontVariationSettings(varFontSettings)
+            catch e:
+                tp.setFontVariationSettings(null)
+        if hasBaselineShift:
+            val shiftPx = tp.ascent() * baselineShift
+            tp.baselineShift = tp.baselineShift + (shiftPx as i32)
+
+    override fn updateMeasureState(tp: TextPaint) -> void:
+        applyTo(tp)
+
+    override fn updateDrawState(tp: TextPaint) -> void:
+        applyTo(tp)
+
+class KoraLinkSpan extends ClickableSpan:
+    var linkId: i32 = 0
+    var color: i32 = 0xFF6750A4
+    var underline: bool = true
+    var handler: LinkClickHandler = null
+
+    init(linkId: i32, color: i32, underline: bool, handler: LinkClickHandler):
+        self.linkId = linkId
+        self.color = color
+        self.underline = underline
+        self.handler = handler
+
+    override fn onClick(widget: View) -> void:
+        if handler != null:
+            handler.onLinkClick(linkId)
+
+    override fn updateDrawState(ds: TextPaint) -> void:
+        if ds == null:
+            return
+        ds.setColor(color)
+        ds.setUnderlineText(underline)
+
+class KoraPillSpan extends ReplacementSpan:
+    var bgColor: i32 = 0xFFEADDFF
+    var fgColor: i32 = 0xFF21005D
+    var radiusPx: f32 = 12.0f
+    var padHPx: f32 = 12.0f
+    var padVPx: f32 = 4.0f
+    var rect: RectF
+
+    init(bgColor: i32, fgColor: i32, radiusPx: f32, padHPx: f32, padVPx: f32):
+        self.bgColor = bgColor
+        self.fgColor = fgColor
+        self.radiusPx = radiusPx
+        self.padHPx = padHPx
+        self.padVPx = padVPx
+        self.rect = RectF()
+
+    override fn getSize(paint: Paint, text: CharSequence, start: i32, end: i32, fm: Paint.FontMetricsInt) -> i32:
+        if paint == null || text == null:
+            return 0
+        val textW = paint.measureText(text, start, end)
+        return Math.ceil((textW + (padHPx * 2.0f)) as f64) as i32
+
+    override fn draw(
+        canvas: Canvas,
+        text: CharSequence,
+        start: i32,
+        end: i32,
+        x: f32,
+        top: i32,
+        y: i32,
+        bottom: i32,
+        paint: Paint
+    ) -> void:
+        if canvas == null || paint == null || text == null:
+            return
+        val textW = paint.measureText(text, start, end)
+        val oldColor = paint.getColor()
+        val oldStyle = paint.getStyle()
+        val fm = paint.getFontMetrics()
+        val pillTop = (y as f32) + fm.ascent - padVPx
+        val pillBot = (y as f32) + fm.descent + padVPx
+        rect.set(x, pillTop, x + textW + (padHPx * 2.0f), pillBot)
+        paint.setStyle(Paint.Style.FILL)
+        paint.setColor(bgColor)
+        canvas.drawRoundRect(rect, radiusPx, radiusPx, paint)
+        paint.setColor(fgColor)
+        canvas.drawText(text, start, end, x + padHPx, y as f32, paint)
+        paint.setColor(oldColor)
+        paint.setStyle(oldStyle)
+
+class RichTextBuilder:
+    var builder: SpannableStringBuilder
+    var density: f32 = 1.0f
+    var fontScale: f32 = 1.0f
+
+    init(density: f32, fontScale: f32):
+        self.builder = SpannableStringBuilder()
+        self.density = density > 0.0f ? density : 1.0f
+        self.fontScale = fontScale > 0.0f ? fontScale : 1.0f
+
+    static fn create(density: f32, fontScale: f32) -> RichTextBuilder:
+        return RichTextBuilder(density, fontScale)
+
+    fn length() -> i32 = builder.length()
+
+    fn append(text: String) -> RichTextBuilder:
+        if text != null:
+            builder.append(text)
+        return self
+
+    fn appendLine(text: String) -> RichTextBuilder:
+        if text != null:
+            builder.append(text)
+        builder.append("\n")
+        return self
+
+    fn appendStyled(text: String, spec: SpanSpec) -> RichTextBuilder:
+        if text == null || text.length() == 0:
+            return self
+        val start = builder.length()
+        builder.append(text)
+        val end = builder.length()
+        if spec == null:
+            return self
+        val spanFlags = Spanned.SPAN_EXCLUSIVE_EXCLUSIVE
+        if spec.hasPillBg():
+            val fg = spec.hasColor() ? spec.color : 0xFF1D1B20
+            val radPx = spec.pillRadiusDp * density
+            val padHPx = spec.pillPadHDp * density
+            val padVPx = 2.0f * density
+            builder.setSpan(KoraPillSpan(spec.bgColor, fg, radPx, padHPx, padVPx), start, end, spanFlags)
+        else:
+            if spec.hasColor():
+                builder.setSpan(ForegroundColorSpan(spec.color), start, end, spanFlags)
+            if spec.hasBgColor():
+                builder.setSpan(BackgroundColorSpan(spec.bgColor), start, end, spanFlags)
+        if spec.isBold() && spec.isItalic():
+            builder.setSpan(StyleSpan(Typeface.BOLD_ITALIC), start, end, spanFlags)
+        elif spec.isBold():
+            builder.setSpan(StyleSpan(Typeface.BOLD), start, end, spanFlags)
+        elif spec.isItalic():
+            builder.setSpan(StyleSpan(Typeface.ITALIC), start, end, spanFlags)
+        if spec.isUnderline():
+            builder.setSpan(UnderlineSpan(), start, end, spanFlags)
+        if spec.isStrikethrough():
+            builder.setSpan(StrikethroughSpan(), start, end, spanFlags)
+        if spec.hasSizeSp():
+            val px = Math.round((spec.sizeSp * density * fontScale) as f64) as i32
+            builder.setSpan(AbsoluteSizeSpan(px, false), start, end, spanFlags)
+        if spec.needsMetricSpan():
+            builder.setSpan(KoraMetricSpan(spec), start, end, spanFlags)
+        if spec.hasLink():
+            val linkColor = spec.hasColor() ? spec.color : 0xFF6750A4
+            builder.setSpan(KoraLinkSpan(spec.linkId, linkColor, spec.isUnderline(), null), start, end, spanFlags)
+        return self
+
+    fn appendLink(text: String, linkId: i32, color: i32) -> RichTextBuilder:
+        return appendLinkWithHandler(text, linkId, color, null)
+
+    fn appendLinkWithHandler(text: String, linkId: i32, color: i32, handler: LinkClickHandler) -> RichTextBuilder:
+        if text == null || text.length() == 0:
+            return self
+        val start = builder.length()
+        builder.append(text)
+        val end = builder.length()
+        builder.setSpan(KoraLinkSpan(linkId, color, true, handler), start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+        return self
+
+    fn appendPill(text: String, bgColor: i32, textColor: i32, radiusDp: f32) -> RichTextBuilder:
+        if text == null || text.length() == 0:
+            return self
+        val start = builder.length()
+        builder.append(text)
+        val end = builder.length()
+        builder.setSpan(
+            KoraPillSpan(bgColor, textColor, radiusDp * density, 6.0f * density, 2.0f * density),
+            start,
+            end,
+            Spanned.SPAN_EXCLUSIVE_EXCLUSIVE
+        )
+        return self
+
+    fn appendBullet(text: String, shapeId: i32, bulletColor: i32, sizeDp: f32) -> RichTextBuilder:
+        return appendBulletStyled(text, shapeId, bulletColor, sizeDp, sizeDp, null)
+
+    fn appendBulletStyled(text: String, shapeId: i32, bulletColor: i32, sizeDp: f32, gapDp: f32, spec: SpanSpec) -> RichTextBuilder:
+        if text == null:
+            return self
+        if builder.length() > 0:
+            val lastChar = builder.charAt(builder.length() - 1)
+            if lastChar != '\n':
+                builder.append("\n")
+        val start = builder.length()
+        if spec != null:
+            appendStyled(text, spec)
+        else:
+            builder.append(text)
+        val end = builder.length()
+        if end > start:
+            val span = ShapeBulletSpan(shapeId, bulletColor, sizeDp * density, gapDp * density)
+            builder.setSpan(span, start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+        return self
+
+    fn build() -> SpannableStringBuilder = builder

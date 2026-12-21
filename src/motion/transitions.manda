@@ -1,0 +1,857 @@
+package kora.motion
+
+import:
+    java.lang.Math
+
+# Enter/exit transitions, crossfade math, infinite transitions, and shared-element
+# bounds interpolation for Kora MD3e.
+# Zero-dependency package kora.motion (no kora.core or kora.tokens imports).
+
+class TransitionSpec:
+    static const EASE_LINEAR: i32 = 0
+    static const EASE_EMPHASIZED: i32 = 1
+    static const EASE_EMPHASIZED_ACCEL: i32 = 2
+    static const EASE_EMPHASIZED_DECEL: i32 = 3
+    static const EASE_STANDARD: i32 = 4
+    static const EASE_STANDARD_ACCEL: i32 = 5
+    static const EASE_STANDARD_DECEL: i32 = 6
+    static const EASE_FAST_OUT_SLOW_IN: i32 = 7
+
+    static const DEFAULT_DURATION_SHORT_MS: i32 = 150
+    static const DEFAULT_DURATION_MEDIUM_MS: i32 = 300
+    static const DEFAULT_SPATIAL_DAMPING: f32 = 0.8f
+    static const DEFAULT_SPATIAL_STIFFNESS: f32 = 380.0f
+
+    var hasFade: bool = false
+    var fadeFrom: f32 = 1.0f
+    var fadeTo: f32 = 1.0f
+
+    var hasSlideX: bool = false
+    var slideXFrom: f32 = 0.0f
+    var slideXTo: f32 = 0.0f
+
+    var hasSlideY: bool = false
+    var slideYFrom: f32 = 0.0f
+    var slideYTo: f32 = 0.0f
+
+    var hasScale: bool = false
+    var scaleFrom: f32 = 1.0f
+    var scaleTo: f32 = 1.0f
+
+    var hasExpandHeight: bool = false
+    var expandHeightFrom: f32 = 1.0f
+    var expandHeightTo: f32 = 1.0f
+
+    var hasExpandWidth: bool = false
+    var expandWidthFrom: f32 = 1.0f
+    var expandWidthTo: f32 = 1.0f
+
+    var useSpring: bool = false
+    var durationMs: i32 = 300
+    var delayMs: i32 = 0
+    var damping: f32 = 0.8f
+    var stiffness: f32 = 380.0f
+    var easingKind: i32 = 1
+
+    static fn applyEasing(kind: i32, t: f32) -> f32:
+        val p = t < 0.0f ? 0.0f : (t > 1.0f ? 1.0f : t)
+        val out = when kind:
+            EASE_LINEAR -> Easing.linear(p)
+            EASE_EMPHASIZED -> Easing.emphasized(p)
+            EASE_EMPHASIZED_ACCEL -> Easing.emphasizedAccelerate(p)
+            EASE_EMPHASIZED_DECEL -> Easing.emphasizedDecelerate(p)
+            EASE_STANDARD -> Easing.standard(p)
+            EASE_STANDARD_ACCEL -> Easing.standardAccelerate(p)
+            EASE_STANDARD_DECEL -> Easing.standardDecelerate(p)
+            EASE_FAST_OUT_SLOW_IN -> Easing.fastOutSlowIn(p)
+            else -> Easing.emphasized(p)
+        return out
+
+    static fn none() -> TransitionSpec:
+        val s = TransitionSpec()
+        s.durationMs = 0
+        s.easingKind = TransitionSpec.EASE_LINEAR
+        return s
+
+    static fn fadeIn(initialAlpha: f32 = 0.0f, durationMs: i32 = TransitionSpec.DEFAULT_DURATION_SHORT_MS, easingKind: i32 = TransitionSpec.EASE_STANDARD_DECEL) -> TransitionSpec:
+        val s = TransitionSpec()
+        s.hasFade = true
+        s.fadeFrom = initialAlpha
+        s.fadeTo = 1.0f
+        s.useSpring = false
+        s.durationMs = durationMs > 0 ? durationMs : 1
+        s.easingKind = easingKind
+        return s
+
+    static fn fadeOut(targetAlpha: f32 = 0.0f, durationMs: i32 = TransitionSpec.DEFAULT_DURATION_SHORT_MS, easingKind: i32 = TransitionSpec.EASE_STANDARD_ACCEL) -> TransitionSpec:
+        val s = TransitionSpec()
+        s.hasFade = true
+        s.fadeFrom = 1.0f
+        s.fadeTo = targetAlpha
+        s.useSpring = false
+        s.durationMs = durationMs > 0 ? durationMs : 1
+        s.easingKind = easingKind
+        return s
+
+    static fn slideInHoriz(initialOffsetFrac: f32 = -0.5f, damping: f32 = TransitionSpec.DEFAULT_SPATIAL_DAMPING, stiffness: f32 = TransitionSpec.DEFAULT_SPATIAL_STIFFNESS) -> TransitionSpec:
+        val s = TransitionSpec()
+        s.hasSlideX = true
+        s.slideXFrom = initialOffsetFrac
+        s.slideXTo = 0.0f
+        s.useSpring = true
+        s.damping = damping
+        s.stiffness = stiffness
+        s.easingKind = TransitionSpec.EASE_EMPHASIZED_DECEL
+        return s
+
+    static fn slideOutHoriz(targetOffsetFrac: f32 = -0.5f, damping: f32 = TransitionSpec.DEFAULT_SPATIAL_DAMPING, stiffness: f32 = TransitionSpec.DEFAULT_SPATIAL_STIFFNESS) -> TransitionSpec:
+        val s = TransitionSpec()
+        s.hasSlideX = true
+        s.slideXFrom = 0.0f
+        s.slideXTo = targetOffsetFrac
+        s.useSpring = true
+        s.damping = damping
+        s.stiffness = stiffness
+        s.easingKind = TransitionSpec.EASE_EMPHASIZED_ACCEL
+        return s
+
+    static fn slideInVert(initialOffsetFrac: f32 = 0.5f, damping: f32 = TransitionSpec.DEFAULT_SPATIAL_DAMPING, stiffness: f32 = TransitionSpec.DEFAULT_SPATIAL_STIFFNESS) -> TransitionSpec:
+        val s = TransitionSpec()
+        s.hasSlideY = true
+        s.slideYFrom = initialOffsetFrac
+        s.slideYTo = 0.0f
+        s.useSpring = true
+        s.damping = damping
+        s.stiffness = stiffness
+        s.easingKind = TransitionSpec.EASE_EMPHASIZED_DECEL
+        return s
+
+    static fn slideOutVert(targetOffsetFrac: f32 = 0.5f, damping: f32 = TransitionSpec.DEFAULT_SPATIAL_DAMPING, stiffness: f32 = TransitionSpec.DEFAULT_SPATIAL_STIFFNESS) -> TransitionSpec:
+        val s = TransitionSpec()
+        s.hasSlideY = true
+        s.slideYFrom = 0.0f
+        s.slideYTo = targetOffsetFrac
+        s.useSpring = true
+        s.damping = damping
+        s.stiffness = stiffness
+        s.easingKind = TransitionSpec.EASE_EMPHASIZED_ACCEL
+        return s
+
+    static fn scaleIn(initialScale: f32 = 0.8f, damping: f32 = TransitionSpec.DEFAULT_SPATIAL_DAMPING, stiffness: f32 = TransitionSpec.DEFAULT_SPATIAL_STIFFNESS) -> TransitionSpec:
+        val s = TransitionSpec()
+        s.hasScale = true
+        s.scaleFrom = initialScale
+        s.scaleTo = 1.0f
+        s.useSpring = true
+        s.damping = damping
+        s.stiffness = stiffness
+        s.easingKind = TransitionSpec.EASE_EMPHASIZED_DECEL
+        return s
+
+    static fn scaleOut(targetScale: f32 = 0.8f, damping: f32 = TransitionSpec.DEFAULT_SPATIAL_DAMPING, stiffness: f32 = TransitionSpec.DEFAULT_SPATIAL_STIFFNESS) -> TransitionSpec:
+        val s = TransitionSpec()
+        s.hasScale = true
+        s.scaleFrom = 1.0f
+        s.scaleTo = targetScale
+        s.useSpring = true
+        s.damping = damping
+        s.stiffness = stiffness
+        s.easingKind = TransitionSpec.EASE_EMPHASIZED_ACCEL
+        return s
+
+    static fn expandVert(initialHeightFrac: f32 = 0.0f, damping: f32 = TransitionSpec.DEFAULT_SPATIAL_DAMPING, stiffness: f32 = TransitionSpec.DEFAULT_SPATIAL_STIFFNESS) -> TransitionSpec:
+        val s = TransitionSpec()
+        s.hasExpandHeight = true
+        s.expandHeightFrom = initialHeightFrac
+        s.expandHeightTo = 1.0f
+        s.useSpring = true
+        s.damping = damping
+        s.stiffness = stiffness
+        s.easingKind = TransitionSpec.EASE_EMPHASIZED_DECEL
+        return s
+
+    static fn shrinkVert(targetHeightFrac: f32 = 0.0f, damping: f32 = TransitionSpec.DEFAULT_SPATIAL_DAMPING, stiffness: f32 = TransitionSpec.DEFAULT_SPATIAL_STIFFNESS) -> TransitionSpec:
+        val s = TransitionSpec()
+        s.hasExpandHeight = true
+        s.expandHeightFrom = 1.0f
+        s.expandHeightTo = targetHeightFrac
+        s.useSpring = true
+        s.damping = damping
+        s.stiffness = stiffness
+        s.easingKind = TransitionSpec.EASE_EMPHASIZED_ACCEL
+        return s
+
+    static fn expandHoriz(initialWidthFrac: f32 = 0.0f, damping: f32 = TransitionSpec.DEFAULT_SPATIAL_DAMPING, stiffness: f32 = TransitionSpec.DEFAULT_SPATIAL_STIFFNESS) -> TransitionSpec:
+        val s = TransitionSpec()
+        s.hasExpandWidth = true
+        s.expandWidthFrom = initialWidthFrac
+        s.expandWidthTo = 1.0f
+        s.useSpring = true
+        s.damping = damping
+        s.stiffness = stiffness
+        s.easingKind = TransitionSpec.EASE_EMPHASIZED_DECEL
+        return s
+
+    static fn shrinkHoriz(targetWidthFrac: f32 = 0.0f, damping: f32 = TransitionSpec.DEFAULT_SPATIAL_DAMPING, stiffness: f32 = TransitionSpec.DEFAULT_SPATIAL_STIFFNESS) -> TransitionSpec:
+        val s = TransitionSpec()
+        s.hasExpandWidth = true
+        s.expandWidthFrom = 1.0f
+        s.expandWidthTo = targetWidthFrac
+        s.useSpring = true
+        s.damping = damping
+        s.stiffness = stiffness
+        s.easingKind = TransitionSpec.EASE_EMPHASIZED_ACCEL
+        return s
+
+    # Merges two specs with `b` overriding any channel it explicitly defines,
+    # matching EnterTransition.plus / ExitTransition.plus semantics.
+    static fn combine(a: TransitionSpec, b: TransitionSpec) -> TransitionSpec:
+        if a == null && b == null:
+            return TransitionSpec.none()
+        if a == null:
+            return b.copy()
+        if b == null:
+            return a.copy()
+        val out = a.copy()
+        if b.hasFade:
+            out.hasFade = true
+            out.fadeFrom = b.fadeFrom
+            out.fadeTo = b.fadeTo
+        if b.hasSlideX:
+            out.hasSlideX = true
+            out.slideXFrom = b.slideXFrom
+            out.slideXTo = b.slideXTo
+        if b.hasSlideY:
+            out.hasSlideY = true
+            out.slideYFrom = b.slideYFrom
+            out.slideYTo = b.slideYTo
+        if b.hasScale:
+            out.hasScale = true
+            out.scaleFrom = b.scaleFrom
+            out.scaleTo = b.scaleTo
+        if b.hasExpandHeight:
+            out.hasExpandHeight = true
+            out.expandHeightFrom = b.expandHeightFrom
+            out.expandHeightTo = b.expandHeightTo
+        if b.hasExpandWidth:
+            out.hasExpandWidth = true
+            out.expandWidthFrom = b.expandWidthFrom
+            out.expandWidthTo = b.expandWidthTo
+        if b.useSpring:
+            out.useSpring = true
+            out.damping = b.damping
+            out.stiffness = b.stiffness
+        elif !a.useSpring:
+            out.durationMs = b.durationMs > a.durationMs ? b.durationMs : a.durationMs
+            if b.hasFade || b.hasSlideX || b.hasSlideY || b.hasScale || b.hasExpandHeight || b.hasExpandWidth:
+                out.easingKind = b.easingKind
+        if b.delayMs > out.delayMs:
+            out.delayMs = b.delayMs
+        return out
+
+    fn copy() -> TransitionSpec:
+        val s = TransitionSpec()
+        s.hasFade = self.hasFade
+        s.fadeFrom = self.fadeFrom
+        s.fadeTo = self.fadeTo
+        s.hasSlideX = self.hasSlideX
+        s.slideXFrom = self.slideXFrom
+        s.slideXTo = self.slideXTo
+        s.hasSlideY = self.hasSlideY
+        s.slideYFrom = self.slideYFrom
+        s.slideYTo = self.slideYTo
+        s.hasScale = self.hasScale
+        s.scaleFrom = self.scaleFrom
+        s.scaleTo = self.scaleTo
+        s.hasExpandHeight = self.hasExpandHeight
+        s.expandHeightFrom = self.expandHeightFrom
+        s.expandHeightTo = self.expandHeightTo
+        s.hasExpandWidth = self.hasExpandWidth
+        s.expandWidthFrom = self.expandWidthFrom
+        s.expandWidthTo = self.expandWidthTo
+        s.useSpring = self.useSpring
+        s.durationMs = self.durationMs
+        s.delayMs = self.delayMs
+        s.damping = self.damping
+        s.stiffness = self.stiffness
+        s.easingKind = self.easingKind
+        return s
+
+    fn andWith(other: TransitionSpec) -> TransitionSpec = TransitionSpec.combine(self, other)
+
+    fn withSpring(dampingRatio: f32, stiffnessVal: f32) -> TransitionSpec:
+        val s = self.copy()
+        s.useSpring = true
+        s.damping = dampingRatio
+        s.stiffness = stiffnessVal
+        return s
+
+    fn withDuration(ms: i32, easing: i32 = TransitionSpec.EASE_EMPHASIZED, delay: i32 = 0) -> TransitionSpec:
+        val s = self.copy()
+        s.useSpring = false
+        s.durationMs = ms > 0 ? ms : 1
+        s.easingKind = easing
+        s.delayMs = delay >= 0 ? delay : 0
+        return s
+
+    fn evalEase(t: f32) -> f32 = TransitionSpec.applyEasing(self.easingKind, t)
+
+class TransitionSample:
+    var alpha: f32 = 1.0f
+    var scaleX: f32 = 1.0f
+    var scaleY: f32 = 1.0f
+    var transX: f32 = 0.0f
+    var transY: f32 = 0.0f
+    var sizeFrac: f32 = 1.0f
+    var widthFrac: f32 = 1.0f
+
+    fn reset() -> void:
+        self.alpha = 1.0f
+        self.scaleX = 1.0f
+        self.scaleY = 1.0f
+        self.transX = 0.0f
+        self.transY = 0.0f
+        self.sizeFrac = 1.0f
+        self.widthFrac = 1.0f
+
+    fn copyFrom(other: TransitionSample) -> void:
+        if other == null:
+            return
+        self.alpha = other.alpha
+        self.scaleX = other.scaleX
+        self.scaleY = other.scaleY
+        self.transX = other.transX
+        self.transY = other.transY
+        self.sizeFrac = other.sizeFrac
+        self.widthFrac = other.widthFrac
+
+object TransitionMath:
+    static fn clamp01(t: f32) -> f32:
+        if !(t > 0.0f):
+            return 0.0f
+        return t >= 1.0f ? 1.0f : t
+
+    static fn lerp(a: f32, b: f32, t: f32) -> f32 = a + ((b - a) * t)
+
+    static fn evalSample(spec: TransitionSpec, progress: f32, widthPx: f32, heightPx: f32, out: TransitionSample) -> TransitionSample:
+        val sample = out != null ? out : TransitionSample()
+        sample.reset()
+        if spec == null:
+            return sample
+        # Keep spring progress unclamped so expressive overshoot propagates to scale/slide.
+        val p = spec.useSpring ? progress : spec.evalEase(progress)
+        if spec.hasFade:
+            sample.alpha = clamp01(lerp(spec.fadeFrom, spec.fadeTo, p))
+        if spec.hasSlideX:
+            sample.transX = lerp(spec.slideXFrom, spec.slideXTo, p) * widthPx
+        if spec.hasSlideY:
+            sample.transY = lerp(spec.slideYFrom, spec.slideYTo, p) * heightPx
+        if spec.hasScale:
+            val sc = lerp(spec.scaleFrom, spec.scaleTo, p)
+            val safeSc = sc < 0.0f ? 0.0f : sc
+            sample.scaleX = safeSc
+            sample.scaleY = safeSc
+        if spec.hasExpandHeight:
+            val hf = lerp(spec.expandHeightFrom, spec.expandHeightTo, p)
+            sample.sizeFrac = hf < 0.0f ? 0.0f : hf
+        if spec.hasExpandWidth:
+            val wf = lerp(spec.expandWidthFrom, spec.expandWidthTo, p)
+            sample.widthFrac = wf < 0.0f ? 0.0f : wf
+        return sample
+
+    static fn evalEnter(spec: TransitionSpec, progress: f32, widthPx: f32, heightPx: f32, out: TransitionSample) -> TransitionSample:
+        return evalSample(spec, progress, widthPx, heightPx, out)
+
+    static fn evalExit(spec: TransitionSpec, progress: f32, widthPx: f32, heightPx: f32, out: TransitionSample) -> TransitionSample:
+        return evalSample(spec, progress, widthPx, heightPx, out)
+
+    static fn evalSpringProgressAtMs(spec: TransitionSpec, elapsedMs: f32) -> f32:
+        val activeMs = elapsedMs - (spec.delayMs as f32)
+        if !(activeMs > 0.0f):
+            return 0.0f
+        val st = SpringMath.stepSeconds(0.0f, 0.0f, 1.0f, spec.stiffness, spec.damping, activeMs / 1000.0f)
+        if SpringMath.isAtRest(st.value, st.velocity, 1.0f, SpringMath.VALUE_EPSILON, SpringMath.VELOCITY_EPSILON):
+            return 1.0f
+        return st.value
+
+    static fn evalEnterAtMs(spec: TransitionSpec, elapsedMs: f32, widthPx: f32, heightPx: f32, out: TransitionSample) -> TransitionSample:
+        if spec == null:
+            val sample = out != null ? out : TransitionSample()
+            sample.reset()
+            return sample
+        if spec.useSpring:
+            val p = evalSpringProgressAtMs(spec, elapsedMs)
+            return evalSample(spec, p, widthPx, heightPx, out)
+        val dur = spec.durationMs > 0 ? (spec.durationMs as f32) : 1.0f
+        val local = clamp01((elapsedMs - (spec.delayMs as f32)) / dur)
+        return evalSample(spec, local, widthPx, heightPx, out)
+
+    static fn evalExitAtMs(spec: TransitionSpec, elapsedMs: f32, widthPx: f32, heightPx: f32, out: TransitionSample) -> TransitionSample:
+        if spec == null:
+            val sample = out != null ? out : TransitionSample()
+            sample.reset()
+            return sample
+        if spec.useSpring:
+            val p = evalSpringProgressAtMs(spec, elapsedMs)
+            return evalSample(spec, p, widthPx, heightPx, out)
+        val dur = spec.durationMs > 0 ? (spec.durationMs as f32) : 1.0f
+        val local = clamp01((elapsedMs - (spec.delayMs as f32)) / dur)
+        return evalSample(spec, local, widthPx, heightPx, out)
+
+    # Compose Crossfade defaults to FastOutSlowInEasing tween.
+    static fn crossfadeAlphaIn(t: f32) -> f32 = Easing.fastOutSlowIn(clamp01(t))
+
+    static fn crossfadeAlphaOut(t: f32) -> f32 = 1.0f - Easing.fastOutSlowIn(clamp01(t))
+
+    # Compose AnimatedContent default scale-in starts at 0.92.
+    static fn contentTransformScaleIn(t: f32, initialScale: f32 = 0.92f) -> f32:
+        val p = Easing.emphasizedDecelerate(clamp01(t))
+        return lerp(initialScale, 1.0f, p)
+
+    static fn interpolateBounds(x0: f32, y0: f32, w0: f32, h0: f32, x1: f32, y1: f32, w1: f32, h1: f32, t: f32, outRect: [f32]) -> [f32]:
+        val rect = (outRect != null && outRect.length >= 4) ? outRect : [f32; 4]
+        val w = lerp(w0, w1, t)
+        val h = lerp(h0, h1, t)
+        rect[0] = lerp(x0, x1, t)
+        rect[1] = lerp(y0, y1, t)
+        rect[2] = w < 0.0f ? 0.0f : w
+        rect[3] = h < 0.0f ? 0.0f : h
+        return rect
+
+    static fn clampByte(v: i32) -> i32 = v < 0 ? 0 : (v > 255 ? 255 : v)
+
+    # Self-contained ARGB linear interpolation so kora.motion stays independent of kora.tokens.
+    static fn lerpArgb(colorA: i32, colorB: i32, t: f32) -> i32:
+        val f = clamp01(t)
+        val inv = 1.0f - f
+        val aa = ((colorA >>> 24) & 0xFF) as f32
+        val ar = ((colorA >>> 16) & 0xFF) as f32
+        val ag = ((colorA >>> 8) & 0xFF) as f32
+        val ab = (colorA & 0xFF) as f32
+        val ba = ((colorB >>> 24) & 0xFF) as f32
+        val br = ((colorB >>> 16) & 0xFF) as f32
+        val bg = ((colorB >>> 8) & 0xFF) as f32
+        val bb = (colorB & 0xFF) as f32
+        val oa = clampByte((((aa * inv) + (ba * f)) + 0.5f) as i32)
+        val orv = clampByte((((ar * inv) + (br * f)) + 0.5f) as i32)
+        val og = clampByte((((ag * inv) + (bg * f)) + 0.5f) as i32)
+        val ob = clampByte((((ab * inv) + (bb * f)) + 0.5f) as i32)
+        return ((oa << 24) | (orv << 16) | (og << 8) | ob)
+
+@kora_state
+class InfiniteTrack:
+    static const REPEAT_RESTART: i32 = 0
+    static const REPEAT_REVERSE: i32 = 1
+
+    static const KIND_FLOAT: i32 = 0
+    static const KIND_COLOR: i32 = 1
+
+    var id: i32 = -1
+    var kind: i32 = 0
+    var fromValue: f32 = 0.0f
+    var toValue: f32 = 1.0f
+    var fromColor: i32 = 0
+    var toColor: i32 = 0
+    var durationSec: f32 = 1.0f
+    var delaySec: f32 = 0.0f
+    var repeatMode: i32 = 1
+    var easingKind: i32 = 0
+    var elapsedSec: f64 = 0.0
+    var currentProgress: f32 = 0.0f
+    var currentValue: f32 = 0.0f
+    var currentColor: i32 = 0
+    var active: bool = true
+    var reverseDir: bool = false
+
+    static fn createFloat(id: i32, fromVal: f32, toVal: f32, durationMs: i32, repeatMode: i32 = InfiniteTrack.REPEAT_REVERSE, easingKind: i32 = TransitionSpec.EASE_LINEAR, delayMs: i32 = 0) -> InfiniteTrack:
+        val tr = InfiniteTrack()
+        tr.id = id
+        tr.kind = InfiniteTrack.KIND_FLOAT
+        tr.fromValue = fromVal
+        tr.toValue = toVal
+        tr.currentValue = fromVal
+        tr.durationSec = durationMs > 0 ? ((durationMs as f32) / 1000.0f) : 0.001f
+        tr.delaySec = delayMs > 0 ? ((delayMs as f32) / 1000.0f) : 0.0f
+        tr.repeatMode = repeatMode == InfiniteTrack.REPEAT_RESTART ? InfiniteTrack.REPEAT_RESTART : InfiniteTrack.REPEAT_REVERSE
+        tr.easingKind = easingKind
+        tr.active = true
+        tr.evaluate()
+        return tr
+
+    static fn createColor(id: i32, fromCol: i32, toCol: i32, durationMs: i32, repeatMode: i32 = InfiniteTrack.REPEAT_REVERSE, easingKind: i32 = TransitionSpec.EASE_LINEAR, delayMs: i32 = 0) -> InfiniteTrack:
+        val tr = InfiniteTrack()
+        tr.id = id
+        tr.kind = InfiniteTrack.KIND_COLOR
+        tr.fromColor = fromCol
+        tr.toColor = toCol
+        tr.currentColor = fromCol
+        tr.durationSec = durationMs > 0 ? ((durationMs as f32) / 1000.0f) : 0.001f
+        tr.delaySec = delayMs > 0 ? ((delayMs as f32) / 1000.0f) : 0.0f
+        tr.repeatMode = repeatMode == InfiniteTrack.REPEAT_RESTART ? InfiniteTrack.REPEAT_RESTART : InfiniteTrack.REPEAT_REVERSE
+        tr.easingKind = easingKind
+        tr.active = true
+        tr.evaluate()
+        return tr
+
+    fn updateFloatRange(fromVal: f32, toVal: f32, durationMs: i32, mode: i32, easing: i32) -> void:
+        self.kind = InfiniteTrack.KIND_FLOAT
+        self.fromValue = fromVal
+        self.toValue = toVal
+        self.durationSec = durationMs > 0 ? ((durationMs as f32) / 1000.0f) : 0.001f
+        self.repeatMode = mode == InfiniteTrack.REPEAT_RESTART ? InfiniteTrack.REPEAT_RESTART : InfiniteTrack.REPEAT_REVERSE
+        self.easingKind = easing
+        self.elapsedSec = 0.0
+        self.reverseDir = false
+        self.evaluate()
+
+    fn updateColorRange(fromCol: i32, toCol: i32, durationMs: i32, mode: i32, easing: i32) -> void:
+        self.kind = InfiniteTrack.KIND_COLOR
+        self.fromColor = fromCol
+        self.toColor = toCol
+        self.durationSec = durationMs > 0 ? ((durationMs as f32) / 1000.0f) : 0.001f
+        self.repeatMode = mode == InfiniteTrack.REPEAT_RESTART ? InfiniteTrack.REPEAT_RESTART : InfiniteTrack.REPEAT_REVERSE
+        self.easingKind = easing
+        self.elapsedSec = 0.0
+        self.reverseDir = false
+        self.evaluate()
+
+    fn evaluate() -> void:
+        val delay = self.delaySec as f64
+        if self.elapsedSec < delay:
+            self.reverseDir = false
+            self.currentProgress = TransitionSpec.applyEasing(self.easingKind, 0.0f)
+            if self.kind == InfiniteTrack.KIND_FLOAT:
+                self.currentValue = self.fromValue
+            else:
+                self.currentColor = self.fromColor
+            return
+        val dur = self.durationSec > 0.0001f ? (self.durationSec as f64) : 0.001
+        val activeTime = self.elapsedSec - delay
+        val period = self.repeatMode == InfiniteTrack.REPEAT_REVERSE ? (dur * 2.0) : dur
+        val wrapped = activeTime - (Math.floor(activeTime / period) * period)
+        val cycleIdx = Math.floor(wrapped / dur) as i32
+        var frac = ((wrapped - ((cycleIdx as f64) * dur)) / dur) as f32
+        if frac < 0.0f:
+            frac = 0.0f
+        elif frac > 1.0f:
+            frac = 1.0f
+        if self.repeatMode == InfiniteTrack.REPEAT_REVERSE && ((cycleIdx & 1) == 1):
+            frac = 1.0f - frac
+            self.reverseDir = true
+        else:
+            self.reverseDir = false
+        val eased = TransitionSpec.applyEasing(self.easingKind, frac)
+        self.currentProgress = eased
+        if self.kind == InfiniteTrack.KIND_FLOAT:
+            self.currentValue = self.fromValue + ((self.toValue - self.fromValue) * eased)
+        else:
+            self.currentColor = TransitionMath.lerpArgb(self.fromColor, self.toColor, eased)
+
+    fn tick(dtSec: f32) -> void:
+        if !self.active || !(dtSec > 0.0f) || !SpringMath.isFiniteF32(dtSec):
+            return
+        if (self.elapsedSec - self.elapsedSec) != 0.0:
+            self.elapsedSec = 0.0
+        self.elapsedSec = self.elapsedSec + (dtSec as f64)
+        # Period-wrap elapsed time after passing initial delay to retain precision over days.
+        val delay = self.delaySec as f64
+        if self.elapsedSec >= delay:
+            val dur = self.durationSec > 0.0001f ? (self.durationSec as f64) : 0.001
+            val period = self.repeatMode == InfiniteTrack.REPEAT_REVERSE ? (dur * 2.0) : dur
+            val activeTime = self.elapsedSec - delay
+            if activeTime >= period * 1024.0:
+                val wrapped = activeTime - (Math.floor(activeTime / period) * period)
+                self.elapsedSec = delay + wrapped
+        self.evaluate()
+
+    fn reset() -> void:
+        self.elapsedSec = 0.0
+        self.reverseDir = false
+        self.evaluate()
+
+@kora_state
+class InfiniteTransitionManager:
+    var tracks: [InfiniteTrack] = [InfiniteTrack; 16]
+    var count: i32 = 0
+    var nextId: i32 = 1
+    var isRunning: bool = true
+    var durationScale: f32 = 1.0f
+
+    fn ensureCap(needed: i32) -> void:
+        val cap = self.tracks.length
+        if needed <= cap:
+            return
+        var newCap = cap < 8 ? 8 : cap
+        while newCap < needed:
+            newCap = newCap * 2
+        val grown = [InfiniteTrack; newCap]
+        var i = 0
+        while i < self.count:
+            grown[i] = self.tracks[i]
+            i += 1
+        self.tracks = grown
+
+    fn findIndex(trackId: i32) -> i32:
+        var i = 0
+        while i < self.count:
+            val tr = self.tracks[i]
+            if tr != null && tr.id == trackId:
+                return i
+            i += 1
+        return -1
+
+    fn animateFloat(fromVal: f32, toVal: f32, durationMs: i32, repeatMode: i32 = InfiniteTrack.REPEAT_REVERSE, easingKind: i32 = TransitionSpec.EASE_LINEAR, delayMs: i32 = 0) -> i32:
+        val id = self.nextId
+        self.nextId = id + 1
+        self.ensureCap(self.count + 1)
+        self.tracks[self.count] = InfiniteTrack.createFloat(id, fromVal, toVal, durationMs, repeatMode, easingKind, delayMs)
+        self.count = self.count + 1
+        return id
+
+    fn animateColor(fromCol: i32, toCol: i32, durationMs: i32, repeatMode: i32 = InfiniteTrack.REPEAT_REVERSE, easingKind: i32 = TransitionSpec.EASE_LINEAR, delayMs: i32 = 0) -> i32:
+        val id = self.nextId
+        self.nextId = id + 1
+        self.ensureCap(self.count + 1)
+        self.tracks[self.count] = InfiniteTrack.createColor(id, fromCol, toCol, durationMs, repeatMode, easingKind, delayMs)
+        self.count = self.count + 1
+        return id
+
+    fn getTrack(trackId: i32) -> InfiniteTrack:
+        val idx = self.findIndex(trackId)
+        return idx >= 0 ? self.tracks[idx] : null
+
+    fn getFloat(trackId: i32, fallback: f32 = 0.0f) -> f32:
+        val idx = self.findIndex(trackId)
+        return idx >= 0 ? self.tracks[idx].currentValue : fallback
+
+    fn getColor(trackId: i32, fallback: i32 = 0) -> i32:
+        val idx = self.findIndex(trackId)
+        return idx >= 0 ? self.tracks[idx].currentColor : fallback
+
+    fn getProgress(trackId: i32) -> f32:
+        val idx = self.findIndex(trackId)
+        return idx >= 0 ? self.tracks[idx].currentProgress : 0.0f
+
+    fn setPaused(trackId: i32, paused: bool) -> void:
+        val idx = self.findIndex(trackId)
+        if idx >= 0:
+            self.tracks[idx].active = !paused
+
+    fn removeTrack(trackId: i32) -> void:
+        val idx = self.findIndex(trackId)
+        if idx < 0:
+            return
+        val last = self.count - 1
+        if idx < last:
+            self.tracks[idx] = self.tracks[last]
+        self.tracks[last] = null
+        self.count = last
+
+    fn activeCount() -> i32:
+        var active = 0
+        var i = 0
+        while i < self.count:
+            if self.tracks[i] != null && self.tracks[i].active:
+                active += 1
+            i += 1
+        return active
+
+    # Driven by dtSec from FrameClock. Returns true when at least one active track updated.
+    fn tickAll(dtSec: f32) -> bool:
+        if !self.isRunning || self.count == 0:
+            return false
+        if self.durationScale <= 0.0f:
+            return false
+        val clampedDt = (!SpringMath.isFiniteF32(dtSec) || !(dtSec > 0.0f)) ? 0.0f : (dtSec > 0.1f ? 0.1f : dtSec)
+        val scaledDt = clampedDt * self.durationScale
+        var anyActive = false
+        var i = 0
+        while i < self.count:
+            val tr = self.tracks[i]
+            if tr != null && tr.active:
+                anyActive = true
+                if scaledDt > 0.0f:
+                    tr.tick(scaledDt)
+            i += 1
+        return anyActive
+
+    fn clear() -> void:
+        var i = 0
+        while i < self.count:
+            self.tracks[i] = null
+            i += 1
+        self.count = 0
+
+# Interpolates bounds (x, y, w, h) and 4 corner radii with analytical spring progress,
+# matching Compose SharedTransitionScope / AnimateBoundsModifier behavior.
+@kora_state
+class SharedElementState:
+    var tag: i32 = 0
+
+    var startX: f32 = 0.0f
+    var startY: f32 = 0.0f
+    var startW: f32 = 0.0f
+    var startH: f32 = 0.0f
+
+    var endX: f32 = 0.0f
+    var endY: f32 = 0.0f
+    var endW: f32 = 0.0f
+    var endH: f32 = 0.0f
+
+    var curX: f32 = 0.0f
+    var curY: f32 = 0.0f
+    var curW: f32 = 0.0f
+    var curH: f32 = 0.0f
+
+    var startTL: f32 = 0.0f
+    var startTR: f32 = 0.0f
+    var startBR: f32 = 0.0f
+    var startBL: f32 = 0.0f
+
+    var endTL: f32 = 0.0f
+    var endTR: f32 = 0.0f
+    var endBR: f32 = 0.0f
+    var endBL: f32 = 0.0f
+
+    var curTL: f32 = 0.0f
+    var curTR: f32 = 0.0f
+    var curBR: f32 = 0.0f
+    var curBL: f32 = 0.0f
+
+    var progress: f32 = 1.0f
+    var velocity: f32 = 0.0f
+    var stiffness: f32 = 380.0f
+    var dampingRatio: f32 = 0.8f
+    var isActive: bool = false
+
+    static fn create(stiffnessVal: f32 = TransitionSpec.DEFAULT_SPATIAL_STIFFNESS, dampingVal: f32 = TransitionSpec.DEFAULT_SPATIAL_DAMPING) -> SharedElementState:
+        val st = SharedElementState()
+        st.stiffness = stiffnessVal
+        st.dampingRatio = dampingVal
+        return st
+
+    fn setSpring(stiffnessVal: f32, dampingVal: f32) -> void:
+        self.stiffness = stiffnessVal > 0.0f ? stiffnessVal : TransitionSpec.DEFAULT_SPATIAL_STIFFNESS
+        self.dampingRatio = dampingVal >= 0.0f ? dampingVal : 0.0f
+
+    fn setStartRect(x: f32, y: f32, w: f32, h: f32) -> void:
+        self.startX = x
+        self.startY = y
+        self.startW = w < 0.0f ? 0.0f : w
+        self.startH = h < 0.0f ? 0.0f : h
+
+    fn setEndRect(x: f32, y: f32, w: f32, h: f32) -> void:
+        self.endX = x
+        self.endY = y
+        self.endW = w < 0.0f ? 0.0f : w
+        self.endH = h < 0.0f ? 0.0f : h
+
+    fn setStartCorners(tl: f32, tr: f32, br: f32, bl: f32) -> void:
+        self.startTL = tl < 0.0f ? 0.0f : tl
+        self.startTR = tr < 0.0f ? 0.0f : tr
+        self.startBR = br < 0.0f ? 0.0f : br
+        self.startBL = bl < 0.0f ? 0.0f : bl
+
+    fn setEndCorners(tl: f32, tr: f32, br: f32, bl: f32) -> void:
+        self.endTL = tl < 0.0f ? 0.0f : tl
+        self.endTR = tr < 0.0f ? 0.0f : tr
+        self.endBR = br < 0.0f ? 0.0f : br
+        self.endBL = bl < 0.0f ? 0.0f : bl
+
+    fn setStartUniformCorner(r: f32) -> void:
+        self.setStartCorners(r, r, r, r)
+
+    fn setEndUniformCorner(r: f32) -> void:
+        self.setEndCorners(r, r, r, r)
+
+    fn start(fromX: f32, fromY: f32, fromW: f32, fromH: f32, toX: f32, toY: f32, toW: f32, toH: f32) -> void:
+        self.setStartRect(fromX, fromY, fromW, fromH)
+        self.setEndRect(toX, toY, toW, toH)
+        self.progress = 0.0f
+        self.velocity = 0.0f
+        self.isActive = true
+        self.evaluateAt(0.0f)
+
+    fn retarget(toX: f32, toY: f32, toW: f32, toH: f32, toTL: f32, toTR: f32, toBR: f32, toBL: f32) -> void:
+        val safeW = toW < 0.0f ? 0.0f : toW
+        val safeH = toH < 0.0f ? 0.0f : toH
+        val safeTL = toTL < 0.0f ? 0.0f : toTL
+        val safeTR = toTR < 0.0f ? 0.0f : toTR
+        val safeBR = toBR < 0.0f ? 0.0f : toBR
+        val safeBL = toBL < 0.0f ? 0.0f : toBL
+        if !self.isActive && self.curX == toX && self.curY == toY && self.curW == safeW && self.curH == safeH && self.curTL == safeTL && self.curTR == safeTR && self.curBR == safeBR && self.curBL == safeBL:
+            return
+        # Preserve current interpolated bounds, corners, and velocity so mid-flight retargets never jump.
+        self.setStartRect(self.curX, self.curY, self.curW, self.curH)
+        self.setStartCorners(self.curTL, self.curTR, self.curBR, self.curBL)
+        self.setEndRect(toX, toY, safeW, safeH)
+        self.setEndCorners(safeTL, safeTR, safeBR, safeBL)
+        if !self.isActive:
+            self.velocity = 0.0f
+        self.progress = 0.0f
+        self.isActive = true
+        self.evaluateAt(0.0f)
+
+    fn snapToEnd() -> void:
+        self.progress = 1.0f
+        self.velocity = 0.0f
+        self.isActive = false
+        self.evaluateAt(1.0f)
+
+    fn snapToRect(x: f32, y: f32, w: f32, h: f32) -> void:
+        self.setStartRect(x, y, w, h)
+        self.setEndRect(x, y, w, h)
+        self.progress = 1.0f
+        self.velocity = 0.0f
+        self.isActive = false
+        self.evaluateAt(1.0f)
+
+    fn evaluateAt(p: f32) -> void:
+        val nw = TransitionMath.lerp(self.startW, self.endW, p)
+        val nh = TransitionMath.lerp(self.startH, self.endH, p)
+        self.curX = TransitionMath.lerp(self.startX, self.endX, p)
+        self.curY = TransitionMath.lerp(self.startY, self.endY, p)
+        self.curW = nw < 0.0f ? 0.0f : nw
+        self.curH = nh < 0.0f ? 0.0f : nh
+        val tl = TransitionMath.lerp(self.startTL, self.endTL, p)
+        val tr = TransitionMath.lerp(self.startTR, self.endTR, p)
+        val br = TransitionMath.lerp(self.startBR, self.endBR, p)
+        val bl = TransitionMath.lerp(self.startBL, self.endBL, p)
+        self.curTL = tl < 0.0f ? 0.0f : tl
+        self.curTR = tr < 0.0f ? 0.0f : tr
+        self.curBR = br < 0.0f ? 0.0f : br
+        self.curBL = bl < 0.0f ? 0.0f : bl
+
+    fn tick(dtSec: f32) -> bool:
+        if !self.isActive:
+            return false
+        val clampedDt = (!SpringMath.isFiniteF32(dtSec) || !(dtSec > 0.0f)) ? 0.0f : (dtSec > 0.1f ? 0.1f : dtSec)
+        if clampedDt == 0.0f:
+            return self.isActive
+        val next = SpringMath.stepSeconds(self.progress, self.velocity, 1.0f, self.stiffness, self.dampingRatio, clampedDt)
+        if SpringMath.isAtRest(next.value, next.velocity, 1.0f, SpringMath.VALUE_EPSILON, SpringMath.VELOCITY_EPSILON):
+            self.progress = 1.0f
+            self.velocity = 0.0f
+            self.isActive = false
+            self.evaluateAt(1.0f)
+            return false
+        self.progress = next.value
+        self.velocity = next.velocity
+        self.evaluateAt(self.progress)
+        return true
+
+    fn writeRect(outRect: [f32]) -> [f32]:
+        val rect = (outRect != null && outRect.length >= 4) ? outRect : [f32; 4]
+        rect[0] = self.curX
+        rect[1] = self.curY
+        rect[2] = self.curW
+        rect[3] = self.curH
+        return rect
+
+    fn writeCorners(outCorners: [f32]) -> [f32]:
+        val corners = (outCorners != null && outCorners.length >= 4) ? outCorners : [f32; 4]
+        corners[0] = self.curTL
+        corners[1] = self.curTR
+        corners[2] = self.curBR
+        corners[3] = self.curBL
+        return corners

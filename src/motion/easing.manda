@@ -1,0 +1,102 @@
+package kora.motion
+
+# Exact MD3 cubic-bezier easing solver matching MotionTokens.kt.
+# Zero-dependency package kora.motion.
+
+object Easing:
+    # MD3 Duration constants (milliseconds)
+    const DURATION_SHORT_1: i32 = 50
+    const DURATION_SHORT_2: i32 = 100
+    const DURATION_SHORT_3: i32 = 150
+    const DURATION_SHORT_4: i32 = 200
+    const DURATION_MEDIUM_1: i32 = 250
+    const DURATION_MEDIUM_2: i32 = 300
+    const DURATION_MEDIUM_3: i32 = 350
+    const DURATION_MEDIUM_4: i32 = 400
+    const DURATION_LONG_1: i32 = 450
+    const DURATION_LONG_2: i32 = 500
+    const DURATION_LONG_3: i32 = 550
+    const DURATION_LONG_4: i32 = 600
+    const DURATION_EXTRA_LONG_1: i32 = 700
+    const DURATION_EXTRA_LONG_2: i32 = 800
+    const DURATION_EXTRA_LONG_3: i32 = 900
+    const DURATION_EXTRA_LONG_4: i32 = 1000
+
+    static fn sampleBezier(a: f64, b: f64, t: f64) -> f64:
+        val inv = 1.0 - t
+        return (3.0 * inv * inv * t * a) + (3.0 * inv * t * t * b) + (t * t * t)
+
+    static fn sampleBezierDerivative(a: f64, b: f64, t: f64) -> f64:
+        val inv = 1.0 - t
+        return (3.0 * inv * inv * a) + (6.0 * inv * t * (b - a)) + (3.0 * t * t * (1.0 - b))
+
+    static fn cubic(x1: f32, y1: f32, x2: f32, y2: f32, t: f32) -> f32:
+        if t <= 0.0f:
+            return 0.0f
+        if t >= 1.0f:
+            return 1.0f
+        if x1 == y1 && x2 == y2:
+            return t
+        val dx1 = x1 as f64
+        val dy1 = y1 as f64
+        val dx2 = x2 as f64
+        val dy2 = y2 as f64
+        val target = t as f64
+
+        # Fast Newton-Raphson iterations with fallback to bisection for monotonic robustness
+        var u: f64 = target
+        var converged = false
+        for i in 0..8:
+            val err = sampleBezier(dx1, dx2, u) - target
+            val absErr = err < 0.0 ? -err : err
+            if absErr < 1.0e-7:
+                converged = true
+                break
+            val slope = sampleBezierDerivative(dx1, dx2, u)
+            if slope < 1.0e-6 && slope > -1.0e-6:
+                break
+            val nextU = u - err / slope
+            if nextU < 0.0 || nextU > 1.0:
+                break
+            u = nextU
+
+        if !converged:
+            var lo: f64 = 0.0
+            var hi: f64 = 1.0
+            u = target
+            for j in 0..24:
+                val cur = sampleBezier(dx1, dx2, u)
+                val diff = cur - target
+                val absDiff = diff < 0.0 ? -diff : diff
+                if absDiff < 1.0e-7:
+                    break
+                if cur < target:
+                    lo = u
+                else:
+                    hi = u
+                u = 0.5 * (lo + hi)
+
+        return sampleBezier(dy1, dy2, u) as f32
+
+    # All 10 MotionTokens easings + fastOutSlowIn + predictiveBack
+    static fn linear(t: f32) -> f32:
+        if t <= 0.0f:
+            return 0.0f
+        if t >= 1.0f:
+            return 1.0f
+        return t
+
+    static fn emphasized(t: f32) -> f32 = cubic(0.2f, 0.0f, 0.0f, 1.0f, t)
+    static fn emphasizedAccelerate(t: f32) -> f32 = cubic(0.3f, 0.0f, 0.8f, 0.15f, t)
+    static fn emphasizedDecelerate(t: f32) -> f32 = cubic(0.05f, 0.7f, 0.1f, 1.0f, t)
+
+    static fn legacy(t: f32) -> f32 = cubic(0.4f, 0.0f, 0.2f, 1.0f, t)
+    static fn legacyAccelerate(t: f32) -> f32 = cubic(0.4f, 0.0f, 1.0f, 1.0f, t)
+    static fn legacyDecelerate(t: f32) -> f32 = cubic(0.0f, 0.0f, 0.2f, 1.0f, t)
+
+    static fn standard(t: f32) -> f32 = cubic(0.2f, 0.0f, 0.0f, 1.0f, t)
+    static fn standardAccelerate(t: f32) -> f32 = cubic(0.3f, 0.0f, 1.0f, 1.0f, t)
+    static fn standardDecelerate(t: f32) -> f32 = cubic(0.0f, 0.0f, 0.0f, 1.0f, t)
+
+    static fn fastOutSlowIn(t: f32) -> f32 = cubic(0.4f, 0.0f, 0.2f, 1.0f, t)
+    static fn predictiveBack(t: f32) -> f32 = cubic(0.1f, 0.1f, 0.0f, 1.0f, t)

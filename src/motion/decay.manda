@@ -1,0 +1,203 @@
+package kora.motion
+
+# Exact spline-based fling decay matching Compose FlingCalculator.kt + SplineBasedDecay.kt.
+# Zero-dependency package kora.motion.
+
+value struct FlingSample:
+    distanceCoef: f32
+    velocityCoef: f32
+
+object DecayMath:
+    const GRAVITY_EARTH: f32 = 9.80665f
+    const INCHES_PER_METER: f32 = 39.37f
+    const DEFAULT_FRICTION_COEFF: f32 = 0.84f
+    const DEFAULT_SCROLL_FRICTION: f32 = 0.015f
+    const INFLECTION: f32 = 0.35f
+    const START_TENSION: f32 = 0.5f
+    const END_TENSION: f32 = 1.0f
+    const P1: f32 = 0.175f
+    const P2: f32 = 0.35f
+    const NB_SAMPLES: i32 = 100
+
+    const MAX_FLING_MS: f64 = 6.0e7
+    const MAX_FLING_NS: f64 = 6.0e16
+
+    static var initialized: bool = false
+    static var splinePositions: [f32] = [f32; 101]
+    static var splineTimes: [f32] = [f32; 101]
+    static var decelerationRate: f64 = 0.0
+    static var decelMinusOne: f64 = 1.0
+    static var decelRatio: f64 = 1.0
+
+    static fn isFiniteF32(v: f32) -> bool = (v - v) == 0.0f
+    static fn isFiniteF64(v: f64) -> bool = (v - v) == 0.0
+
+    static fn ensureInit():
+        if initialized:
+            return
+        decelerationRate = Math.log(0.78) / Math.log(0.9)
+        decelMinusOne = decelerationRate - 1.0
+        decelRatio = decelerationRate / decelMinusOne
+        var xMin: f32 = 0.0f
+        var yMin: f32 = 0.0f
+        for i in 0..NB_SAMPLES:
+            val alpha: f32 = (i as f32) / (NB_SAMPLES as f32)
+            var xMax: f32 = 1.0f
+            var x: f32 = 0.0f
+            var tx: f32 = 0.0f
+            var coef: f32 = 0.0f
+            var iterX = 0
+            while iterX < 32:
+                x = xMin + ((xMax - xMin) * 0.5f)
+                coef = 3.0f * x * (1.0f - x)
+                tx = coef * (((1.0f - x) * P1) + (x * P2)) + (x * x * x)
+                val dx = tx - alpha
+                val absDx = dx < 0.0f ? -dx : dx
+                if absDx < 1.0e-5f:
+                    break
+                if tx > alpha:
+                    xMax = x
+                else:
+                    xMin = x
+                iterX += 1
+            splinePositions[i] = coef * (((1.0f - x) * START_TENSION) + x) + (x * x * x)
+
+            var yMax: f32 = 1.0f
+            var y: f32 = 0.0f
+            var dy: f32 = 0.0f
+            var iterY = 0
+            while iterY < 32:
+                y = yMin + ((yMax - yMin) * 0.5f)
+                coef = 3.0f * y * (1.0f - y)
+                dy = coef * (((1.0f - y) * START_TENSION) + y) + (y * y * y)
+                val dErr = dy - alpha
+                val absDErr = dErr < 0.0f ? -dErr : dErr
+                if absDErr < 1.0e-5f:
+                    break
+                if dy > alpha:
+                    yMax = y
+                else:
+                    yMin = y
+                iterY += 1
+            splineTimes[i] = coef * (((1.0f - y) * P1) + (y * P2)) + (y * y * y)
+        splineTimes[NB_SAMPLES] = 1.0f
+        splinePositions[NB_SAMPLES] = 1.0f
+        initialized = true
+
+    static fn magicPhysicalCoefficient(density: f32) -> f32:
+        val d = (isFiniteF32(density) && density > 0.0f) ? density : 1.0f
+        return GRAVITY_EARTH * INCHES_PER_METER * d * 160.0f * DEFAULT_FRICTION_COEFF
+
+    static fn splineDeceleration(velocity: f32, friction: f32, density: f32) -> f64:
+        ensureInit()
+        if !isFiniteF32(velocity) || velocity == 0.0f:
+            return -100.0
+        val f = (isFiniteF32(friction) && friction > 0.0f) ? friction : DEFAULT_SCROLL_FRICTION
+        val phys = magicPhysicalCoefficient(density)
+        val absVel = velocity < 0.0f ? -velocity : velocity
+        val arg = ((INFLECTION as f64) * (absVel as f64)) / ((f as f64) * (phys as f64))
+        return (isFiniteF64(arg) && arg > 0.0) ? Math.log(arg) : -100.0
+
+    static fn sampleSpline(timeFrac: f32) -> FlingSample:
+        ensureInit()
+        if !isFiniteF32(timeFrac) || timeFrac <= 0.0f:
+            val d0 = splinePositions[0]
+            val d1 = splinePositions[1]
+            return FlingSample(d0, (d1 - d0) * (NB_SAMPLES as f32))
+        if timeFrac >= 1.0f:
+            return FlingSample(1.0f, 0.0f)
+        val index = ((NB_SAMPLES as f32) * timeFrac) as i32
+        if index < 0:
+            return FlingSample(0.0f, 0.0f)
+        if index >= NB_SAMPLES:
+            return FlingSample(1.0f, 0.0f)
+        val tInf: f32 = (index as f32) / (NB_SAMPLES as f32)
+        val dInf = splinePositions[index]
+        val dSup = splinePositions[index + 1]
+        val velocityCoef: f32 = (dSup - dInf) * (NB_SAMPLES as f32)
+        val distanceCoef: f32 = dInf + ((timeFrac - tInf) * velocityCoef)
+        return FlingSample(distanceCoef, velocityCoef)
+
+    static fn flingDurationMs(velocity: f32, friction: f32 = DEFAULT_SCROLL_FRICTION, density: f32 = 1.0f) -> i64:
+        if !isFiniteF32(velocity) || velocity == 0.0f:
+            return 0
+        val l = splineDeceleration(velocity, friction, density)
+        if l <= -99.0:
+            return 0
+        val ms = 1000.0 * Math.exp(l / decelMinusOne)
+        if !isFiniteF64(ms) || ms <= 0.0:
+            return 0
+        return ms > MAX_FLING_MS ? (MAX_FLING_MS as i64) : (ms as i64)
+
+    static fn flingDurationNanos(velocity: f32, friction: f32 = DEFAULT_SCROLL_FRICTION, density: f32 = 1.0f) -> i64:
+        if !isFiniteF32(velocity) || velocity == 0.0f:
+            return 0
+        val l = splineDeceleration(velocity, friction, density)
+        if l <= -99.0:
+            return 0
+        val ns = 1.0e9 * Math.exp(l / decelMinusOne)
+        if !isFiniteF64(ns) || ns <= 0.0:
+            return 0
+        return ns > MAX_FLING_NS ? (MAX_FLING_NS as i64) : (ns as i64)
+
+    static fn flingDistance(velocity: f32, friction: f32 = DEFAULT_SCROLL_FRICTION, density: f32 = 1.0f) -> f32:
+        if !isFiniteF32(velocity) || velocity == 0.0f:
+            return 0.0f
+        ensureInit()
+        val f = (isFiniteF32(friction) && friction > 0.0f) ? friction : DEFAULT_SCROLL_FRICTION
+        val phys = magicPhysicalCoefficient(density)
+        val absVel = velocity < 0.0f ? -velocity : velocity
+        val arg = ((INFLECTION as f64) * (absVel as f64)) / ((f as f64) * (phys as f64))
+        if !isFiniteF64(arg) || !(arg > 0.0):
+            return 0.0f
+        val l = Math.log(arg)
+        val mag = ((f as f64) * (phys as f64) * Math.exp(decelRatio * l)) as f32
+        if !isFiniteF32(mag):
+            return 0.0f
+        return velocity < 0.0f ? -mag : mag
+
+    static fn sampleFlingPos(initialVelocity: f32, elapsedMs: i64, friction: f32 = DEFAULT_SCROLL_FRICTION, density: f32 = 1.0f) -> f32:
+        if !isFiniteF32(initialVelocity) || initialVelocity == 0.0f:
+            return 0.0f
+        ensureInit()
+        val f = (isFiniteF32(friction) && friction > 0.0f) ? friction : DEFAULT_SCROLL_FRICTION
+        val physF = (f as f64) * (magicPhysicalCoefficient(density) as f64)
+        val absVel = initialVelocity < 0.0f ? -initialVelocity : initialVelocity
+        val arg = ((INFLECTION as f64) * (absVel as f64)) / physF
+        if !isFiniteF64(arg) || !(arg > 0.0):
+            return 0.0f
+        val l = Math.log(arg)
+        val durMs = 1000.0 * Math.exp(l / decelMinusOne)
+        val mag = physF * Math.exp(decelRatio * l)
+        if !isFiniteF64(mag):
+            return 0.0f
+        val dist = (initialVelocity < 0.0f ? -mag : mag) as f32
+        if !isFiniteF64(durMs) || durMs <= 0.0:
+            return dist
+        val frac: f32 = elapsedMs <= 0 ? 0.0f : ((elapsedMs as f64) >= durMs ? 1.0f : (((elapsedMs as f64) / durMs) as f32))
+        val s = sampleSpline(frac)
+        return dist * s.distanceCoef
+
+    static fn sampleFlingVel(initialVelocity: f32, elapsedMs: i64, friction: f32 = DEFAULT_SCROLL_FRICTION, density: f32 = 1.0f) -> f32:
+        if !isFiniteF32(initialVelocity) || initialVelocity == 0.0f:
+            return 0.0f
+        ensureInit()
+        val f = (isFiniteF32(friction) && friction > 0.0f) ? friction : DEFAULT_SCROLL_FRICTION
+        val physF = (f as f64) * (magicPhysicalCoefficient(density) as f64)
+        val absVel = initialVelocity < 0.0f ? -initialVelocity : initialVelocity
+        val arg = ((INFLECTION as f64) * (absVel as f64)) / physF
+        if !isFiniteF64(arg) || !(arg > 0.0):
+            return 0.0f
+        val l = Math.log(arg)
+        val durSec = Math.exp(l / decelMinusOne)
+        if !isFiniteF64(durSec) || durSec <= 0.0:
+            return 0.0f
+        val durMs = durSec * 1000.0
+        val mag = physF * Math.exp(decelRatio * l)
+        if !isFiniteF64(mag):
+            return 0.0f
+        val frac: f32 = elapsedMs <= 0 ? 0.0f : ((elapsedMs as f64) >= durMs ? 1.0f : (((elapsedMs as f64) / durMs) as f32))
+        val s = sampleSpline(frac)
+        val dist = initialVelocity < 0.0f ? -mag : mag
+        val vel = ((s.velocityCoef as f64) * (dist / durSec)) as f32
+        return isFiniteF32(vel) ? vel : 0.0f

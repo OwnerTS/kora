@@ -1,0 +1,2025 @@
+package kora.md3e
+
+import:
+    android:
+        graphics: Canvas, Paint, Path, RectF
+        view.MotionEvent
+    java.lang.Math
+    kora:
+        core: HeightBounds, KoraContext, NodeDelegate, NodePool, SignalBool, Size2i, WidthBounds
+        gfx: CornerMorphState, KoraIcons, RippleState, Symbol
+        tokens: ButtonTokenVals, ColorArgb, FabTokenVals, IconButtonTokenVals, SplitButtonTokenVals
+
+# Shared helper resolving expressive button dimensions & typography from ButtonTokenVals.
+object ActionMetrics:
+    static fn buttonHeight(size: i32) -> f32:
+        when size:
+            Md3eStyle.SIZE_XS -> return ButtonTokenVals.XSmallContainerHeight
+            Md3eStyle.SIZE_S -> return ButtonTokenVals.SmallContainerHeight
+            Md3eStyle.SIZE_M -> return ButtonTokenVals.MediumContainerHeight
+            Md3eStyle.SIZE_L -> return ButtonTokenVals.LargeContainerHeight
+            Md3eStyle.SIZE_XL -> return ButtonTokenVals.XLargeContainerHeight
+            else -> return ButtonTokenVals.SmallContainerHeight
+
+    static fn buttonPadStart(size: i32) -> f32:
+        when size:
+            Md3eStyle.SIZE_XS -> return ButtonTokenVals.XSmallLeadingSpace
+            Md3eStyle.SIZE_S -> return ButtonTokenVals.SmallLeadingSpace
+            Md3eStyle.SIZE_M -> return ButtonTokenVals.MediumLeadingSpace
+            Md3eStyle.SIZE_L -> return ButtonTokenVals.LargeLeadingSpace
+            Md3eStyle.SIZE_XL -> return ButtonTokenVals.XLargeLeadingSpace
+            else -> return ButtonTokenVals.SmallLeadingSpace
+
+    static fn buttonPadEnd(size: i32) -> f32:
+        when size:
+            Md3eStyle.SIZE_XS -> return ButtonTokenVals.XSmallTrailingSpace
+            Md3eStyle.SIZE_S -> return ButtonTokenVals.SmallTrailingSpace
+            Md3eStyle.SIZE_M -> return ButtonTokenVals.MediumTrailingSpace
+            Md3eStyle.SIZE_L -> return ButtonTokenVals.LargeTrailingSpace
+            Md3eStyle.SIZE_XL -> return ButtonTokenVals.XLargeTrailingSpace
+            else -> return ButtonTokenVals.SmallTrailingSpace
+
+    static fn buttonIconSize(size: i32) -> f32:
+        when size:
+            Md3eStyle.SIZE_XS -> return ButtonTokenVals.XSmallIconSize
+            Md3eStyle.SIZE_S -> return ButtonTokenVals.SmallIconSize
+            Md3eStyle.SIZE_M -> return ButtonTokenVals.MediumIconSize
+            Md3eStyle.SIZE_L -> return ButtonTokenVals.LargeIconSize
+            Md3eStyle.SIZE_XL -> return ButtonTokenVals.XLargeIconSize
+            else -> return ButtonTokenVals.SmallIconSize
+
+    static fn buttonIconGap(size: i32) -> f32:
+        when size:
+            Md3eStyle.SIZE_XS -> return ButtonTokenVals.XSmallIconLabelSpace
+            Md3eStyle.SIZE_S -> return ButtonTokenVals.SmallIconLabelSpace
+            Md3eStyle.SIZE_M -> return ButtonTokenVals.MediumIconLabelSpace
+            Md3eStyle.SIZE_L -> return ButtonTokenVals.LargeIconLabelSpace
+            Md3eStyle.SIZE_XL -> return ButtonTokenVals.XLargeIconLabelSpace
+            else -> return ButtonTokenVals.SmallIconLabelSpace
+
+    static fn buttonSquareCorner(size: i32) -> f32:
+        when size:
+            Md3eStyle.SIZE_XS -> return ButtonTokenVals.XSmallContainerShapeSquare
+            Md3eStyle.SIZE_S -> return ButtonTokenVals.SmallContainerShapeSquare
+            Md3eStyle.SIZE_M -> return ButtonTokenVals.MediumContainerShapeSquare
+            Md3eStyle.SIZE_L -> return ButtonTokenVals.LargeContainerShapeSquare
+            Md3eStyle.SIZE_XL -> return ButtonTokenVals.XLargeContainerShapeSquare
+            else -> return ButtonTokenVals.SmallContainerShapeSquare
+
+    static fn buttonPressedCorner(size: i32) -> f32:
+        when size:
+            Md3eStyle.SIZE_XS -> return ButtonTokenVals.XSmallPressedContainerShape
+            Md3eStyle.SIZE_S -> return ButtonTokenVals.SmallPressedContainerShape
+            Md3eStyle.SIZE_M -> return ButtonTokenVals.MediumPressedContainerShape
+            Md3eStyle.SIZE_L -> return ButtonTokenVals.LargePressedContainerShape
+            Md3eStyle.SIZE_XL -> return ButtonTokenVals.XLargePressedContainerShape
+            else -> return ButtonTokenVals.SmallPressedContainerShape
+
+    static fn buttonOutlineWidth(size: i32) -> f32:
+        when size:
+            Md3eStyle.SIZE_L -> return ButtonTokenVals.LargeOutlinedOutlineWidth
+            Md3eStyle.SIZE_XL -> return ButtonTokenVals.XLargeOutlinedOutlineWidth
+            else -> return ButtonTokenVals.SmallOutlinedOutlineWidth
+
+    static fn buttonTextRole(size: i32) -> i32:
+        when size:
+            Md3eStyle.SIZE_XS -> return Md3eStyle.TYPE_LABEL_LARGE
+            Md3eStyle.SIZE_S -> return Md3eStyle.TYPE_LABEL_LARGE
+            Md3eStyle.SIZE_M -> return Md3eStyle.TYPE_TITLE_MEDIUM
+            Md3eStyle.SIZE_L -> return Md3eStyle.TYPE_HEADLINE_SMALL
+            Md3eStyle.SIZE_XL -> return Md3eStyle.TYPE_HEADLINE_LARGE
+            else -> return Md3eStyle.TYPE_LABEL_LARGE
+
+    static fn iconButtonHeight(size: i32) -> f32:
+        when size:
+            Md3eStyle.SIZE_XS -> return IconButtonTokenVals.XSmallContainerHeight
+            Md3eStyle.SIZE_S -> return IconButtonTokenVals.SmallContainerHeight
+            Md3eStyle.SIZE_M -> return IconButtonTokenVals.MediumContainerHeight
+            Md3eStyle.SIZE_L -> return IconButtonTokenVals.LargeContainerHeight
+            Md3eStyle.SIZE_XL -> return IconButtonTokenVals.XLargeContainerHeight
+            else -> return IconButtonTokenVals.SmallContainerHeight
+
+    static fn iconButtonIconSize(size: i32) -> f32:
+        when size:
+            Md3eStyle.SIZE_XS -> return IconButtonTokenVals.XSmallIconSize
+            Md3eStyle.SIZE_S -> return IconButtonTokenVals.SmallIconSize
+            Md3eStyle.SIZE_M -> return IconButtonTokenVals.MediumIconSize
+            Md3eStyle.SIZE_L -> return IconButtonTokenVals.LargeIconSize
+            Md3eStyle.SIZE_XL -> return IconButtonTokenVals.XLargeIconSize
+            else -> return IconButtonTokenVals.SmallIconSize
+
+    static fn iconButtonSpace(size: i32, widthVariant: i32) -> f32:
+        if widthVariant == IconButton.WIDTH_NARROW:
+            when size:
+                Md3eStyle.SIZE_XS -> return IconButtonTokenVals.XSmallNarrowLeadingSpace
+                Md3eStyle.SIZE_S -> return IconButtonTokenVals.SmallNarrowLeadingSpace
+                Md3eStyle.SIZE_M -> return IconButtonTokenVals.MediumNarrowLeadingSpace
+                Md3eStyle.SIZE_L -> return IconButtonTokenVals.LargeNarrowLeadingSpace
+                Md3eStyle.SIZE_XL -> return IconButtonTokenVals.XLargeNarrowLeadingSpace
+                else -> return IconButtonTokenVals.SmallNarrowLeadingSpace
+        elif widthVariant == IconButton.WIDTH_WIDE:
+            when size:
+                Md3eStyle.SIZE_XS -> return IconButtonTokenVals.XSmallWideLeadingSpace
+                Md3eStyle.SIZE_S -> return IconButtonTokenVals.SmallWideLeadingSpace
+                Md3eStyle.SIZE_M -> return IconButtonTokenVals.MediumWideLeadingSpace
+                Md3eStyle.SIZE_L -> return IconButtonTokenVals.LargeWideLeadingSpace
+                Md3eStyle.SIZE_XL -> return IconButtonTokenVals.XLargeWideLeadingSpace
+                else -> return IconButtonTokenVals.SmallWideLeadingSpace
+        when size:
+            Md3eStyle.SIZE_XS -> return IconButtonTokenVals.XSmallDefaultLeadingSpace
+            Md3eStyle.SIZE_S -> return IconButtonTokenVals.SmallDefaultLeadingSpace
+            Md3eStyle.SIZE_M -> return IconButtonTokenVals.MediumDefaultLeadingSpace
+            Md3eStyle.SIZE_L -> return IconButtonTokenVals.LargeDefaultLeadingSpace
+            Md3eStyle.SIZE_XL -> return IconButtonTokenVals.XLargeDefaultLeadingSpace
+            else -> return IconButtonTokenVals.SmallDefaultLeadingSpace
+
+    static fn lerpBg(fromCol: i32, toCol: i32, t: f32) -> i32:
+        val ct = Md3eStyle.clampF(t, 0.0f, 1.0f)
+        if ColorArgb.alphaOf(fromCol) == 0 && ColorArgb.alphaOf(toCol) == 0:
+            return 0
+        if ColorArgb.alphaOf(fromCol) == 0:
+            return ColorArgb.withAlpha(toCol, ((ColorArgb.alphaOf(toCol) as f32) / 255.0f) * ct)
+        if ColorArgb.alphaOf(toCol) == 0:
+            return ColorArgb.withAlpha(fromCol, ((ColorArgb.alphaOf(fromCol) as f32) / 255.0f) * (1.0f - ct))
+        return ColorArgb.lerpColor(fromCol, toCol, ct)
+
+# ---------- Button & ToggleButton ----------
+
+class ButtonDelegate implements NodeDelegate:
+    var label: String = ""
+    var variant: i32 = Button.VARIANT_FILLED
+    var size: i32 = Md3eStyle.SIZE_S
+    var shapeMode: i32 = Button.SHAPE_ROUND
+    var iconId: i32 = -1
+    var trailingIconId: i32 = -1
+    var checkedIconId: i32 = -1
+    var toggleable: bool = false
+    var promotedSingleSelect: bool = false
+    var checked: bool = false
+    var checkedProgress: f32 = 0.0f
+    var checkedHandle: i32 = -1
+    var pressed: bool = false
+    var hasGroupCorners: bool = false
+    var groupVertical: bool = false
+    var groupStartOuter: bool = false
+    var groupEndOuter: bool = false
+    var groupInnerDp: f32 = ButtonTokenVals.ConnectedGroupSmallInnerCornerCornerSize
+    var groupPressedInnerDp: f32 = ButtonTokenVals.ConnectedGroupSmallPressedInnerCornerCornerSize
+    var parentGroupId: i32 = -1
+    var childGroupIndex: i32 = -1
+    var onToggle: Runnable = null
+    var corners: CornerMorphState = null
+    var ripple: RippleState = RippleState(true)
+    var fillPaint: Paint = Paint(Paint.ANTI_ALIAS_FLAG)
+    var strokePaint: Paint = Paint(Paint.ANTI_ALIAS_FLAG)
+    var shadowPaint: Paint = Paint(Paint.ANTI_ALIAS_FLAG)
+    var textPaint: Paint = Paint(Paint.ANTI_ALIAS_FLAG)
+    var rect: RectF = RectF()
+    var path: Path = Path()
+    var radii: [f32] = [f32; 8]
+    var cachedTextW: f32 = 0.0f
+    var lastTextLabel: String = null
+    var lastTextDensity: f32 = -1.0f
+    var lastTextFontScale: f32 = -1.0f
+    var lastTextSize: i32 = -1
+
+    init(
+        label: String,
+        variant: i32,
+        size: i32,
+        shapeMode: i32,
+        iconId: i32,
+        trailingIconId: i32,
+        toggleable: bool,
+        checked: bool,
+        checkedIconId: i32
+    ):
+        self.label = label != null ? label : ""
+        self.variant = variant
+        self.size = size
+        self.shapeMode = shapeMode
+        self.iconId = iconId
+        self.trailingIconId = trailingIconId
+        self.toggleable = toggleable
+        self.checked = checked
+        self.checkedProgress = checked ? 1.0f : 0.0f
+        self.checkedIconId = checkedIconId
+        val restR = defaultCornerDp(false)
+        self.corners = CornerMorphState.uniform(restR, 800.0f, 0.6f)
+        fillPaint.setStyle(Paint.Style.FILL)
+        strokePaint.setStyle(Paint.Style.STROKE)
+        shadowPaint.setStyle(Paint.Style.FILL)
+        textPaint.setTextAlign(Paint.Align.LEFT)
+
+    fn pillTopY(h: f32, d: f32) -> f32:
+        val visH = Math.min(h, ActionMetrics.buttonHeight(size) * d)
+        return (h - visH) * 0.5f
+
+    fn defaultCornerDp(forPressed: bool) -> f32:
+        val h = ActionMetrics.buttonHeight(size)
+        if forPressed:
+            return ActionMetrics.buttonPressedCorner(size)
+        val roundR = h * 0.5f
+        val sqR = ActionMetrics.buttonSquareCorner(size)
+        if toggleable && checked:
+            return shapeMode == Button.SHAPE_ROUND ? sqR : roundR
+        return shapeMode == Button.SHAPE_ROUND ? roundR : sqR
+
+    fn updateCornerTarget(ctx: KoraContext, nodeId: i32):
+        val ms = ctx.motionScheme
+        corners.stiffness = ms.fastSpatialStiffness
+        corners.dampingRatio = ms.fastSpatialDamping
+        val h = ActionMetrics.buttonHeight(size)
+        val roundR = h * 0.5f
+        if hasGroupCorners:
+            val startR = groupStartOuter ? roundR : (pressed ? groupPressedInnerDp : (checked ? roundR : groupInnerDp))
+            val endR = groupEndOuter ? roundR : (pressed ? groupPressedInnerDp : (checked ? roundR : groupInnerDp))
+            if groupVertical:
+                corners.setTarget(startR, startR, endR, endR)
+            else:
+                corners.setTarget(startR, endR, endR, startR)
+        else:
+            val r = defaultCornerDp(pressed)
+            corners.setTarget(r, r, r, r)
+        if corners.isAnimating():
+            ctx.requestTick(nodeId)
+
+    fn measureLabelWidth(ctx: KoraContext) -> f32:
+        if label.length() == 0:
+            return 0.0f
+        if lastTextSize == size && lastTextDensity == ctx.density && lastTextFontScale == ctx.fontScale && (lastTextLabel == label || (lastTextLabel != null && lastTextLabel.equals(label))):
+            return cachedTextW
+        val style = Md3eStyle.resolveTextStyle(ctx, ActionMetrics.buttonTextRole(size))
+        ctx.typeScale.applyToPaint(textPaint, style, ctx.density, ctx.fontScale)
+        cachedTextW = textPaint.measureText(label)
+        lastTextLabel = label
+        lastTextDensity = ctx.density
+        lastTextFontScale = ctx.fontScale
+        lastTextSize = size
+        return cachedTextW
+
+    fn setCheckedState(ctx: KoraContext, nodeId: i32, next: bool, fireCallback: bool):
+        if !toggleable || checked == next:
+            return
+        checked = next
+        ctx.pool.setFlag(nodeId, NodePool.NF_CHECKED, checked)
+        val ms = ctx.motionScheme
+        checkedHandle = ctx.springs.animate(nodeId, 1, checkedProgress, checked ? 1.0f : 0.0f, ms.fastEffectsStiffness, ms.fastEffectsDamping)
+        updateCornerTarget(ctx, nodeId)
+        ctx.requestTick(nodeId)
+        ctx.markDirty(nodeId, (checkedIconId >= 0 && checkedIconId != iconId) ? (NodePool.DF_MEASURE | NodePool.DF_DRAW) : NodePool.DF_DRAW)
+        if fireCallback && onToggle != null:
+            onToggle.run()
+
+    fn snapGroupCorners():
+        val h = ActionMetrics.buttonHeight(size)
+        val roundR = h * 0.5f
+        if hasGroupCorners:
+            val startR = groupStartOuter ? roundR : (checked ? roundR : groupInnerDp)
+            val endR = groupEndOuter ? roundR : (checked ? roundR : groupInnerDp)
+            if groupVertical:
+                corners.snapTo(startR, startR, endR, endR)
+            else:
+                corners.snapTo(startR, endR, endR, startR)
+        else:
+            val r = defaultCornerDp(false)
+            corners.snapTo(r, r, r, r)
+
+    fn resolveContainerColor(ctx: KoraContext, enabled: bool) -> i32:
+        val cs = ctx.colors
+        if !enabled:
+            if variant == Button.VARIANT_OUTLINED || variant == Button.VARIANT_TEXT:
+                return 0
+            return Md3eStyle.disabledContainerColor(cs.onSurface)
+        if toggleable:
+            if promotedSingleSelect:
+                return ColorArgb.lerpColor(cs.secondaryContainer, cs.primary, Md3eStyle.clampF(checkedProgress, 0.0f, 1.0f))
+            var unselBg = cs.surfaceContainerHighest
+            var selBg = cs.primary
+            if variant == Button.VARIANT_TONAL:
+                unselBg = cs.secondaryContainer
+                selBg = cs.secondary
+            elif variant == Button.VARIANT_OUTLINED:
+                unselBg = 0
+                selBg = cs.inverseSurface
+            elif variant == Button.VARIANT_ELEVATED:
+                unselBg = cs.surfaceContainerLow
+                selBg = cs.primary
+            elif variant == Button.VARIANT_TEXT:
+                unselBg = 0
+                selBg = cs.primaryContainer
+            return ActionMetrics.lerpBg(unselBg, selBg, Md3eStyle.clampF(checkedProgress, 0.0f, 1.0f))
+        when variant:
+            Button.VARIANT_FILLED -> return cs.primary
+            Button.VARIANT_TONAL -> return cs.secondaryContainer
+            Button.VARIANT_ELEVATED -> return cs.surfaceContainerLow
+            Button.VARIANT_OUTLINED -> return 0
+            Button.VARIANT_TEXT -> return 0
+            else -> return cs.primary
+
+    fn resolveContentColor(ctx: KoraContext, enabled: bool) -> i32:
+        val cs = ctx.colors
+        if !enabled:
+            return Md3eStyle.disabledContentColor(cs.onSurface)
+        if toggleable:
+            if promotedSingleSelect:
+                return ColorArgb.lerpColor(cs.onSecondaryContainer, cs.onPrimary, Md3eStyle.clampF(checkedProgress, 0.0f, 1.0f))
+            var unselFg = cs.onSurfaceVariant
+            var selFg = cs.onPrimary
+            if variant == Button.VARIANT_TONAL:
+                unselFg = cs.onSecondaryContainer
+                selFg = cs.onSecondary
+            elif variant == Button.VARIANT_OUTLINED:
+                unselFg = cs.onSurfaceVariant
+                selFg = cs.inverseOnSurface
+            elif variant == Button.VARIANT_ELEVATED:
+                unselFg = cs.primary
+                selFg = cs.onPrimary
+            elif variant == Button.VARIANT_TEXT:
+                unselFg = cs.primary
+                selFg = cs.onPrimaryContainer
+            return ColorArgb.lerpColor(unselFg, selFg, Md3eStyle.clampF(checkedProgress, 0.0f, 1.0f))
+        when variant:
+            Button.VARIANT_FILLED -> return cs.onPrimary
+            Button.VARIANT_TONAL -> return cs.onSecondaryContainer
+            Button.VARIANT_ELEVATED -> return cs.primary
+            Button.VARIANT_OUTLINED -> return cs.onSurfaceVariant
+            Button.VARIANT_TEXT -> return cs.primary
+            else -> return cs.onPrimary
+
+    @kora_measure
+    override fn onMeasure(ctx: KoraContext, nodeId: i32, wBounds: WidthBounds, hBounds: HeightBounds) -> Size2i:
+        val d = ctx.density
+        val hDp = ActionMetrics.buttonHeight(size)
+        val padL = ActionMetrics.buttonPadStart(size) * d
+        val padR = ActionMetrics.buttonPadEnd(size) * d
+        val activeIcon = (toggleable && checked && checkedIconId >= 0) ? checkedIconId : iconId
+        val iconSz = ActionMetrics.buttonIconSize(size) * d
+        val iconGap = ActionMetrics.buttonIconGap(size) * d
+        val textW = measureLabelWidth(ctx)
+        var contentW = textW
+        if activeIcon >= 0:
+            contentW = contentW + iconSz + (textW > 0.0f ? iconGap : 0.0f)
+        if trailingIconId >= 0:
+            contentW = contentW + iconSz + ((textW > 0.0f || activeIcon >= 0) ? iconGap : 0.0f)
+        val totalW = Math.ceil((padL + contentW + padR) as f64) as i32
+        val minTouchPx = Math.ceil((48.0f * d) as f64) as i32
+        val visHPx = Math.ceil((hDp * d) as f64) as i32
+        val totalH = visHPx < minTouchPx ? minTouchPx : visHPx
+        val pw = ctx.pool.prefW[nodeId]
+        val baseW = pw >= 0.0f ? (pw as i32) : (totalW < minTouchPx ? minTouchPx : totalW)
+        return Size2i(wBounds.constrain(baseW), hBounds.constrain(totalH))
+
+    override fn onLayout(ctx: KoraContext, nodeId: i32, w: i32, h: i32) -> void:
+        return
+
+    @kora_draw
+    override fn onDraw(ctx: KoraContext, nodeId: i32, canvas: Canvas, w: f32, h: f32) -> void:
+        val d = ctx.density
+        if checkedHandle >= 0:
+            checkedProgress = Md3eStyle.clampF(ctx.springs.getValue(checkedHandle, checkedProgress), 0.0f, 1.0f)
+        corners.updateCached()
+        val visH = Math.min(h, ActionMetrics.buttonHeight(size) * d)
+        val topY = (h - visH) * 0.5f
+        val botY = topY + visH
+        val tl = corners.curTL * d
+        val tr = corners.curTR * d
+        val br = corners.curBR * d
+        val bl = corners.curBL * d
+        val enabled = ctx.pool.hasFlag(nodeId, NodePool.NF_ENABLED)
+        val bg = resolveContainerColor(ctx, enabled)
+        val fg = resolveContentColor(ctx, enabled)
+        if variant == Button.VARIANT_ELEVATED && enabled && !ctx.colors.isDark():
+            val scSh = canvas.save()
+            canvas.translate(0.0f, topY)
+            Md3eStyle.drawElevationShadow(canvas, rect, radii, path, w, visH, tl, tr, br, bl, pressed ? 1.0f : 2.0f, d, shadowPaint, ctx.colors.scrim)
+            canvas.restoreToCount(scSh)
+        if ColorArgb.alphaOf(bg) > 0:
+            fillPaint.setColor(bg)
+            Md3eStyle.drawRoundRectFast(canvas, rect, radii, path, 0.0f, topY, w, botY, tl, tr, br, bl, fillPaint)
+        if enabled && ripple.active:
+            val scRip = canvas.save()
+            canvas.translate(0.0f, topY)
+            Md3eStyle.fillRoundRectPath(path, rect, radii, 0.0f, 0.0f, w, visH, tl, tr, br, bl)
+            ripple.draw(canvas, w, visH, d, fg, path)
+            canvas.restoreToCount(scRip)
+        if variant == Button.VARIANT_OUTLINED && (!toggleable || checkedProgress < 0.85f):
+            val sw = ActionMetrics.buttonOutlineWidth(size) * d
+            val half = sw * 0.5f
+            val baseOut = enabled ? ctx.colors.outlineVariant : Md3eStyle.disabledContainerColor(ctx.colors.onSurface)
+            val outAlpha = toggleable ? (((ColorArgb.alphaOf(baseOut) as f32) / 255.0f) * (1.0f - checkedProgress)) : ((ColorArgb.alphaOf(baseOut) as f32) / 255.0f)
+            strokePaint.setStrokeWidth(sw)
+            strokePaint.setColor(ColorArgb.withAlpha(baseOut, outAlpha))
+            Md3eStyle.drawRoundRectFast(canvas, rect, radii, path, half, topY + half, w - half, botY - half, tl - half, tr - half, br - half, bl - half, strokePaint)
+        if ctx.pool.hasFlag(nodeId, NodePool.NF_FOCUSED):
+            val scFoc = canvas.save()
+            canvas.translate(0.0f, topY)
+            Md3eStyle.drawFocusRingIfFocused(ctx, nodeId, canvas, rect, radii, path, w, visH, tl, tr, br, bl, strokePaint)
+            canvas.restoreToCount(scFoc)
+
+        # Optical horizontal centering for asymmetric connected corners
+        val optDx = CornerMorphState.opticalCenterOffset(w, visH, tl, tr, br, bl)
+        val activeIcon = (toggleable && checked && checkedIconId >= 0) ? checkedIconId : iconId
+        val iconSz = ActionMetrics.buttonIconSize(size) * d
+        val iconGap = ActionMetrics.buttonIconGap(size) * d
+        val textW = measureLabelWidth(ctx)
+        val padL = ActionMetrics.buttonPadStart(size) * d
+        val padR = ActionMetrics.buttonPadEnd(size) * d
+        val leadReserve = activeIcon >= 0 ? (iconSz + (label.length() > 0 ? iconGap : 0.0f)) : 0.0f
+        val trailReserve = trailingIconId >= 0 ? (iconSz + ((label.length() > 0 || activeIcon >= 0) ? iconGap : 0.0f)) : 0.0f
+        val maxTextW = Math.max(0.0f, w - padL - padR - leadReserve - trailReserve)
+        var drawnLabel = ""
+        var drawnTextW = 0.0f
+        if label.length() > 0:
+            val style = Md3eStyle.resolveTextStyle(ctx, ActionMetrics.buttonTextRole(size))
+            ctx.typeScale.applyToPaint(textPaint, style, d, ctx.fontScale)
+            textPaint.setColor(fg)
+            drawnLabel = NavDrawUtil.ellipsizeToWidth(label, maxTextW, textPaint)
+            drawnTextW = drawnLabel.length() == label.length() ? textW : (drawnLabel.length() > 0 ? textPaint.measureText(drawnLabel) : 0.0f)
+        var contentW = drawnTextW
+        if activeIcon >= 0:
+            contentW = contentW + iconSz + (drawnTextW > 0.0f ? iconGap : 0.0f)
+        if trailingIconId >= 0:
+            contentW = contentW + iconSz + ((drawnTextW > 0.0f || activeIcon >= 0) ? iconGap : 0.0f)
+        var curX = ((w - contentW) * 0.5f) + optDx
+        val cy = h * 0.5f
+        if activeIcon >= 0:
+            KoraIcons.draw(canvas, activeIcon, toggleable && checked, curX + (iconSz * 0.5f), cy, iconSz, fg)
+            curX = curX + iconSz + (drawnTextW > 0.0f ? iconGap : 0.0f)
+        if drawnLabel.length() > 0:
+            val by = Md3eStyle.textBaselineCenter(textPaint, cy)
+            canvas.drawText(drawnLabel, curX, by, textPaint)
+            curX = curX + drawnTextW + (trailingIconId >= 0 ? iconGap : 0.0f)
+        if trailingIconId >= 0:
+            KoraIcons.draw(canvas, trailingIconId, false, curX + (iconSz * 0.5f), cy, iconSz, fg)
+
+    override fn onTouch(ctx: KoraContext, nodeId: i32, action: i32, x: f32, y: f32, rawX: f32, rawY: f32) -> bool:
+        if !ctx.pool.hasFlag(nodeId, NodePool.NF_ENABLED):
+            return false
+        if action == MotionEvent.ACTION_DOWN:
+            val topY = pillTopY(ctx.pool.h[nodeId], ctx.density)
+            pressed = true
+            ripple.press(x, y - topY)
+            updateCornerTarget(ctx, nodeId)
+            if ripple.active:
+                ctx.requestTick(nodeId)
+            if parentGroupId >= 0:
+                ButtonGroup.notifyChildPressed(ctx, parentGroupId, childGroupIndex, true)
+            return true
+        elif action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL:
+            pressed = false
+            ripple.release()
+            updateCornerTarget(ctx, nodeId)
+            if ripple.active:
+                ctx.requestTick(nodeId)
+            if parentGroupId >= 0:
+                ButtonGroup.notifyChildPressed(ctx, parentGroupId, childGroupIndex, false)
+            return true
+        return false
+
+    override fn onClick(ctx: KoraContext, nodeId: i32) -> void:
+        if !ctx.pool.hasFlag(nodeId, NodePool.NF_ENABLED):
+            return
+        if toggleable:
+            if parentGroupId >= 0 && ButtonGroup.isSingleSelect(ctx, parentGroupId):
+                ButtonGroup.selectChildByNode(ctx, parentGroupId, nodeId)
+            else:
+                setCheckedState(ctx, nodeId, !checked, true)
+
+    @kora_frame_hot
+    override fn onTick(ctx: KoraContext, nodeId: i32, dtSec: f32) -> bool:
+        val cAlive = corners.step(dtSec)
+        val rAlive = ripple.step(dtSec)
+        var sAlive = false
+        if checkedHandle >= 0:
+            checkedProgress = Md3eStyle.clampF(ctx.springs.getValue(checkedHandle, checkedProgress), 0.0f, 1.0f)
+            if ctx.springs.isSettled(checkedHandle):
+                checkedProgress = checked ? 1.0f : 0.0f
+                checkedHandle = -1
+            else:
+                sAlive = true
+        return cAlive || rAlive || sAlive
+
+    override fn onDetach(ctx: KoraContext, nodeId: i32) -> void:
+        ripple.cancel()
+        ctx.springs.cancelNode(nodeId)
+
+object Button:
+    static const VARIANT_FILLED: i32 = 0
+    static const VARIANT_TONAL: i32 = 1
+    static const VARIANT_ELEVATED: i32 = 2
+    static const VARIANT_OUTLINED: i32 = 3
+    static const VARIANT_TEXT: i32 = 4
+
+    static const SHAPE_ROUND: i32 = 0
+    static const SHAPE_SQUARE: i32 = 1
+
+    static fn create(
+        ctx: KoraContext,
+        label: String,
+        variant: i32 = Button.VARIANT_FILLED,
+        size: i32 = Md3eStyle.SIZE_S,
+        iconId: i32 = -1,
+        trailingIconId: i32 = -1,
+        shapeMode: i32 = Button.SHAPE_ROUND,
+        enabled: bool = true,
+        onClick: Runnable = null
+    ) -> i32:
+        val id = ctx.pool.alloc(NodePool.NK_CUSTOM)
+        val del = ButtonDelegate(label, variant, size, shapeMode, iconId, trailingIconId, false, false, -1)
+        ctx.pool.setDelegate(id, del)
+        ctx.pool.setFlag(id, (NodePool.NF_INTERACTIVE | NodePool.NF_CLICKABLE | NodePool.NF_FOCUSABLE), true)
+        ctx.pool.setFlag(id, NodePool.NF_ENABLED, enabled)
+        ctx.pool.setA11y(id, "button", label)
+        if onClick != null:
+            ctx.pool.setClick(id, onClick)
+        ctx.attachToParent(id)
+        return id
+
+    static fn setLabel(ctx: KoraContext, nodeId: i32, label: String) -> void:
+        val d = ctx.pool.getDelegate(nodeId) as? ButtonDelegate
+        if d != null:
+            val safe = label != null ? label : ""
+            if d.label == safe || d.label.equals(safe):
+                return
+            d.label = safe
+            d.lastTextLabel = null
+            ctx.pool.setA11y(nodeId, "button", d.label)
+            ctx.markDirty(nodeId, (NodePool.DF_MEASURE | NodePool.DF_DRAW))
+
+    static fn setEnabled(ctx: KoraContext, nodeId: i32, enabled: bool) -> void:
+        if ctx.pool.hasFlag(nodeId, NodePool.NF_ENABLED) == enabled:
+            return
+        ctx.pool.setFlag(nodeId, NodePool.NF_ENABLED, enabled)
+        ctx.markDirty(nodeId, NodePool.DF_DRAW)
+
+object ToggleButton:
+    static fn create(
+        ctx: KoraContext,
+        label: String,
+        checked: bool = false,
+        variant: i32 = Button.VARIANT_TONAL,
+        size: i32 = Md3eStyle.SIZE_S,
+        iconId: i32 = -1,
+        checkedIconId: i32 = -1,
+        shapeMode: i32 = Button.SHAPE_ROUND,
+        enabled: bool = true,
+        onToggle: Runnable = null
+    ) -> i32:
+        val id = ctx.pool.alloc(NodePool.NK_CUSTOM)
+        val del = ButtonDelegate(label, variant, size, shapeMode, iconId, -1, true, checked, checkedIconId)
+        del.onToggle = onToggle
+        ctx.pool.setDelegate(id, del)
+        ctx.pool.setFlag(id, (NodePool.NF_INTERACTIVE | NodePool.NF_CLICKABLE | NodePool.NF_FOCUSABLE), true)
+        ctx.pool.setFlag(id, NodePool.NF_ENABLED, enabled)
+        ctx.pool.setFlag(id, NodePool.NF_CHECKED, checked)
+        ctx.pool.setA11y(id, "button", label)
+        ctx.attachToParent(id)
+        return id
+
+    static fn setChecked(ctx: KoraContext, nodeId: i32, checked: bool) -> void:
+        val d = ctx.pool.getDelegate(nodeId) as? ButtonDelegate
+        if d != null:
+            d.setCheckedState(ctx, nodeId, checked, false)
+
+    static fn isChecked(ctx: KoraContext, nodeId: i32) -> bool:
+        val d = ctx.pool.getDelegate(nodeId) as? ButtonDelegate
+        return d != null && d.checked
+
+    static fn bindSignal(ctx: KoraContext, nodeId: i32, sig: SignalBool) -> void:
+        if sig == null:
+            return
+        sig.bindContext(ctx)
+        ToggleButton.setChecked(ctx, nodeId, sig.get())
+        val ctxRef = ctx
+        val sigRef = sig
+        val nid = nodeId
+        val d = ctx.pool.getDelegate(nodeId) as? ButtonDelegate
+        if d != null:
+            val cb: Runnable = || => {
+                sigRef.set(ToggleButton.isChecked(ctxRef, nid))
+            }
+            d.onToggle = cb
+        sig.subscribeCallback(|| => {
+            ToggleButton.setChecked(ctxRef, nid, sigRef.get())
+        })
+
+# ---------- IconButton & IconToggleButton ----------
+
+class IconButtonDelegate implements NodeDelegate:
+    var symbolId: i32 = 0
+    var checkedSymbolId: i32 = -1
+    var variant: i32 = IconButton.VARIANT_STANDARD
+    var size: i32 = Md3eStyle.SIZE_S
+    var widthVariant: i32 = IconButton.WIDTH_DEFAULT
+    var filledIcon: bool = false
+    var toggleable: bool = false
+    var checked: bool = false
+    var checkedProgress: f32 = 0.0f
+    var checkedHandle: i32 = -1
+    var pressed: bool = false
+    var onToggle: Runnable = null
+    var corners: CornerMorphState = null
+    var ripple: RippleState = RippleState(true)
+    var fillPaint: Paint = Paint(Paint.ANTI_ALIAS_FLAG)
+    var strokePaint: Paint = Paint(Paint.ANTI_ALIAS_FLAG)
+    var rect: RectF = RectF()
+    var path: Path = Path()
+    var radii: [f32] = [f32; 8]
+
+    init(symbolId: i32, checkedSymbolId: i32, variant: i32, size: i32, widthVariant: i32, filledIcon: bool, toggleable: bool, checked: bool):
+        self.symbolId = symbolId
+        self.checkedSymbolId = checkedSymbolId
+        self.variant = variant
+        self.size = size
+        self.widthVariant = widthVariant
+        self.filledIcon = filledIcon
+        self.toggleable = toggleable
+        self.checked = checked
+        self.checkedProgress = checked ? 1.0f : 0.0f
+        self.corners = CornerMorphState.uniform(cornerTargetDp(false), 800.0f, 0.6f)
+        fillPaint.setStyle(Paint.Style.FILL)
+        strokePaint.setStyle(Paint.Style.STROKE)
+
+    fn cornerTargetDp(forPressed: bool) -> f32:
+        val h = ActionMetrics.iconButtonHeight(size)
+        if forPressed:
+            return ActionMetrics.buttonPressedCorner(size)
+        if toggleable && checked:
+            return ActionMetrics.buttonSquareCorner(size)
+        return h * 0.5f
+
+    fn setCheckedState(ctx: KoraContext, nodeId: i32, next: bool, fireCallback: bool):
+        if !toggleable || checked == next:
+            return
+        checked = next
+        ctx.pool.setFlag(nodeId, NodePool.NF_CHECKED, checked)
+        val ms = ctx.motionScheme
+        checkedHandle = ctx.springs.animate(nodeId, 1, checkedProgress, checked ? 1.0f : 0.0f, ms.fastEffectsStiffness, ms.fastEffectsDamping)
+        val r = cornerTargetDp(pressed)
+        corners.stiffness = ms.fastSpatialStiffness
+        corners.dampingRatio = ms.fastSpatialDamping
+        corners.setTarget(r, r, r, r)
+        ctx.requestTick(nodeId)
+        if fireCallback && onToggle != null:
+            onToggle.run()
+
+    @kora_measure
+    override fn onMeasure(ctx: KoraContext, nodeId: i32, wBounds: WidthBounds, hBounds: HeightBounds) -> Size2i:
+        val d = ctx.density
+        val hDp = ActionMetrics.iconButtonHeight(size)
+        val iconDp = ActionMetrics.iconButtonIconSize(size)
+        val spaceDp = ActionMetrics.iconButtonSpace(size, widthVariant)
+        val wDp = iconDp + (spaceDp * 2.0f)
+        val minTouchPx = Math.ceil((48.0f * d) as f64) as i32
+        val visW = Math.ceil((wDp * d) as f64) as i32
+        val visH = Math.ceil((hDp * d) as f64) as i32
+        val outW = visW < minTouchPx ? minTouchPx : visW
+        val outH = visH < minTouchPx ? minTouchPx : visH
+        return Size2i(wBounds.constrain(outW), hBounds.constrain(outH))
+
+    override fn onLayout(ctx: KoraContext, nodeId: i32, w: i32, h: i32) -> void:
+        return
+
+    @kora_draw
+    override fn onDraw(ctx: KoraContext, nodeId: i32, canvas: Canvas, w: f32, h: f32) -> void:
+        val d = ctx.density
+        val cs = ctx.colors
+        val enabled = ctx.pool.hasFlag(nodeId, NodePool.NF_ENABLED)
+        if checkedHandle >= 0:
+            checkedProgress = Md3eStyle.clampF(ctx.springs.getValue(checkedHandle, checkedProgress), 0.0f, 1.0f)
+        corners.updateCached()
+        val tl = corners.curTL * d
+        val tr = corners.curTR * d
+        val br = corners.curBR * d
+        val bl = corners.curBL * d
+        var bg = 0
+        var fg = cs.onSurfaceVariant
+        if !enabled:
+            bg = (variant == IconButton.VARIANT_FILLED || variant == IconButton.VARIANT_TONAL) ? Md3eStyle.disabledContainerColor(cs.onSurface) : 0
+            fg = Md3eStyle.disabledContentColor(cs.onSurface)
+        elif toggleable:
+            if variant == IconButton.VARIANT_FILLED:
+                bg = ColorArgb.lerpColor(cs.surfaceContainerHighest, cs.primary, checkedProgress)
+                fg = ColorArgb.lerpColor(cs.primary, cs.onPrimary, checkedProgress)
+            elif variant == IconButton.VARIANT_TONAL:
+                bg = ColorArgb.lerpColor(cs.secondaryContainer, cs.secondary, checkedProgress)
+                fg = ColorArgb.lerpColor(cs.onSecondaryContainer, cs.onSecondary, checkedProgress)
+            elif variant == IconButton.VARIANT_OUTLINED:
+                bg = ActionMetrics.lerpBg(0, cs.inverseSurface, checkedProgress)
+                fg = ColorArgb.lerpColor(cs.onSurfaceVariant, cs.inverseOnSurface, checkedProgress)
+            else:
+                bg = 0
+                fg = ColorArgb.lerpColor(cs.onSurfaceVariant, cs.primary, checkedProgress)
+        else:
+            when variant:
+                IconButton.VARIANT_FILLED ->
+                    bg = cs.primary
+                    fg = cs.onPrimary
+                IconButton.VARIANT_TONAL ->
+                    bg = cs.secondaryContainer
+                    fg = cs.onSecondaryContainer
+                IconButton.VARIANT_OUTLINED ->
+                    bg = 0
+                    fg = cs.onSurfaceVariant
+                else ->
+                    bg = 0
+                    fg = cs.onSurfaceVariant
+
+        val visHDp = ActionMetrics.iconButtonHeight(size)
+        val visWDp = ActionMetrics.iconButtonIconSize(size) + (ActionMetrics.iconButtonSpace(size, widthVariant) * 2.0f)
+        val visW = Math.min(w, visWDp * d)
+        val visH = Math.min(h, visHDp * d)
+        val leftX = (w - visW) * 0.5f
+        val topY = (h - visH) * 0.5f
+        val rightX = leftX + visW
+        val botY = topY + visH
+        if ColorArgb.alphaOf(bg) > 0:
+            fillPaint.setColor(bg)
+            Md3eStyle.drawRoundRectFast(canvas, rect, radii, path, leftX, topY, rightX, botY, tl, tr, br, bl, fillPaint)
+        if enabled && ripple.active:
+            val scRip = canvas.save()
+            canvas.translate(leftX, topY)
+            Md3eStyle.fillRoundRectPath(path, rect, radii, 0.0f, 0.0f, visW, visH, tl, tr, br, bl)
+            ripple.draw(canvas, visW, visH, d, fg, path)
+            canvas.restoreToCount(scRip)
+        if variant == IconButton.VARIANT_OUTLINED && (!toggleable || checkedProgress < 0.85f):
+            val sw = ActionMetrics.buttonOutlineWidth(size) * d
+            val half = sw * 0.5f
+            val baseOut = enabled ? cs.outlineVariant : Md3eStyle.disabledContainerColor(cs.onSurface)
+            val oa = toggleable ? (((ColorArgb.alphaOf(baseOut) as f32) / 255.0f) * (1.0f - checkedProgress)) : ((ColorArgb.alphaOf(baseOut) as f32) / 255.0f)
+            strokePaint.setStrokeWidth(sw)
+            strokePaint.setColor(ColorArgb.withAlpha(baseOut, oa))
+            Md3eStyle.drawRoundRectFast(canvas, rect, radii, path, leftX + half, topY + half, rightX - half, botY - half, tl - half, tr - half, br - half, bl - half, strokePaint)
+        val drawSym = (toggleable && checked && checkedSymbolId >= 0) ? checkedSymbolId : symbolId
+        val drawFilled = toggleable ? checked : filledIcon
+        KoraIcons.draw(canvas, drawSym, drawFilled, w * 0.5f, h * 0.5f, ActionMetrics.iconButtonIconSize(size) * d, fg)
+
+    override fn onTouch(ctx: KoraContext, nodeId: i32, action: i32, x: f32, y: f32, rawX: f32, rawY: f32) -> bool:
+        if !ctx.pool.hasFlag(nodeId, NodePool.NF_ENABLED):
+            return false
+        val ms = ctx.motionScheme
+        if action == MotionEvent.ACTION_DOWN:
+            val d = ctx.density
+            val w = ctx.pool.w[nodeId]
+            val h = ctx.pool.h[nodeId]
+            val visHDp = ActionMetrics.iconButtonHeight(size)
+            val visWDp = ActionMetrics.iconButtonIconSize(size) + (ActionMetrics.iconButtonSpace(size, widthVariant) * 2.0f)
+            val visW = Math.min(w, visWDp * d)
+            val visH = Math.min(h, visHDp * d)
+            val leftX = (w - visW) * 0.5f
+            val topY = (h - visH) * 0.5f
+            pressed = true
+            ripple.press(x - leftX, y - topY)
+            corners.stiffness = ms.fastSpatialStiffness
+            corners.dampingRatio = ms.fastSpatialDamping
+            val r = cornerTargetDp(true)
+            corners.setTarget(r, r, r, r)
+            ctx.requestTick(nodeId)
+            return true
+        elif action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL:
+            pressed = false
+            ripple.release()
+            corners.stiffness = ms.fastSpatialStiffness
+            corners.dampingRatio = ms.fastSpatialDamping
+            val r = cornerTargetDp(false)
+            corners.setTarget(r, r, r, r)
+            ctx.requestTick(nodeId)
+            return true
+        return false
+
+    override fn onClick(ctx: KoraContext, nodeId: i32) -> void:
+        if toggleable && ctx.pool.hasFlag(nodeId, NodePool.NF_ENABLED):
+            setCheckedState(ctx, nodeId, !checked, true)
+
+    @kora_frame_hot
+    override fn onTick(ctx: KoraContext, nodeId: i32, dtSec: f32) -> bool:
+        val cAlive = corners.step(dtSec)
+        val rAlive = ripple.step(dtSec)
+        var sAlive = false
+        if checkedHandle >= 0:
+            checkedProgress = Md3eStyle.clampF(ctx.springs.getValue(checkedHandle, checkedProgress), 0.0f, 1.0f)
+            if ctx.springs.isSettled(checkedHandle):
+                checkedHandle = -1
+            else:
+                sAlive = true
+        return cAlive || rAlive || sAlive
+
+    override fn onDetach(ctx: KoraContext, nodeId: i32) -> void:
+        ripple.cancel()
+        ctx.springs.cancelNode(nodeId)
+
+object IconButton:
+    static const VARIANT_STANDARD: i32 = 0
+    static const VARIANT_FILLED: i32 = 1
+    static const VARIANT_TONAL: i32 = 2
+    static const VARIANT_OUTLINED: i32 = 3
+
+    static const WIDTH_NARROW: i32 = 0
+    static const WIDTH_DEFAULT: i32 = 1
+    static const WIDTH_WIDE: i32 = 2
+
+    static fn create(
+        ctx: KoraContext,
+        symbolId: i32,
+        variant: i32 = IconButton.VARIANT_STANDARD,
+        size: i32 = Md3eStyle.SIZE_S,
+        widthVariant: i32 = IconButton.WIDTH_DEFAULT,
+        filledIcon: bool = false,
+        enabled: bool = true,
+        contentDescription: String = null,
+        onClick: Runnable = null
+    ) -> i32:
+        val id = ctx.pool.alloc(NodePool.NK_CUSTOM)
+        ctx.pool.setDelegate(id, IconButtonDelegate(symbolId, -1, variant, size, widthVariant, filledIcon, false, false))
+        ctx.pool.setFlag(id, (NodePool.NF_INTERACTIVE | NodePool.NF_CLICKABLE | NodePool.NF_FOCUSABLE), true)
+        ctx.pool.setFlag(id, NodePool.NF_ENABLED, enabled)
+        ctx.pool.setA11y(id, "button", contentDescription != null ? contentDescription : "Icon button")
+        if onClick != null:
+            ctx.pool.setClick(id, onClick)
+        ctx.attachToParent(id)
+        return id
+
+object IconToggleButton:
+    static fn create(
+        ctx: KoraContext,
+        symbolId: i32,
+        checked: bool = false,
+        checkedSymbolId: i32 = -1,
+        variant: i32 = IconButton.VARIANT_TONAL,
+        size: i32 = Md3eStyle.SIZE_S,
+        widthVariant: i32 = IconButton.WIDTH_DEFAULT,
+        enabled: bool = true,
+        contentDescription: String = null,
+        onToggle: Runnable = null
+    ) -> i32:
+        val id = ctx.pool.alloc(NodePool.NK_CUSTOM)
+        val del = IconButtonDelegate(symbolId, checkedSymbolId, variant, size, widthVariant, false, true, checked)
+        del.onToggle = onToggle
+        ctx.pool.setDelegate(id, del)
+        ctx.pool.setFlag(id, (NodePool.NF_INTERACTIVE | NodePool.NF_CLICKABLE | NodePool.NF_FOCUSABLE), true)
+        ctx.pool.setFlag(id, NodePool.NF_ENABLED, enabled)
+        ctx.pool.setFlag(id, NodePool.NF_CHECKED, checked)
+        ctx.pool.setA11y(id, "button", contentDescription != null ? contentDescription : "Toggle button")
+        ctx.attachToParent(id)
+        return id
+
+    static fn setChecked(ctx: KoraContext, nodeId: i32, checked: bool) -> void:
+        val d = ctx.pool.getDelegate(nodeId) as? IconButtonDelegate
+        if d != null:
+            d.setCheckedState(ctx, nodeId, checked, false)
+
+    static fn isChecked(ctx: KoraContext, nodeId: i32) -> bool:
+        val d = ctx.pool.getDelegate(nodeId) as? IconButtonDelegate
+        return d != null && d.checked
+
+# ---------- ButtonGroup (Standard expanding + Connected asymmetric corners) ----------
+
+class ButtonGroupDelegate implements NodeDelegate:
+    static const EXPANDED_RATIO: f32 = 0.15f
+
+    var connected: bool = false
+    var vertical: bool = false
+    var singleSelect: bool = false
+    var size: i32 = Md3eStyle.SIZE_S
+    var gapDp: f32 = ButtonTokenVals.StandardGroupSmallBetweenSpace
+    var pressedIndex: i32 = -1
+    var expandAmount: f32 = 0.0f
+    var expandHandle: i32 = -1
+    var childBaseWidths: [i32] = [i32; 16]
+    var childBaseHeights: [i32] = [i32; 16]
+    var childIds: [i32] = [i32; 16]
+    var childCountVal: i32 = 0
+
+    init(connected: bool, size: i32, gapDp: f32, singleSelect: bool, vertical: bool = false):
+        self.connected = connected
+        self.size = size
+        self.gapDp = gapDp
+        self.singleSelect = singleSelect
+        self.vertical = vertical
+
+    fn collectChildren(ctx: KoraContext, nodeId: i32):
+        val pool = ctx.pool
+        childCountVal = 0
+        var c = pool.firstChild[nodeId]
+        while c >= 0 && childCountVal < 16:
+            if pool.isValid(c) && pool.hasFlag(c, NodePool.NF_VISIBLE):
+                childIds[childCountVal] = c
+                childCountVal += 1
+            c = pool.nextSibling[c]
+
+    fn configureChildren(ctx: KoraContext, nodeId: i32):
+        collectChildren(ctx, nodeId)
+        val innerDp = ButtonTokenVals.ConnectedGroupSmallInnerCornerCornerSize
+        val pressedInnerDp = ButtonTokenVals.ConnectedGroupSmallPressedInnerCornerCornerSize
+        var hasExistingChecked = false
+        if singleSelect:
+            var j = 0
+            while j < childCountVal:
+                val jbd = ctx.pool.getDelegate(childIds[j]) as? ButtonDelegate
+                if jbd != null && jbd.toggleable && jbd.checked:
+                    hasExistingChecked = true
+                j += 1
+        var assignedInitialChecked = false
+        var i = 0
+        while i < childCountVal:
+            val cid = childIds[i]
+            val bd = ctx.pool.getDelegate(cid) as? ButtonDelegate
+            if bd != null:
+                bd.parentGroupId = nodeId
+                bd.childGroupIndex = i
+                bd.groupVertical = vertical
+                if singleSelect && !bd.toggleable:
+                    bd.toggleable = true
+                    bd.promotedSingleSelect = true
+                    if !hasExistingChecked && !assignedInitialChecked && bd.variant == Button.VARIANT_FILLED:
+                        bd.checked = true
+                        bd.checkedProgress = 1.0f
+                        ctx.pool.setFlag(cid, NodePool.NF_CHECKED, true)
+                        assignedInitialChecked = true
+                    else:
+                        bd.checked = false
+                        bd.checkedProgress = 0.0f
+                        ctx.pool.setFlag(cid, NodePool.NF_CHECKED, false)
+                if connected:
+                    bd.hasGroupCorners = true
+                    bd.groupStartOuter = (i == 0)
+                    bd.groupEndOuter = (i == (childCountVal - 1))
+                    bd.groupInnerDp = innerDp
+                    bd.groupPressedInnerDp = pressedInnerDp
+                bd.snapGroupCorners()
+            i += 1
+
+    @kora_measure
+    override fn onMeasure(ctx: KoraContext, nodeId: i32, wBounds: WidthBounds, hBounds: HeightBounds) -> Size2i:
+        collectChildren(ctx, nodeId)
+        val gapPx = Math.round((gapDp * ctx.density) as f64) as i32
+        if vertical:
+            val cwb = wBounds
+            val chb = HeightBounds.unbounded()
+            var maxW = 0
+            var totalH = 0
+            var i = 0
+            while i < childCountVal:
+                val cid = childIds[i]
+                val savedPrefH = ctx.pool.prefH[cid]
+                ctx.pool.prefH[cid] = -1.0f
+                val cs = Md3eStyle.measureChild(ctx, cid, cwb, chb)
+                ctx.pool.prefH[cid] = savedPrefH
+                childBaseWidths[i] = cs.w
+                childBaseHeights[i] = cs.h
+                totalH = totalH + cs.h
+                if i > 0:
+                    totalH = totalH + gapPx
+                if cs.w > maxW:
+                    maxW = cs.w
+                i += 1
+            return Size2i(wBounds.constrain(maxW), hBounds.constrain(totalH))
+        val cwb = WidthBounds.unbounded()
+        val chb = hBounds
+        var totalW = 0
+        var maxH = 0
+        var i = 0
+        while i < childCountVal:
+            val cid = childIds[i]
+            val savedPrefW = ctx.pool.prefW[cid]
+            ctx.pool.prefW[cid] = -1.0f
+            val cs = Md3eStyle.measureChild(ctx, cid, cwb, chb)
+            ctx.pool.prefW[cid] = savedPrefW
+            childBaseWidths[i] = cs.w
+            childBaseHeights[i] = cs.h
+            totalW = totalW + cs.w
+            if i > 0:
+                totalW = totalW + gapPx
+            if cs.h > maxH:
+                maxH = cs.h
+            i += 1
+        return Size2i(wBounds.constrain(totalW), hBounds.constrain(maxH))
+
+    override fn onLayout(ctx: KoraContext, nodeId: i32, w: i32, h: i32) -> void:
+        collectChildren(ctx, nodeId)
+        if childCountVal == 0:
+            return
+        val pool = ctx.pool
+        val gapPx = gapDp * ctx.density
+        val minMainPx = 48.0f * ctx.density
+        val hasExpand = (!connected && pressedIndex >= 0 && pressedIndex < childCountVal && expandAmount > 0.001f && childCountVal > 1)
+        val leftIdx = pressedIndex - 1
+        val rightIdx = pressedIndex + 1
+        var adjCount = 0
+        if hasExpand:
+            if leftIdx >= 0:
+                adjCount = adjCount + 1
+            if rightIdx < childCountVal:
+                adjCount = adjCount + 1
+        if vertical:
+            var extraPx = 0.0f
+            var leftShrink = 0.0f
+            var rightShrink = 0.0f
+            if hasExpand && adjCount > 0:
+                extraPx = (childBaseHeights[pressedIndex] as f32) * EXPANDED_RATIO * expandAmount
+                val reqEach = extraPx / (adjCount as f32)
+                if leftIdx >= 0:
+                    val avail = (childBaseHeights[leftIdx] as f32) - minMainPx
+                    leftShrink = avail > 0.0f ? (reqEach < avail ? reqEach : avail) : 0.0f
+                if rightIdx < childCountVal:
+                    val avail = (childBaseHeights[rightIdx] as f32) - minMainPx
+                    rightShrink = avail > 0.0f ? (reqEach < avail ? reqEach : avail) : 0.0f
+                extraPx = leftShrink + rightShrink
+            var curY = 0.0f
+            var i = 0
+            while i < childCountVal:
+                val cid = childIds[i]
+                var ch = childBaseHeights[i] as f32
+                if hasExpand:
+                    if i == pressedIndex:
+                        ch = ch + extraPx
+                    elif i == leftIdx:
+                        ch = ch - leftShrink
+                    elif i == rightIdx:
+                        ch = ch - rightShrink
+                val cw = w > 0 ? w : (childBaseWidths[i] > 0 ? childBaseWidths[i] : pool.measuredW[cid])
+                pool.x[cid] = 0.0f
+                pool.y[cid] = curY
+                Md3eStyle.layoutChild(ctx, cid, cw, Math.round(ch as f64) as i32)
+                curY = curY + ch + gapPx
+                i += 1
+            return
+        var extraPx = 0.0f
+        var leftShrink = 0.0f
+        var rightShrink = 0.0f
+        if hasExpand && adjCount > 0:
+            extraPx = (childBaseWidths[pressedIndex] as f32) * EXPANDED_RATIO * expandAmount
+            val reqEach = extraPx / (adjCount as f32)
+            if leftIdx >= 0:
+                val avail = (childBaseWidths[leftIdx] as f32) - minMainPx
+                leftShrink = avail > 0.0f ? (reqEach < avail ? reqEach : avail) : 0.0f
+            if rightIdx < childCountVal:
+                val avail = (childBaseWidths[rightIdx] as f32) - minMainPx
+                rightShrink = avail > 0.0f ? (reqEach < avail ? reqEach : avail) : 0.0f
+            extraPx = leftShrink + rightShrink
+        var curX = 0.0f
+        var i = 0
+        while i < childCountVal:
+            val cid = childIds[i]
+            var cw = childBaseWidths[i] as f32
+            if hasExpand:
+                if i == pressedIndex:
+                    cw = cw + extraPx
+                elif i == leftIdx:
+                    cw = cw - leftShrink
+                elif i == rightIdx:
+                    cw = cw - rightShrink
+            val ch = pool.measuredH[cid] > 0 ? pool.measuredH[cid] : h
+            pool.x[cid] = curX
+            pool.y[cid] = ((h - ch) as f32) * 0.5f
+            Md3eStyle.layoutChild(ctx, cid, Math.round(cw as f64) as i32, ch)
+            curX = curX + cw + gapPx
+            i += 1
+
+    @kora_draw
+    override fn onDraw(ctx: KoraContext, nodeId: i32, canvas: Canvas, w: f32, h: f32) -> void:
+        return
+
+    override fn onTouch(ctx: KoraContext, nodeId: i32, action: i32, x: f32, y: f32, rawX: f32, rawY: f32) -> bool = false
+    override fn onClick(ctx: KoraContext, nodeId: i32) -> void:
+        return
+
+    @kora_frame_hot
+    override fn onTick(ctx: KoraContext, nodeId: i32, dtSec: f32) -> bool:
+        if expandHandle >= 0:
+            val prevExpand = expandAmount
+            expandAmount = ctx.springs.getValue(expandHandle, expandAmount)
+            val settled = ctx.springs.isSettled(expandHandle)
+            if expandAmount != prevExpand || settled:
+                val pw = ctx.pool.w[nodeId] as i32
+                val ph = ctx.pool.h[nodeId] as i32
+                if pw > 0 && ph > 0:
+                    onLayout(ctx, nodeId, pw, ph)
+                ctx.pool.markDirty(nodeId, NodePool.DF_DRAW)
+            if settled:
+                expandHandle = -1
+                if expandAmount <= 0.002f:
+                    pressedIndex = -1
+                return false
+            return true
+        return false
+
+    override fn onDetach(ctx: KoraContext, nodeId: i32) -> void:
+        ctx.springs.cancelNode(nodeId)
+
+object ButtonGroup:
+    static fn standard(
+        ctx: KoraContext,
+        size: i32 = Md3eStyle.SIZE_S,
+        gapDp: f32 = ButtonTokenVals.StandardGroupSmallBetweenSpace,
+        singleSelect: bool = false,
+        body: Runnable = null
+    ) -> i32:
+        val id = ctx.pool.alloc(NodePool.NK_ROW)
+        val del = ButtonGroupDelegate(false, size, gapDp, singleSelect, false)
+        ctx.pool.setDelegate(id, del)
+        ctx.attachToParent(id)
+        Md3eStyle.runBody(ctx, id, body)
+        del.configureChildren(ctx, id)
+        return id
+
+    static fn connected(
+        ctx: KoraContext,
+        size: i32 = Md3eStyle.SIZE_S,
+        gapDp: f32 = ButtonTokenVals.ConnectedGroupSmallBetweenSpace,
+        singleSelect: bool = true,
+        body: Runnable = null
+    ) -> i32:
+        val id = ctx.pool.alloc(NodePool.NK_ROW)
+        val del = ButtonGroupDelegate(true, size, gapDp, singleSelect, false)
+        ctx.pool.setDelegate(id, del)
+        ctx.attachToParent(id)
+        Md3eStyle.runBody(ctx, id, body)
+        del.configureChildren(ctx, id)
+        return id
+
+    static fn notifyChildPressed(ctx: KoraContext, groupId: i32, childIdx: i32, isPressed: bool) -> void:
+        val d = ctx.pool.getDelegate(groupId) as? ButtonGroupDelegate
+        if d == null || d.connected:
+            return
+        val ms = ctx.motionScheme
+        if isPressed:
+            d.pressedIndex = childIdx
+            d.expandHandle = ctx.springs.animate(groupId, 1, d.expandAmount, 1.0f, ms.fastSpatialStiffness, ms.fastSpatialDamping)
+        else:
+            if d.pressedIndex != childIdx:
+                return
+            d.expandHandle = ctx.springs.animate(groupId, 1, d.expandAmount, 0.0f, ms.fastSpatialStiffness, ms.fastSpatialDamping)
+        ctx.requestTick(groupId)
+
+    static fn isSingleSelect(ctx: KoraContext, groupId: i32) -> bool:
+        val d = ctx.pool.getDelegate(groupId) as? ButtonGroupDelegate
+        return d != null && d.singleSelect
+
+    static fn selectChild(ctx: KoraContext, groupId: i32, childIdx: i32) -> void:
+        val d = ctx.pool.getDelegate(groupId) as? ButtonGroupDelegate
+        if d == null:
+            return
+        d.collectChildren(ctx, groupId)
+        var i = 0
+        while i < d.childCountVal:
+            val cid = d.childIds[i]
+            val bd = ctx.pool.getDelegate(cid) as? ButtonDelegate
+            if bd != null:
+                bd.childGroupIndex = i
+                bd.setCheckedState(ctx, cid, i == childIdx, i == childIdx)
+            i += 1
+
+    static fn selectChildByNode(ctx: KoraContext, groupId: i32, targetNodeId: i32) -> void:
+        val d = ctx.pool.getDelegate(groupId) as? ButtonGroupDelegate
+        if d == null:
+            return
+        d.collectChildren(ctx, groupId)
+        var targetIdx = -1
+        var i = 0
+        while i < d.childCountVal:
+            if d.childIds[i] == targetNodeId:
+                targetIdx = i
+            i += 1
+        if targetIdx < 0:
+            return
+        selectChild(ctx, groupId, targetIdx)
+
+object VerticalButtonGroup:
+    static fn standard(
+        ctx: KoraContext,
+        size: i32 = Md3eStyle.SIZE_S,
+        gapDp: f32 = ButtonTokenVals.StandardGroupSmallBetweenSpace,
+        singleSelect: bool = false,
+        body: Runnable = null
+    ) -> i32:
+        val id = ctx.pool.alloc(NodePool.NK_COLUMN)
+        val del = ButtonGroupDelegate(false, size, gapDp, singleSelect, true)
+        ctx.pool.setDelegate(id, del)
+        ctx.attachToParent(id)
+        Md3eStyle.runBody(ctx, id, body)
+        del.configureChildren(ctx, id)
+        return id
+
+    static fn connected(
+        ctx: KoraContext,
+        size: i32 = Md3eStyle.SIZE_S,
+        gapDp: f32 = ButtonTokenVals.ConnectedGroupSmallBetweenSpace,
+        singleSelect: bool = true,
+        body: Runnable = null
+    ) -> i32:
+        val id = ctx.pool.alloc(NodePool.NK_COLUMN)
+        val del = ButtonGroupDelegate(true, size, gapDp, singleSelect, true)
+        ctx.pool.setDelegate(id, del)
+        ctx.attachToParent(id)
+        Md3eStyle.runBody(ctx, id, body)
+        del.configureChildren(ctx, id)
+        return id
+
+# ---------- SplitButton (XS-XL, leading + trailing chevron rotating 180 deg) ----------
+
+class SplitButtonDelegate implements NodeDelegate:
+    var label: String = ""
+    var variant: i32 = Button.VARIANT_FILLED
+    var size: i32 = Md3eStyle.SIZE_S
+    var leadingIconId: i32 = -1
+    var expanded: bool = false
+    var rotDeg: f32 = 0.0f
+    var rotHandle: i32 = -1
+    var pressSide: i32 = 0
+    var leadCorner: CornerMorphState = null
+    var trailCorner: CornerMorphState = null
+    var leadRipple: RippleState = RippleState(true)
+    var trailRipple: RippleState = RippleState(true)
+    var onLeadingClick: Runnable = null
+    var onTrailingClick: Runnable = null
+    var splitX: f32 = 0.0f
+    var fillPaint: Paint = Paint(Paint.ANTI_ALIAS_FLAG)
+    var strokePaint: Paint = Paint(Paint.ANTI_ALIAS_FLAG)
+    var shadowPaint: Paint = Paint(Paint.ANTI_ALIAS_FLAG)
+    var textPaint: Paint = Paint(Paint.ANTI_ALIAS_FLAG)
+    var rect: RectF = RectF()
+    var path: Path = Path()
+    var trailLocalPath: Path = Path()
+    var radii: [f32] = [f32; 8]
+    var cachedTextW: f32 = 0.0f
+    var lastTextLabel: String = null
+    var lastTextDensity: f32 = -1.0f
+    var lastTextFontScale: f32 = -1.0f
+    var lastTextSize: i32 = -1
+
+    init(label: String, variant: i32, size: i32, leadingIconId: i32, expanded: bool):
+        self.label = label != null ? label : ""
+        self.variant = variant
+        self.size = size
+        self.leadingIconId = leadingIconId
+        self.expanded = expanded
+        self.rotDeg = expanded ? 180.0f : 0.0f
+        val h = heightDp()
+        val inner = innerCornerDp()
+        val outer = h * 0.5f
+        self.leadCorner = CornerMorphState(outer, inner, inner, outer, 800.0f, 0.6f)
+        val tInner = expanded ? outer : inner
+        self.trailCorner = CornerMorphState(tInner, outer, outer, tInner, 800.0f, 0.6f)
+        fillPaint.setStyle(Paint.Style.FILL)
+        strokePaint.setStyle(Paint.Style.STROKE)
+        shadowPaint.setStyle(Paint.Style.FILL)
+        textPaint.setTextAlign(Paint.Align.LEFT)
+
+    fn heightDp() -> f32:
+        when size:
+            Md3eStyle.SIZE_XS -> return SplitButtonTokenVals.XSmallContainerHeight
+            Md3eStyle.SIZE_S -> return SplitButtonTokenVals.SmallContainerHeight
+            Md3eStyle.SIZE_M -> return SplitButtonTokenVals.MediumContainerHeight
+            Md3eStyle.SIZE_L -> return SplitButtonTokenVals.LargeContainerHeight
+            Md3eStyle.SIZE_XL -> return SplitButtonTokenVals.XLargeContainerHeight
+            else -> return SplitButtonTokenVals.SmallContainerHeight
+
+    fn innerCornerDp() -> f32:
+        when size:
+            Md3eStyle.SIZE_L -> return SplitButtonTokenVals.LargeInnerCornerCornerSize
+            Md3eStyle.SIZE_XL -> return SplitButtonTokenVals.XLargeInnerCornerCornerSize
+            else -> return SplitButtonTokenVals.SmallInnerCornerCornerSize
+
+    fn pressedInnerDp() -> f32:
+        when size:
+            Md3eStyle.SIZE_XS -> return SplitButtonTokenVals.XSmallInnerPressedCornerCornerSize
+            Md3eStyle.SIZE_L -> return SplitButtonTokenVals.LargeInnerPressedCornerCornerSize
+            Md3eStyle.SIZE_XL -> return SplitButtonTokenVals.XLargeInnerPressedCornerCornerSize
+            else -> return SplitButtonTokenVals.SmallInnerPressedCornerCornerSize
+
+    fn trailWidthDp() -> f32:
+        when size:
+            Md3eStyle.SIZE_XS -> return 48.0f
+            Md3eStyle.SIZE_S -> return 48.0f
+            Md3eStyle.SIZE_M -> return 56.0f
+            Md3eStyle.SIZE_L -> return 96.0f
+            Md3eStyle.SIZE_XL -> return 136.0f
+            else -> return 48.0f
+
+    fn leadTrailSpaceDp() -> f32:
+        when size:
+            Md3eStyle.SIZE_XS -> return SplitButtonTokenVals.XSmallLeadingButtonTrailingSpace
+            Md3eStyle.SIZE_S -> return SplitButtonTokenVals.SmallLeadingButtonTrailingSpace
+            Md3eStyle.SIZE_M -> return SplitButtonTokenVals.MediumLeadingButtonTrailingSpace
+            Md3eStyle.SIZE_L -> return SplitButtonTokenVals.LargeLeadingButtonTrailingSpace
+            Md3eStyle.SIZE_XL -> return SplitButtonTokenVals.XLargeLeadingButtonTrailingSpace
+            else -> return SplitButtonTokenVals.SmallLeadingButtonTrailingSpace
+
+    fn trailIconDp() -> f32:
+        when size:
+            Md3eStyle.SIZE_XS -> return SplitButtonTokenVals.XSmallTrailingIconSize
+            Md3eStyle.SIZE_S -> return SplitButtonTokenVals.SmallTrailingIconSize
+            Md3eStyle.SIZE_M -> return SplitButtonTokenVals.MediumTrailingIconSize
+            Md3eStyle.SIZE_L -> return SplitButtonTokenVals.LargeTrailingIconSize
+            Md3eStyle.SIZE_XL -> return SplitButtonTokenVals.XLargeTrailingIconSize
+            else -> return SplitButtonTokenVals.SmallTrailingIconSize
+
+    fn setExpandedState(ctx: KoraContext, nodeId: i32, next: bool):
+        expanded = next
+        val ms = ctx.motionScheme
+        rotHandle = ctx.springs.animate(nodeId, 1, rotDeg, next ? 180.0f : 0.0f, ms.fastSpatialStiffness, ms.fastSpatialDamping)
+        val outer = heightDp() * 0.5f
+        val inner = next ? outer : innerCornerDp()
+        trailCorner.stiffness = ms.fastSpatialStiffness
+        trailCorner.dampingRatio = ms.fastSpatialDamping
+        trailCorner.setTarget(inner, outer, outer, inner)
+        ctx.requestTick(nodeId)
+
+    fn measureLabelWidth(ctx: KoraContext) -> f32:
+        if label.length() == 0:
+            return 0.0f
+        if lastTextSize == size && lastTextDensity == ctx.density && lastTextFontScale == ctx.fontScale && (lastTextLabel == label || (lastTextLabel != null && lastTextLabel.equals(label))):
+            return cachedTextW
+        val style = Md3eStyle.resolveTextStyle(ctx, ActionMetrics.buttonTextRole(size))
+        ctx.typeScale.applyToPaint(textPaint, style, ctx.density, ctx.fontScale)
+        cachedTextW = textPaint.measureText(label)
+        lastTextLabel = label
+        lastTextDensity = ctx.density
+        lastTextFontScale = ctx.fontScale
+        lastTextSize = size
+        return cachedTextW
+
+    @kora_measure
+    override fn onMeasure(ctx: KoraContext, nodeId: i32, wBounds: WidthBounds, hBounds: HeightBounds) -> Size2i:
+        val d = ctx.density
+        val hDp = heightDp()
+        val leadPad = ActionMetrics.buttonPadStart(size) * d
+        val leadTrailPad = leadTrailSpaceDp() * d
+        val iconSz = ActionMetrics.buttonIconSize(size) * d
+        val iconGap = ActionMetrics.buttonIconGap(size) * d
+        val tw = measureLabelWidth(ctx)
+        val iconTotal = leadingIconId >= 0 ? (iconSz + (tw > 0.0f ? iconGap : 0.0f)) : 0.0f
+        val leadW = leadPad + iconTotal + tw + leadTrailPad
+        val gapPx = 2.0f * d
+        val trailW = trailWidthDp() * d
+        splitX = leadW
+        val minTouchPx = Math.ceil((48.0f * d) as f64) as i32
+        val visHPx = Math.ceil((hDp * d) as f64) as i32
+        return Size2i(wBounds.constrain(Math.ceil((leadW + gapPx + trailW) as f64) as i32), hBounds.constrain(visHPx < minTouchPx ? minTouchPx : visHPx))
+
+    override fn onLayout(ctx: KoraContext, nodeId: i32, w: i32, h: i32) -> void:
+        val d = ctx.density
+        splitX = (w as f32) - (trailWidthDp() * d) - (2.0f * d)
+
+    @kora_draw
+    override fn onDraw(ctx: KoraContext, nodeId: i32, canvas: Canvas, w: f32, h: f32) -> void:
+        val d = ctx.density
+        val cs = ctx.colors
+        val gapPx = 2.0f * d
+        val leadW = splitX > 8.0f ? splitX : (w - (trailWidthDp() * d) - gapPx)
+        val trailX = leadW + gapPx
+        val visH = Math.min(h, heightDp() * d)
+        val topY = (h - visH) * 0.5f
+        val botY = topY + visH
+        if rotHandle >= 0:
+            rotDeg = ctx.springs.getValue(rotHandle, rotDeg)
+        leadCorner.updateCached()
+        trailCorner.updateCached()
+        val enabled = ctx.pool.hasFlag(nodeId, NodePool.NF_ENABLED)
+        var bg = cs.primary
+        var fg = cs.onPrimary
+        if !enabled:
+            bg = variant == Button.VARIANT_OUTLINED ? 0 : Md3eStyle.disabledContainerColor(cs.onSurface)
+            fg = Md3eStyle.disabledContentColor(cs.onSurface)
+        else:
+            when variant:
+                Button.VARIANT_TONAL ->
+                    bg = cs.secondaryContainer
+                    fg = cs.onSecondaryContainer
+                Button.VARIANT_ELEVATED ->
+                    bg = cs.surfaceContainerLow
+                    fg = cs.primary
+                Button.VARIANT_OUTLINED ->
+                    bg = 0
+                    fg = cs.onSurfaceVariant
+                else ->
+                    bg = cs.primary
+                    fg = cs.onPrimary
+
+        # Leading segment
+        val ltl = leadCorner.curTL * d
+        val ltr = leadCorner.curTR * d
+        val lbr = leadCorner.curBR * d
+        val lbl = leadCorner.curBL * d
+        if variant == Button.VARIANT_ELEVATED && enabled && !ctx.colors.isDark():
+            val scSh = canvas.save()
+            canvas.translate(0.0f, topY)
+            Md3eStyle.drawElevationShadow(canvas, rect, radii, path, leadW, visH, ltl, ltr, lbr, lbl, pressSide == 1 ? 1.0f : 1.5f, d, shadowPaint, cs.scrim)
+            canvas.restoreToCount(scSh)
+        if ColorArgb.alphaOf(bg) > 0:
+            fillPaint.setColor(bg)
+            Md3eStyle.drawRoundRectFast(canvas, rect, radii, path, 0.0f, topY, leadW, botY, ltl, ltr, lbr, lbl, fillPaint)
+        if enabled && leadRipple.active:
+            val scLR = canvas.save()
+            canvas.translate(0.0f, topY)
+            Md3eStyle.fillRoundRectPath(path, rect, radii, 0.0f, 0.0f, leadW, visH, ltl, ltr, lbr, lbl)
+            leadRipple.draw(canvas, leadW, visH, d, fg, path)
+            canvas.restoreToCount(scLR)
+        if variant == Button.VARIANT_OUTLINED:
+            val sw = ActionMetrics.buttonOutlineWidth(size) * d
+            val half = sw * 0.5f
+            strokePaint.setStrokeWidth(sw)
+            strokePaint.setColor(enabled ? cs.outlineVariant : Md3eStyle.disabledContainerColor(cs.onSurface))
+            Md3eStyle.drawRoundRectFast(canvas, rect, radii, path, half, topY + half, leadW - half, botY - half, ltl - half, ltr - half, lbr - half, lbl - half, strokePaint)
+
+        val iconSz = ActionMetrics.buttonIconSize(size) * d
+        val iconGap = ActionMetrics.buttonIconGap(size) * d
+        val tw = measureLabelWidth(ctx)
+        val leadPad = ActionMetrics.buttonPadStart(size) * d
+        val leadTrailPad = leadTrailSpaceDp() * d
+        val iconTotal = leadingIconId >= 0 ? (iconSz + (label.length() > 0 ? iconGap : 0.0f)) : 0.0f
+        var drawnLabel = ""
+        var drawnTW = 0.0f
+        if label.length() > 0:
+            val style = Md3eStyle.resolveTextStyle(ctx, ActionMetrics.buttonTextRole(size))
+            ctx.typeScale.applyToPaint(textPaint, style, d, ctx.fontScale)
+            textPaint.setColor(fg)
+            val maxTW = Math.max(0.0f, leadW - leadPad - leadTrailPad - iconTotal)
+            drawnLabel = NavDrawUtil.ellipsizeToWidth(label, maxTW, textPaint)
+            drawnTW = drawnLabel.length() == label.length() ? tw : (drawnLabel.length() > 0 ? textPaint.measureText(drawnLabel) : 0.0f)
+        val contentW = drawnTW + (leadingIconId >= 0 ? (iconSz + (drawnTW > 0.0f ? iconGap : 0.0f)) : 0.0f)
+        var cx = (leadW - contentW) * 0.5f
+        val cy = h * 0.5f
+        if leadingIconId >= 0:
+            KoraIcons.draw(canvas, leadingIconId, false, cx + (iconSz * 0.5f), cy, iconSz, fg)
+            cx = cx + iconSz + (drawnTW > 0.0f ? iconGap : 0.0f)
+        if drawnLabel.length() > 0:
+            canvas.drawText(drawnLabel, cx, Md3eStyle.textBaselineCenter(textPaint, cy), textPaint)
+
+        # Trailing segment
+        val ttl = trailCorner.curTL * d
+        val ttr = trailCorner.curTR * d
+        val tbr = trailCorner.curBR * d
+        val tbl = trailCorner.curBL * d
+        if variant == Button.VARIANT_ELEVATED && enabled && !ctx.colors.isDark():
+            val scTSh = canvas.save()
+            canvas.translate(trailX, topY)
+            Md3eStyle.drawElevationShadow(canvas, rect, radii, path, Math.max(0.0f, w - trailX), visH, ttl, ttr, tbr, tbl, pressSide == 2 ? 1.0f : 1.5f, d, shadowPaint, cs.scrim)
+            canvas.restoreToCount(scTSh)
+        if ColorArgb.alphaOf(bg) > 0:
+            fillPaint.setColor(bg)
+            Md3eStyle.drawRoundRectFast(canvas, rect, radii, path, trailX, topY, w, botY, ttl, ttr, tbr, tbl, fillPaint)
+        if enabled && trailRipple.active:
+            val sc = canvas.save()
+            canvas.translate(trailX, topY)
+            Md3eStyle.fillRoundRectPath(trailLocalPath, rect, radii, 0.0f, 0.0f, w - trailX, visH, ttl, ttr, tbr, tbl)
+            trailRipple.draw(canvas, w - trailX, visH, d, fg, trailLocalPath)
+            canvas.restoreToCount(sc)
+        if variant == Button.VARIANT_OUTLINED:
+            val sw = ActionMetrics.buttonOutlineWidth(size) * d
+            val half = sw * 0.5f
+            strokePaint.setStrokeWidth(sw)
+            strokePaint.setColor(enabled ? cs.outlineVariant : Md3eStyle.disabledContainerColor(cs.onSurface))
+            Md3eStyle.drawRoundRectFast(canvas, rect, radii, path, trailX + half, topY + half, w - half, botY - half, ttl - half, ttr - half, tbr - half, tbl - half, strokePaint)
+        val tcx = (trailX + w) * 0.5f
+        val sc2 = canvas.save()
+        canvas.rotate(rotDeg, tcx, cy)
+        KoraIcons.draw(canvas, Symbol.KEYBOARD_ARROW_DOWN, false, tcx, cy, trailIconDp() * d, fg)
+        canvas.restoreToCount(sc2)
+
+    override fn onTouch(ctx: KoraContext, nodeId: i32, action: i32, x: f32, y: f32, rawX: f32, rawY: f32) -> bool:
+        if !ctx.pool.hasFlag(nodeId, NodePool.NF_ENABLED):
+            return false
+        val outer = heightDp() * 0.5f
+        val inner = innerCornerDp()
+        val pInner = pressedInnerDp()
+        val ms = ctx.motionScheme
+        if action == MotionEvent.ACTION_DOWN:
+            val d = ctx.density
+            val w = ctx.pool.w[nodeId]
+            val h = ctx.pool.h[nodeId]
+            val gapPx = 2.0f * d
+            val leadW = splitX > 8.0f ? splitX : (w - (trailWidthDp() * d) - gapPx)
+            val trailX = leadW + gapPx
+            val visH = Math.min(h, heightDp() * d)
+            val topY = (h - visH) * 0.5f
+            if x >= splitX:
+                pressSide = 2
+                trailRipple.press(x - trailX, y - topY)
+                trailCorner.stiffness = ms.fastSpatialStiffness
+                trailCorner.dampingRatio = ms.fastSpatialDamping
+                trailCorner.setTarget(pInner, outer, outer, pInner)
+            else:
+                pressSide = 1
+                leadRipple.press(x, y - topY)
+                leadCorner.stiffness = ms.fastSpatialStiffness
+                leadCorner.dampingRatio = ms.fastSpatialDamping
+                leadCorner.setTarget(outer, pInner, pInner, outer)
+            ctx.requestTick(nodeId)
+            return true
+        elif action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL:
+            val side = pressSide
+            pressSide = 0
+            leadRipple.release()
+            trailRipple.release()
+            leadCorner.setTarget(outer, inner, inner, outer)
+            val tInner = expanded ? outer : inner
+            trailCorner.setTarget(tInner, outer, outer, tInner)
+            val inY = y >= 0.0f && y <= ctx.pool.h[nodeId]
+            if action == MotionEvent.ACTION_UP && inY:
+                if side == 2 && x >= splitX && x <= ctx.pool.w[nodeId]:
+                    setExpandedState(ctx, nodeId, !expanded)
+                    if onTrailingClick != null:
+                        onTrailingClick.run()
+                elif side == 1 && x >= 0.0f && x < splitX && onLeadingClick != null:
+                    onLeadingClick.run()
+            ctx.requestTick(nodeId)
+            return true
+        return false
+
+    override fn onClick(ctx: KoraContext, nodeId: i32) -> void:
+        return
+
+    @kora_frame_hot
+    override fn onTick(ctx: KoraContext, nodeId: i32, dtSec: f32) -> bool:
+        val lC = leadCorner.step(dtSec)
+        val tC = trailCorner.step(dtSec)
+        val lR = leadRipple.step(dtSec)
+        val tR = trailRipple.step(dtSec)
+        var rAlive = false
+        if rotHandle >= 0:
+            rotDeg = ctx.springs.getValue(rotHandle, rotDeg)
+            if ctx.springs.isSettled(rotHandle):
+                rotHandle = -1
+            else:
+                rAlive = true
+        return lC || tC || lR || tR || rAlive
+
+    override fn onDetach(ctx: KoraContext, nodeId: i32) -> void:
+        leadRipple.cancel()
+        trailRipple.cancel()
+        ctx.springs.cancelNode(nodeId)
+
+object SplitButton:
+    static fn create(
+        ctx: KoraContext,
+        label: String,
+        variant: i32 = Button.VARIANT_FILLED,
+        size: i32 = Md3eStyle.SIZE_S,
+        leadingIconId: i32 = -1,
+        expanded: bool = false,
+        onLeadingClick: Runnable = null,
+        onTrailingClick: Runnable = null,
+        enabled: bool = true
+    ) -> i32:
+        val id = ctx.pool.alloc(NodePool.NK_CUSTOM)
+        val del = SplitButtonDelegate(label, variant, size, leadingIconId, expanded)
+        del.onLeadingClick = onLeadingClick
+        del.onTrailingClick = onTrailingClick
+        ctx.pool.setDelegate(id, del)
+        ctx.pool.setFlag(id, (NodePool.NF_INTERACTIVE | NodePool.NF_CLICKABLE | NodePool.NF_FOCUSABLE), true)
+        ctx.pool.setFlag(id, NodePool.NF_ENABLED, enabled)
+        ctx.pool.setA11y(id, "button", label)
+        ctx.attachToParent(id)
+        return id
+
+    static fn setExpanded(ctx: KoraContext, nodeId: i32, expanded: bool) -> void:
+        val d = ctx.pool.getDelegate(nodeId) as? SplitButtonDelegate
+        if d != null:
+            d.setExpandedState(ctx, nodeId, expanded)
+
+# ---------- Fab & ExtendedFab ----------
+
+class FabDelegate implements NodeDelegate:
+    var symbolId: i32 = Symbol.ADD
+    var label: String = ""
+    var sizeDp: f32 = FabTokenVals.BaselineContainerHeight
+    var cornerDp: f32 = FabTokenVals.BaselineContainerShape
+    var iconDp: f32 = FabTokenVals.BaselineIconSize
+    var padHDp: f32 = 16.0f
+    var iconGapDp: f32 = 8.0f
+    var extended: bool = false
+    var expanded: bool = true
+    var expandProgress: f32 = 1.0f
+    var expandHandle: i32 = -1
+    var colorRole: i32 = Md3eStyle.ROLE_PRIMARY_CONTAINER
+    var onColorRole: i32 = Md3eStyle.ROLE_ON_PRIMARY_CONTAINER
+    var pressed: bool = false
+    var iconRotDeg: f32 = 0.0f
+    var corners: CornerMorphState = null
+    var ripple: RippleState = RippleState(true)
+    var fillPaint: Paint = Paint(Paint.ANTI_ALIAS_FLAG)
+    var shadowPaint: Paint = Paint(Paint.ANTI_ALIAS_FLAG)
+    var textPaint: Paint = Paint(Paint.ANTI_ALIAS_FLAG)
+    var rect: RectF = RectF()
+    var path: Path = Path()
+    var radii: [f32] = [f32; 8]
+    var cachedTextW: f32 = 0.0f
+    var lastTextLabel: String = null
+    var lastTextDensity: f32 = -1.0f
+    var lastTextFontScale: f32 = -1.0f
+    var lastTextSizeDp: f32 = -1.0f
+
+    init(symbolId: i32, label: String, sizeDp: f32, cornerDp: f32, iconDp: f32, padHDp: f32, iconGapDp: f32, extended: bool, colorRole: i32, onColorRole: i32):
+        self.symbolId = symbolId
+        self.label = label != null ? label : ""
+        self.sizeDp = sizeDp
+        self.cornerDp = cornerDp
+        self.iconDp = iconDp
+        self.padHDp = padHDp
+        self.iconGapDp = iconGapDp
+        self.extended = extended
+        self.colorRole = colorRole
+        self.onColorRole = onColorRole
+        self.corners = CornerMorphState.uniform(cornerDp, 800.0f, 0.6f)
+        fillPaint.setStyle(Paint.Style.FILL)
+        shadowPaint.setStyle(Paint.Style.FILL)
+        textPaint.setTextAlign(Paint.Align.LEFT)
+
+    @kora_measure
+    override fn onMeasure(ctx: KoraContext, nodeId: i32, wBounds: WidthBounds, hBounds: HeightBounds) -> Size2i:
+        val d = ctx.density
+        val hPx = Math.ceil((sizeDp * d) as f64) as i32
+        if !extended:
+            return Size2i(wBounds.constrain(hPx), hBounds.constrain(hPx))
+        if lastTextSizeDp != sizeDp || lastTextDensity != d || lastTextFontScale != ctx.fontScale || (lastTextLabel != label && (lastTextLabel == null || !lastTextLabel.equals(label))):
+            val style = sizeDp >= 96.0f ? ctx.typeScale.headlineSmall : (sizeDp >= 80.0f ? ctx.typeScale.titleLarge : ctx.typeScale.labelLarge)
+            ctx.typeScale.applyToPaint(textPaint, style, d, ctx.fontScale)
+            cachedTextW = textPaint.measureText(label)
+            lastTextLabel = label
+            lastTextDensity = d
+            lastTextFontScale = ctx.fontScale
+            lastTextSizeDp = sizeDp
+        val hasIcon = symbolId >= 0
+        val hasLabel = label.length() > 0
+        val tw = hasLabel ? cachedTextW : 0.0f
+        val iconPx = hasIcon ? (iconDp * d) : 0.0f
+        val gapPx = (hasIcon && hasLabel) ? (iconGapDp * d) : 0.0f
+        val fullW = (padHDp * 2.0f * d) + iconPx + gapPx + tw
+        val curW = Md3eStyle.lerpF(sizeDp * d, fullW, Md3eStyle.clampF(expandProgress, 0.0f, 1.0f))
+        return Size2i(wBounds.constrain(Math.ceil(curW as f64) as i32), hBounds.constrain(hPx))
+
+    override fn onLayout(ctx: KoraContext, nodeId: i32, w: i32, h: i32) -> void:
+        return
+
+    @kora_draw
+    override fn onDraw(ctx: KoraContext, nodeId: i32, canvas: Canvas, w: f32, h: f32) -> void:
+        val d = ctx.density
+        val enabled = ctx.pool.hasFlag(nodeId, NodePool.NF_ENABLED)
+        if expandHandle >= 0:
+            expandProgress = Md3eStyle.clampF(ctx.springs.getValue(expandHandle, expandProgress), 0.0f, 1.0f)
+        corners.updateCached()
+        val tl = corners.curTL * d
+        val tr = corners.curTR * d
+        val br = corners.curBR * d
+        val bl = corners.curBL * d
+        val bg = enabled ? Md3eStyle.resolveColor(ctx, colorRole, 0) : Md3eStyle.disabledContainerColor(ctx.colors.onSurface)
+        val fg = enabled ? Md3eStyle.resolveColor(ctx, onColorRole, 0) : Md3eStyle.disabledContentColor(ctx.colors.onSurface)
+        if enabled && !ctx.colors.isDark():
+            Md3eStyle.drawElevationShadow(canvas, rect, radii, path, w, h, tl, tr, br, bl, pressed ? 2.0f : 6.0f, d, shadowPaint, ctx.colors.scrim)
+        fillPaint.setColor(bg)
+        Md3eStyle.drawRoundRectFast(canvas, rect, radii, path, 0.0f, 0.0f, w, h, tl, tr, br, bl, fillPaint)
+        if enabled && ripple.active:
+            Md3eStyle.fillRoundRectPath(path, rect, radii, 0.0f, 0.0f, w, h, tl, tr, br, bl)
+            ripple.draw(canvas, w, h, d, fg, path)
+        val hasIcon = symbolId >= 0
+        val hasLabel = label.length() > 0
+        val iconPx = hasIcon ? (iconDp * d) : 0.0f
+        val cy = h * 0.5f
+        if !extended || (hasIcon && (!hasLabel || expandProgress <= 0.05f)):
+            if hasIcon:
+                if iconRotDeg != 0.0f:
+                    val sc = canvas.save()
+                    canvas.rotate(iconRotDeg, w * 0.5f, cy)
+                    KoraIcons.draw(canvas, symbolId, false, w * 0.5f, cy, iconPx, fg)
+                    canvas.restoreToCount(sc)
+                else:
+                    KoraIcons.draw(canvas, symbolId, false, w * 0.5f, cy, iconPx, fg)
+        elif hasLabel && expandProgress > 0.05f:
+            val padPx = padHDp * d
+            val gapPx = hasIcon ? (iconGapDp * d) : 0.0f
+            if hasIcon:
+                val icx = padPx + (iconPx * 0.5f)
+                KoraIcons.draw(canvas, symbolId, false, icx, cy, iconPx, fg)
+            val style = sizeDp >= 96.0f ? ctx.typeScale.headlineSmall : (sizeDp >= 80.0f ? ctx.typeScale.titleLarge : ctx.typeScale.labelLarge)
+            ctx.typeScale.applyToPaint(textPaint, style, d, ctx.fontScale)
+            textPaint.setColor(ColorArgb.withAlpha(fg, ((ColorArgb.alphaOf(fg) as f32) / 255.0f) * expandProgress))
+            val textX = padPx + iconPx + gapPx
+            val drawnLabel = NavDrawUtil.ellipsizeToWidth(label, Math.max(0.0f, w - textX - padPx), textPaint)
+            if drawnLabel.length() > 0:
+                canvas.drawText(drawnLabel, textX, Md3eStyle.textBaselineCenter(textPaint, cy), textPaint)
+
+    override fn onTouch(ctx: KoraContext, nodeId: i32, action: i32, x: f32, y: f32, rawX: f32, rawY: f32) -> bool:
+        if !ctx.pool.hasFlag(nodeId, NodePool.NF_ENABLED):
+            return false
+        val ms = ctx.motionScheme
+        if action == MotionEvent.ACTION_DOWN:
+            pressed = true
+            ripple.press(x, y)
+            corners.stiffness = ms.fastSpatialStiffness
+            corners.dampingRatio = ms.fastSpatialDamping
+            val pr = Math.max(8.0f, cornerDp * 0.65f)
+            corners.setTarget(pr, pr, pr, pr)
+            ctx.requestTick(nodeId)
+            return true
+        elif action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL:
+            pressed = false
+            ripple.release()
+            corners.setTarget(cornerDp, cornerDp, cornerDp, cornerDp)
+            if corners.isAnimating() || ripple.active:
+                ctx.requestTick(nodeId)
+            return true
+        return false
+
+    override fn onClick(ctx: KoraContext, nodeId: i32) -> void:
+        return
+
+    @kora_frame_hot
+    override fn onTick(ctx: KoraContext, nodeId: i32, dtSec: f32) -> bool:
+        val cA = corners.step(dtSec)
+        val rA = ripple.step(dtSec)
+        var eA = false
+        if expandHandle >= 0:
+            val prevExpand = expandProgress
+            expandProgress = Md3eStyle.clampF(ctx.springs.getValue(expandHandle, expandProgress), 0.0f, 1.0f)
+            val settled = ctx.springs.isSettled(expandHandle)
+            if expandProgress != prevExpand || settled:
+                ctx.pool.markDirty(nodeId, (NodePool.DF_MEASURE | NodePool.DF_LAYOUT | NodePool.DF_DRAW))
+            if settled:
+                expandHandle = -1
+            else:
+                eA = true
+        return cA || rA || eA
+
+    override fn onDetach(ctx: KoraContext, nodeId: i32) -> void:
+        ripple.cancel()
+        ctx.springs.cancelNode(nodeId)
+
+object Fab:
+    static fn create(
+        ctx: KoraContext,
+        symbolId: i32,
+        size: i32 = Md3eStyle.SIZE_M,
+        colorRole: i32 = Md3eStyle.ROLE_PRIMARY_CONTAINER,
+        onColorRole: i32 = Md3eStyle.ROLE_ON_PRIMARY_CONTAINER,
+        contentDescription: String = null,
+        onClick: Runnable = null
+    ) -> i32:
+        val sDp = when size:
+            Md3eStyle.SIZE_S -> FabTokenVals.SmallContainerHeight
+            Md3eStyle.SIZE_L -> FabTokenVals.LargeContainerHeight
+            else -> FabTokenVals.BaselineContainerHeight
+        val cDp = when size:
+            Md3eStyle.SIZE_S -> FabTokenVals.SmallContainerShape
+            Md3eStyle.SIZE_L -> FabTokenVals.LargeContainerShape
+            else -> FabTokenVals.BaselineContainerShape
+        val iDp = when size:
+            Md3eStyle.SIZE_S -> FabTokenVals.SmallIconSize
+            Md3eStyle.SIZE_L -> FabTokenVals.LargeIconSize
+            else -> FabTokenVals.BaselineIconSize
+        val id = ctx.pool.alloc(NodePool.NK_CUSTOM)
+        ctx.pool.setDelegate(id, FabDelegate(symbolId, "", sDp, cDp, iDp, 0.0f, 0.0f, false, colorRole, onColorRole))
+        ctx.pool.setFlag(id, (NodePool.NF_INTERACTIVE | NodePool.NF_CLICKABLE | NodePool.NF_FOCUSABLE), true)
+        ctx.pool.setA11y(id, "button", contentDescription != null ? contentDescription : "Action button")
+        if onClick != null:
+            ctx.pool.setClick(id, onClick)
+        ctx.attachToParent(id)
+        return id
+
+object ExtendedFab:
+    static fn create(
+        ctx: KoraContext,
+        symbolId: i32,
+        label: String,
+        size: i32 = Md3eStyle.SIZE_S,
+        colorRole: i32 = Md3eStyle.ROLE_PRIMARY_CONTAINER,
+        onColorRole: i32 = Md3eStyle.ROLE_ON_PRIMARY_CONTAINER,
+        onClick: Runnable = null
+    ) -> i32:
+        val sDp = when size:
+            Md3eStyle.SIZE_M -> FabTokenVals.ExtendedMediumContainerHeight
+            Md3eStyle.SIZE_L -> FabTokenVals.ExtendedLargeContainerHeight
+            else -> FabTokenVals.ExtendedSmallContainerHeight
+        val cDp = when size:
+            Md3eStyle.SIZE_M -> FabTokenVals.ExtendedMediumContainerShape
+            Md3eStyle.SIZE_L -> FabTokenVals.ExtendedLargeContainerShape
+            else -> FabTokenVals.ExtendedSmallContainerShape
+        val iDp = when size:
+            Md3eStyle.SIZE_M -> FabTokenVals.ExtendedMediumIconSize
+            Md3eStyle.SIZE_L -> FabTokenVals.ExtendedLargeIconSize
+            else -> FabTokenVals.ExtendedSmallIconSize
+        val pDp = when size:
+            Md3eStyle.SIZE_M -> FabTokenVals.ExtendedMediumLeadingSpace
+            Md3eStyle.SIZE_L -> FabTokenVals.ExtendedLargeLeadingSpace
+            else -> FabTokenVals.ExtendedSmallLeadingSpace
+        val gDp = when size:
+            Md3eStyle.SIZE_M -> FabTokenVals.ExtendedMediumIconLabelSpace
+            Md3eStyle.SIZE_L -> FabTokenVals.ExtendedLargeIconLabelSpace
+            else -> FabTokenVals.ExtendedSmallIconLabelSpace
+        val id = ctx.pool.alloc(NodePool.NK_CUSTOM)
+        ctx.pool.setDelegate(id, FabDelegate(symbolId, label, sDp, cDp, iDp, pDp, gDp, true, colorRole, onColorRole))
+        ctx.pool.setFlag(id, (NodePool.NF_INTERACTIVE | NodePool.NF_CLICKABLE | NodePool.NF_FOCUSABLE), true)
+        ctx.pool.setA11y(id, "button", label)
+        if onClick != null:
+            ctx.pool.setClick(id, onClick)
+        ctx.attachToParent(id)
+        return id
+
+    static fn setExpanded(ctx: KoraContext, nodeId: i32, expanded: bool) -> void:
+        val d = ctx.pool.getDelegate(nodeId) as? FabDelegate
+        if d != null && d.extended && d.expanded != expanded:
+            d.expanded = expanded
+            val ms = ctx.motionScheme
+            d.expandHandle = ctx.springs.animate(nodeId, 1, d.expandProgress, expanded ? 1.0f : 0.0f, ms.defaultSpatialStiffness, ms.defaultSpatialDamping)
+            ctx.requestTick(nodeId)
+
+# ---------- FabMenu (Expandable spring stack with rotating close/add toggle!) ----------
+
+class FabMenuDelegate implements NodeDelegate:
+    var expanded: bool = false
+    var expandProgress: f32 = 0.0f
+    var expandHandle: i32 = -1
+    var itemGapDp: f32 = FabTokenVals.MenuBaselineItemBetweenSpace
+    var toggleGapDp: f32 = FabTokenVals.MenuBaselineCloseButtonBetweenSpace
+    var showScrim: bool = true
+    var toggleId: i32 = -1
+    var menuItemIds: [i32] = [i32; 12]
+    var itemCount: i32 = 0
+    var scrimPaint: Paint = Paint(Paint.ANTI_ALIAS_FLAG)
+    var scrimRect: RectF = RectF()
+
+    init(expanded: bool):
+        self.expanded = expanded
+        self.expandProgress = expanded ? 1.0f : 0.0f
+        scrimPaint.setStyle(Paint.Style.FILL)
+
+    fn setExpandedState(ctx: KoraContext, nodeId: i32, next: bool):
+        if expanded == next:
+            return
+        expanded = next
+        val ms = ctx.motionScheme
+        expandHandle = ctx.springs.animate(nodeId, 1, expandProgress, next ? 1.0f : 0.0f, ms.fastSpatialStiffness, ms.fastSpatialDamping)
+        ctx.markDirty(nodeId, (NodePool.DF_MEASURE | NodePool.DF_LAYOUT | NodePool.DF_DRAW))
+        ctx.requestTick(nodeId)
+
+    fn refreshChildren(ctx: KoraContext, nodeId: i32):
+        val pool = ctx.pool
+        itemCount = 0
+        var c = pool.firstChild[nodeId]
+        while c >= 0:
+            if pool.isValid(c) && c != toggleId && itemCount < 12:
+                menuItemIds[itemCount] = c
+                itemCount += 1
+            c = pool.nextSibling[c]
+
+    @kora_measure
+    override fn onMeasure(ctx: KoraContext, nodeId: i32, wBounds: WidthBounds, hBounds: HeightBounds) -> Size2i:
+        refreshChildren(ctx, nodeId)
+        val itemGapPx = itemGapDp * ctx.density
+        val toggleGapPx = toggleGapDp * ctx.density
+        val cwb = WidthBounds.unbounded()
+        val chb = HeightBounds.unbounded()
+        var maxW = 0
+        var totalH = 0
+        if toggleId >= 0:
+            val ts = Md3eStyle.measureChild(ctx, toggleId, cwb, chb)
+            maxW = ts.w
+            totalH = ts.h
+        if !expanded && expandProgress <= 0.01f:
+            var hi = 0
+            while hi < itemCount:
+                ctx.pool.setFlag(menuItemIds[hi], NodePool.NF_VISIBLE, false)
+                hi += 1
+            return Size2i(wBounds.constrain(maxW), hBounds.constrain(totalH))
+        var i = 0
+        while i < itemCount:
+            val cid = menuItemIds[i]
+            ctx.pool.setFlag(cid, NodePool.NF_VISIBLE, true)
+            val cs = Md3eStyle.measureChild(ctx, cid, cwb, chb)
+            if cs.w > maxW:
+                maxW = cs.w
+            val gapHere = i == 0 ? toggleGapPx : itemGapPx
+            totalH = totalH + cs.h + (gapHere as i32)
+            i += 1
+        return Size2i(wBounds.constrain(maxW), hBounds.constrain(totalH))
+
+    override fn onLayout(ctx: KoraContext, nodeId: i32, w: i32, h: i32) -> void:
+        refreshChildren(ctx, nodeId)
+        val pool = ctx.pool
+        val itemGapPx = itemGapDp * ctx.density
+        val toggleGapPx = toggleGapDp * ctx.density
+        val wf = w as f32
+        var bottomY = h as f32
+        if toggleId >= 0:
+            val tw = pool.measuredW[toggleId]
+            val th = pool.measuredH[toggleId]
+            val td = pool.getDelegate(toggleId) as? FabDelegate
+            if td != null:
+                td.iconRotDeg = expandProgress * 45.0f
+                if !td.pressed:
+                    val rDp = Md3eStyle.lerpF(FabTokenVals.BaselineContainerShape, 28.0f, expandProgress)
+                    td.corners.snapTo(rDp, rDp, rDp, rDp)
+            pool.x[toggleId] = wf - (tw as f32)
+            pool.y[toggleId] = bottomY - (th as f32)
+            Md3eStyle.layoutChild(ctx, toggleId, tw, th)
+            bottomY = bottomY - (th as f32) - toggleGapPx
+        var i = 0
+        while i < itemCount:
+            val cid = menuItemIds[i]
+            val cw = pool.measuredW[cid]
+            val ch = pool.measuredH[cid]
+            val stagger = Md3eStyle.clampF((expandProgress - ((i as f32) * 0.08f)) / 0.72f, 0.0f, 1.0f)
+            pool.setFlag(cid, NodePool.NF_VISIBLE, stagger > 0.02f)
+            pool.alpha[cid] = stagger
+            val scale = Md3eStyle.lerpF(0.7f, 1.0f, stagger)
+            pool.scaleX[cid] = scale
+            pool.scaleY[cid] = scale
+            pool.x[cid] = wf - (cw as f32)
+            pool.y[cid] = (bottomY - (ch as f32)) + ((1.0f - stagger) * (20.0f * ctx.density))
+            Md3eStyle.layoutChild(ctx, cid, cw, ch)
+            bottomY = bottomY - (ch as f32) - itemGapPx
+            i += 1
+
+    override fn onDraw(ctx: KoraContext, nodeId: i32, canvas: Canvas, w: f32, h: f32) -> void:
+        if showScrim && expandProgress > 0.02f && ctx.colors != null:
+            val scAlpha = Md3eStyle.clampF(expandProgress, 0.0f, 1.0f) * 0.24f
+            scrimPaint.setColor(ColorArgb.withAlpha(ctx.colors.scrim, scAlpha))
+            scrimRect.set(0.0f, 0.0f, w, h)
+            val r = 28.0f * ctx.density
+            canvas.drawRoundRect(scrimRect, r, r, scrimPaint)
+
+    override fn onTouch(ctx: KoraContext, nodeId: i32, action: i32, x: f32, y: f32, rawX: f32, rawY: f32) -> bool:
+        if !expanded:
+            return false
+        if action == MotionEvent.ACTION_DOWN:
+            return true
+        if action == MotionEvent.ACTION_UP:
+            setExpandedState(ctx, nodeId, false)
+            return true
+        return false
+
+    override fn onClick(ctx: KoraContext, nodeId: i32) -> void:
+        return
+
+    @kora_frame_hot
+    override fn onTick(ctx: KoraContext, nodeId: i32, dtSec: f32) -> bool:
+        if expandHandle >= 0:
+            val prevExpand = expandProgress
+            expandProgress = Md3eStyle.clampF(ctx.springs.getValue(expandHandle, expandProgress), 0.0f, 1.15f)
+            val settled = ctx.springs.isSettled(expandHandle)
+            if settled:
+                expandHandle = -1
+                if !expanded:
+                    expandProgress = 0.0f
+                    ctx.markDirty(nodeId, (NodePool.DF_MEASURE | NodePool.DF_LAYOUT | NodePool.DF_DRAW))
+                    return false
+            if expandProgress != prevExpand || settled:
+                val pw = ctx.pool.w[nodeId] as i32
+                val ph = ctx.pool.h[nodeId] as i32
+                if pw > 0 && ph > 0:
+                    onLayout(ctx, nodeId, pw, ph)
+                ctx.pool.markDirty(nodeId, NodePool.DF_DRAW)
+            return !settled
+        return false
+
+    override fn onDetach(ctx: KoraContext, nodeId: i32) -> void:
+        ctx.springs.cancelNode(nodeId)
+
+object FabMenu:
+    static fn create(
+        ctx: KoraContext,
+        expanded: bool = false,
+        toggleIconId: i32 = Symbol.ADD,
+        body: Runnable = null
+    ) -> i32:
+        val id = ctx.pool.alloc(NodePool.NK_OVERLAY)
+        val del = FabMenuDelegate(expanded)
+        ctx.pool.setDelegate(id, del)
+        ctx.attachToParent(id)
+        ctx.pushParent(id)
+        if body != null:
+            body.run()
+        val ctxRef = ctx
+        val menuId = id
+        val togId = Fab.create(ctx, toggleIconId, Md3eStyle.SIZE_M, Md3eStyle.ROLE_PRIMARY, Md3eStyle.ROLE_ON_PRIMARY, "Menu", || => {
+            FabMenu.toggle(ctxRef, menuId)
+        })
+        del.toggleId = togId
+        ctx.popParent()
+        return id
+
+    static fn item(
+        ctx: KoraContext,
+        label: String,
+        symbolId: i32,
+        onClick: Runnable = null
+    ) -> i32:
+        val id = ExtendedFab.create(ctx, symbolId, label, Md3eStyle.SIZE_S, Md3eStyle.ROLE_PRIMARY_CONTAINER, Md3eStyle.ROLE_ON_PRIMARY_CONTAINER, onClick)
+        val fd = ctx.pool.getDelegate(id) as? FabDelegate
+        if fd != null:
+            val pillDp = fd.sizeDp * 0.5f
+            fd.cornerDp = pillDp
+            fd.corners.snapTo(pillDp, pillDp, pillDp, pillDp)
+        return id
+
+    static fn toggle(ctx: KoraContext, nodeId: i32) -> void:
+        val d = ctx.pool.getDelegate(nodeId) as? FabMenuDelegate
+        if d != null:
+            d.setExpandedState(ctx, nodeId, !d.expanded)
+
+    static fn setExpanded(ctx: KoraContext, nodeId: i32, expanded: bool) -> void:
+        val d = ctx.pool.getDelegate(nodeId) as? FabMenuDelegate
+        if d != null:
+            d.setExpandedState(ctx, nodeId, expanded)

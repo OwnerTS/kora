@@ -1,0 +1,83 @@
+package kora.layout
+
+import:
+    android.view: View, WindowInsets
+    kora.core: KoraContext, NodePool
+
+class KoraInsetsListener implements View.OnApplyWindowInsetsListener:
+    var koraCtx: KoraContext = null
+    var targetNodeId: i32 = -1
+
+    init(ctx: KoraContext, targetId: i32):
+        koraCtx = ctx
+        targetNodeId = targetId
+
+    override fn onApplyWindowInsets(v: View, insets: WindowInsets) -> WindowInsets:
+        if koraCtx != null && !koraCtx.isDisposed && insets != null && koraCtx.pool.isValid(targetNodeId):
+            val sysBars = insets.getInsets(WindowInsets.Type.systemBars())
+            val imeInsets = insets.getInsets(WindowInsets.Type.ime())
+            val l = sysBars != null ? (sysBars.left as f32) : 0.0f
+            val t = sysBars != null ? (sysBars.top as f32) : 0.0f
+            val r = sysBars != null ? (sysBars.right as f32) : 0.0f
+            val sysB = sysBars != null ? (sysBars.bottom as f32) : 0.0f
+            val imeB = imeInsets != null ? (imeInsets.bottom as f32) : 0.0f
+            val b = imeB > sysB ? imeB : sysB
+            koraCtx.pool.setPadding(targetNodeId, l, t, r, b)
+            koraCtx.markDirty(targetNodeId, (NodePool.DF_MEASURE | NodePool.DF_LAYOUT | NodePool.DF_DRAW))
+            if koraCtx.hostView != null:
+                val hv: View = koraCtx.hostView
+                hv.requestLayout()
+        return insets
+
+# API 31+ WindowInsets helper for system bars and IME padding.
+object KoraInsets:
+    static fn applySystemInsets(view: View, ctx: KoraContext, targetNodeId: i32):
+        if view == null || ctx == null:
+            return
+        view.setOnApplyWindowInsetsListener(KoraInsetsListener(ctx, targetNodeId))
+        view.requestApplyInsets()
+
+    static fn getTopInset(view: View) -> i32:
+        if view == null:
+            return 0
+        val wi = view.getRootWindowInsets()
+        if wi == null:
+            return 0
+        val ins = wi.getInsets(WindowInsets.Type.systemBars())
+        return ins != null ? ins.top : 0
+
+    static fn getBottomInset(view: View) -> i32:
+        if view == null:
+            return 0
+        val wi = view.getRootWindowInsets()
+        if wi == null:
+            return 0
+        val ins = wi.getInsets(WindowInsets.Type.systemBars())
+        return ins != null ? ins.bottom : 0
+
+    static fn getLeftInset(view: View) -> i32:
+        if view == null:
+            return 0
+        val wi = view.getRootWindowInsets()
+        if wi == null:
+            return 0
+        val ins = wi.getInsets(WindowInsets.Type.systemBars())
+        return ins != null ? ins.left : 0
+
+    static fn getRightInset(view: View) -> i32:
+        if view == null:
+            return 0
+        val wi = view.getRootWindowInsets()
+        if wi == null:
+            return 0
+        val ins = wi.getInsets(WindowInsets.Type.systemBars())
+        return ins != null ? ins.right : 0
+
+    static fn getImeBottom(view: View) -> i32:
+        if view == null:
+            return 0
+        val wi = view.getRootWindowInsets()
+        if wi == null:
+            return 0
+        val ins = wi.getInsets(WindowInsets.Type.ime())
+        return ins != null ? ins.bottom : 0

@@ -1,0 +1,1416 @@
+package kora.text
+
+import:
+    android:
+        content.Intent
+        graphics: Canvas, LinearGradient, Paint, Path, RectF, Shader, Typeface
+        net.Uri
+        text:
+            Layout, SpannableStringBuilder, Spanned, StaticLayout, TextPaint, TextUtils
+            style: AbsoluteSizeSpan, AlignmentSpan, BackgroundColorSpan, ClickableSpan, ForegroundColorSpan, LeadingMarginSpan, LineBackgroundSpan, LineHeightSpan, ReplacementSpan, StrikethroughSpan, StyleSpan, UnderlineSpan
+        view.View
+    java:
+        lang: CharSequence, Math
+        util.ArrayList
+    kora:
+        gfx: KoraIcons, MaterialShapesLib
+        tokens.TypeScale
+    std.col
+
+# Packed 2x32-bit text range (JVM descriptor J, zero GC allocation) matching Compose TextRange.kt.
+value struct TextRange:
+    start: i32
+    end: i32
+
+    static fn zero() -> TextRange = TextRange(0, 0)
+
+    static fn of(start: i32, end: i32) -> TextRange:
+        val s = start < 0 ? 0 : start
+        val e = end < 0 ? 0 : end
+        return TextRange(s, e)
+
+    static fn at(offset: i32) -> TextRange:
+        val o = offset < 0 ? 0 : offset
+        return TextRange(o, o)
+
+    inline fn min() -> i32 = start < end ? start : end
+    inline fn max() -> i32 = start > end ? start : end
+    inline fn length() -> i32:
+        val lo = start < end ? start : end
+        val hi = start > end ? start : end
+        return hi - lo
+
+    inline fn isEmpty() -> bool = start == end
+    inline fn collapsed() -> bool = start == end
+    inline fn reversed() -> bool = start > end
+
+    inline fn contains(offset: i32) -> bool:
+        val lo = start < end ? start : end
+        val hi = start > end ? start : end
+        return offset >= lo && offset < hi
+
+    inline fn containsRange(other: TextRange) -> bool:
+        val lo = start < end ? start : end
+        val hi = start > end ? start : end
+        val oLo = other.start < other.end ? other.start : other.end
+        val oHi = other.start > other.end ? other.start : other.end
+        return lo <= oLo && oHi <= hi
+
+    inline fn overlaps(other: TextRange) -> bool:
+        val lo = start < end ? start : end
+        val hi = start > end ? start : end
+        val oLo = other.start < other.end ? other.start : other.end
+        val oHi = other.start > other.end ? other.start : other.end
+        return lo < oHi && oLo < hi
+
+    fn clamp(maxLen: i32) -> TextRange:
+        val hi = maxLen < 0 ? 0 : maxLen
+        val s = start < 0 ? 0 : (start > hi ? hi : start)
+        val e = end < 0 ? 0 : (end > hi ? hi : end)
+        return TextRange(s, e)
+
+    fn substringOf(cs: CharSequence) -> String:
+        if cs == null:
+            return ""
+        val hiLimit = cs.length()
+        val s = start < 0 ? 0 : (start > hiLimit ? hiLimit : start)
+        val e = end < 0 ? 0 : (end > hiLimit ? hiLimit : end)
+        val lo = s < e ? s : e
+        val hi = s > e ? s : e
+        return cs.subSequence(lo, hi).toString()
+
+    inline fn packRaw() -> i64 = (((start as i64) << 32) | ((end as i64) & 0xFFFFFFFF))
+
+    static fn unpackRaw(bits: i64) -> TextRange:
+        return TextRange(((bits >>> 32) as i32), ((bits & 0xFFFFFFFF) as i32))
+
+# Paragraph-level layout configuration inspired by Compose ParagraphStyle.kt.
+class ParagraphStyleDef:
+    var align: i32 = 0
+    var lineHeightSp: f32 = 0.0f
+    var indentStartPx: i32 = 0
+    var firstLineIndentPx: i32 = 0
+    var paragraphSpacingPx: i32 = 0
+    var hyphenation: i32 = 0
+    var breakStrategy: i32 = 0
+
+    static const ALIGN_START: i32 = 0
+    static const ALIGN_CENTER: i32 = 1
+    static const ALIGN_END: i32 = 2
+
+    static const HYPHENATION_NONE: i32 = 0
+    static const HYPHENATION_NORMAL: i32 = 1
+    static const HYPHENATION_FULL: i32 = 2
+
+    static const BREAK_SIMPLE: i32 = 0
+    static const BREAK_HIGH_QUALITY: i32 = 1
+    static const BREAK_BALANCED: i32 = 2
+
+    init():
+        return
+
+    static fn create() -> ParagraphStyleDef = ParagraphStyleDef()
+
+    fn withAlign(a: i32) -> ParagraphStyleDef:
+        align = a
+        return self
+
+    fn withLineHeightSp(sp: f32) -> ParagraphStyleDef:
+        lineHeightSp = sp > 0.0f ? sp : 0.0f
+        return self
+
+    fn withIndent(startPx: i32, firstLinePx: i32) -> ParagraphStyleDef:
+        indentStartPx = startPx > 0 ? startPx : 0
+        firstLineIndentPx = firstLinePx
+        return self
+
+    fn withParagraphSpacing(px: i32) -> ParagraphStyleDef:
+        paragraphSpacingPx = px > 0 ? px : 0
+        return self
+
+    fn withHyphenation(mode: i32) -> ParagraphStyleDef:
+        hyphenation = mode
+        return self
+
+    fn withBreakStrategy(strategy: i32) -> ParagraphStyleDef:
+        breakStrategy = strategy
+        return self
+
+    fn toLayoutAlignment() -> Layout.Alignment:
+        if align == ParagraphStyleDef.ALIGN_CENTER:
+            return Layout.Alignment.ALIGN_CENTER
+        if align == ParagraphStyleDef.ALIGN_END:
+            return Layout.Alignment.ALIGN_OPPOSITE
+        return Layout.Alignment.ALIGN_NORMAL
+
+    fn toAndroidHyphenation() -> i32:
+        if hyphenation == ParagraphStyleDef.HYPHENATION_NORMAL:
+            return Layout.HYPHENATION_FREQUENCY_NORMAL
+        if hyphenation == ParagraphStyleDef.HYPHENATION_FULL:
+            return Layout.HYPHENATION_FREQUENCY_FULL
+        return Layout.HYPHENATION_FREQUENCY_NONE
+
+    fn toAndroidBreakStrategy() -> i32:
+        if breakStrategy == ParagraphStyleDef.BREAK_HIGH_QUALITY:
+            return Layout.BREAK_STRATEGY_HIGH_QUALITY
+        if breakStrategy == ParagraphStyleDef.BREAK_BALANCED:
+            return Layout.BREAK_STRATEGY_BALANCED
+        return Layout.BREAK_STRATEGY_SIMPLE
+
+    fn copy() -> ParagraphStyleDef:
+        val c = ParagraphStyleDef()
+        c.align = align
+        c.lineHeightSp = lineHeightSp
+        c.indentStartPx = indentStartPx
+        c.firstLineIndentPx = firstLineIndentPx
+        c.paragraphSpacingPx = paragraphSpacingPx
+        c.hyphenation = hyphenation
+        c.breakStrategy = breakStrategy
+        return c
+
+# Shared geometry and color helpers for LineBackgroundSpan decorators.
+object SpanDrawGeom:
+    static fn applyAlpha(argb: i32, alpha: f32) -> i32:
+        val clamped = alpha < 0.0f ? 0.0f : (alpha > 1.0f ? 1.0f : alpha)
+        if clamped >= 0.999f:
+            return argb
+        val baseA = ((argb >>> 24) & 0xFF)
+        val scaledA = Math.round(((baseA as f32) * clamped) as f64) as i32
+        val outA = scaledA < 0 ? 0 : (scaledA > 255 ? 255 : scaledA)
+        return ((outA << 24) | (argb & 0x00FFFFFF))
+
+    static fn trimLineEnd(text: CharSequence, start: i32, end: i32) -> i32:
+        var outEnd = end
+        while outEnd > start && text.charAt(outEnd - 1) == '\n':
+            outEnd -= 1
+        return outEnd
+
+    static fn resolveLeadingMargin(spanned: Spanned, start: i32, end: i32, text: CharSequence) -> i32:
+        if spanned == null:
+            return 0
+        val lms = spanned.getSpans(start, end, LeadingMarginSpan.class)
+        if lms == null || lms.length == 0:
+            return 0
+        val isFirst = start == 0 || text.charAt(start - 1) == '\n'
+        var total = 0
+        var i = 0
+        while i < lms.length:
+            val lm = lms[i] as LeadingMarginSpan
+            if lm != null && spanned.getSpanStart(lm) <= start && spanned.getSpanEnd(lm) > start:
+                total += lm.getLeadingMargin(isFirst)
+            i += 1
+        return total
+
+    static fn resolveLineOriginX(
+        text: CharSequence,
+        spanned: Spanned,
+        paint: Paint,
+        left: i32,
+        right: i32,
+        start: i32,
+        end: i32,
+        trimEnd: i32
+    ) -> f32:
+        val leading = resolveLeadingMargin(spanned, start, end, text)
+        val baseLeft = (left + leading) as f32
+        if spanned == null:
+            return baseLeft
+        val aligns = spanned.getSpans(start, end, AlignmentSpan.class)
+        if aligns == null || aligns.length == 0:
+            return baseLeft
+        val last = aligns[aligns.length - 1] as AlignmentSpan
+        if last == null:
+            return baseLeft
+        val al = last.getAlignment()
+        if al == Layout.Alignment.ALIGN_CENTER:
+            val lineW = paint.measureText(text, start, trimEnd)
+            val availW = (right as f32) - baseLeft
+            return baseLeft + ((availW - lineW) * 0.5f)
+        if al == Layout.Alignment.ALIGN_OPPOSITE:
+            val lineW = paint.measureText(text, start, trimEnd)
+            return (right as f32) - lineW
+        return baseLeft
+
+# Custom LineHeightSpan applying explicit line height and optional paragraph spacing after last line.
+class KoraLineHeightSpan implements LineHeightSpan:
+    var targetLineHeightPx: i32 = 0
+    var paragraphSpacingPx: i32 = 0
+
+    init(targetLineHeightPx: i32, paragraphSpacingPx: i32):
+        self.targetLineHeightPx = targetLineHeightPx > 0 ? targetLineHeightPx : 0
+        self.paragraphSpacingPx = paragraphSpacingPx > 0 ? paragraphSpacingPx : 0
+
+    override fn chooseHeight(
+        text: CharSequence,
+        start: i32,
+        end: i32,
+        spanstartv: i32,
+        lineHeight: i32,
+        fm: Paint.FontMetricsInt
+    ) -> void:
+        if fm == null:
+            return
+        if targetLineHeightPx > 0:
+            val curH = fm.descent - fm.ascent
+            if curH > 0 && curH != targetLineHeightPx:
+                val ratio = (targetLineHeightPx as f32) / (curH as f32)
+                val newDescent = Math.round(((fm.descent as f32) * ratio) as f64) as i32
+                val newAscent = newDescent - targetLineHeightPx
+                fm.descent = newDescent
+                fm.ascent = newAscent
+                if fm.top > newAscent:
+                    fm.top = newAscent
+                if fm.bottom < newDescent:
+                    fm.bottom = newDescent
+        if paragraphSpacingPx > 0 && text != null:
+            val spanned = text as? Spanned
+            val spanEnd = spanned != null ? spanned.getSpanEnd(self) : end
+            if end >= spanEnd:
+                fm.descent = fm.descent + paragraphSpacingPx
+                fm.bottom = fm.bottom + paragraphSpacingPx
+
+# Draw-phase underline span inspired by Compose DrawAnnotation.kt.
+# Uses LineBackgroundSpan so ligatures, kerning, and multi-line wrapping stay intact.
+class SquigglyUnderlineSpan implements LineBackgroundSpan:
+    var style: i32 = 0
+    var color: i32 = 0xFF6750A4
+    var secondaryColor: i32 = 0xFFD0BCFF
+    var strokeWidthPx: f32 = 3.0f
+    var amplitudePx: f32 = 3.0f
+    var wavelengthPx: f32 = 12.0f
+    var dashLengthPx: f32 = 8.0f
+    var gapLengthPx: f32 = 6.0f
+    var offsetYPx: f32 = 3.0f
+    var phasePx: f32 = 0.0f
+    var alpha: f32 = 1.0f
+    var gradientWavy: bool = false
+    var drawPaint: Paint
+    var wavePath: Path
+    var cachedShader: LinearGradient = null
+    var lastGradLeft: f32 = 0.0f
+    var lastGradRight: f32 = 0.0f
+    var lastGradColor0: i32 = 0
+    var lastGradColor1: i32 = 0
+
+    static const STYLE_WAVY: i32 = 0
+    static const STYLE_DASHED: i32 = 1
+    static const STYLE_DOTTED: i32 = 2
+    static const STYLE_GRADIENT: i32 = 3
+
+    init(
+        style: i32,
+        color: i32,
+        strokeWidthPx: f32,
+        amplitudePx: f32,
+        wavelengthPx: f32
+    ):
+        self.style = style
+        self.color = color
+        self.strokeWidthPx = strokeWidthPx > 0.5f ? strokeWidthPx : 1.0f
+        self.amplitudePx = amplitudePx > 0.0f ? amplitudePx : 2.0f
+        self.wavelengthPx = wavelengthPx >= 4.0f ? wavelengthPx : 10.0f
+        self.drawPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+        self.drawPaint.setStrokeCap(Paint.Cap.ROUND)
+        self.drawPaint.setStrokeJoin(Paint.Join.ROUND)
+        self.wavePath = Path()
+
+    static fn wavy(color: i32, strokeWidthPx: f32, amplitudePx: f32, wavelengthPx: f32) -> SquigglyUnderlineSpan:
+        return SquigglyUnderlineSpan(SquigglyUnderlineSpan.STYLE_WAVY, color, strokeWidthPx, amplitudePx, wavelengthPx)
+
+    static fn dashed(color: i32, strokeWidthPx: f32, dashPx: f32, gapPx: f32) -> SquigglyUnderlineSpan:
+        val s = SquigglyUnderlineSpan(SquigglyUnderlineSpan.STYLE_DASHED, color, strokeWidthPx, 0.0f, 12.0f)
+        s.dashLengthPx = dashPx >= 1.0f ? dashPx : 6.0f
+        s.gapLengthPx = gapPx >= 1.0f ? gapPx : 4.0f
+        return s
+
+    static fn dotted(color: i32, strokeWidthPx: f32, gapPx: f32) -> SquigglyUnderlineSpan:
+        val s = SquigglyUnderlineSpan(SquigglyUnderlineSpan.STYLE_DOTTED, color, strokeWidthPx, 0.0f, 12.0f)
+        s.gapLengthPx = gapPx >= 1.0f ? gapPx : 4.0f
+        return s
+
+    static fn gradient(startColor: i32, endColor: i32, strokeWidthPx: f32, wavy: bool = false) -> SquigglyUnderlineSpan:
+        val s = SquigglyUnderlineSpan(SquigglyUnderlineSpan.STYLE_GRADIENT, startColor, strokeWidthPx, 3.0f, 12.0f)
+        s.secondaryColor = endColor
+        s.gradientWavy = wavy
+        return s
+
+    fn withOffsetY(px: f32) -> SquigglyUnderlineSpan:
+        offsetYPx = px
+        return self
+
+    fn withPhase(px: f32) -> SquigglyUnderlineSpan:
+        phasePx = px
+        return self
+
+    fn withAlpha(a: f32) -> SquigglyUnderlineSpan:
+        alpha = a < 0.0f ? 0.0f : (a > 1.0f ? 1.0f : a)
+        return self
+
+    fn withSecondaryColor(argb: i32) -> SquigglyUnderlineSpan:
+        secondaryColor = argb
+        return self
+
+    fn withGradientWavy(on: bool) -> SquigglyUnderlineSpan:
+        gradientWavy = on
+        return self
+
+    fn ensureGradientShader(leftPx: f32, rightPx: f32, c0: i32, c1: i32) -> LinearGradient:
+        val safeRight = rightPx > leftPx ? rightPx : (leftPx + 1.0f)
+        if cachedShader == null || leftPx != lastGradLeft || safeRight != lastGradRight || c0 != lastGradColor0 || c1 != lastGradColor1:
+            cachedShader = LinearGradient(leftPx, 0.0f, safeRight, 0.0f, c0, c1, Shader.TileMode.CLAMP)
+            lastGradLeft = leftPx
+            lastGradRight = safeRight
+            lastGradColor0 = c0
+            lastGradColor1 = c1
+        return cachedShader
+
+    fn drawOnRange(canvas: Canvas, segLeft: f32, segRight: f32, baselinePx: f32) -> void:
+        if canvas == null || segRight <= segLeft || alpha <= 0.0f:
+            return
+        val yBase = baselinePx + offsetYPx
+        val c0 = SpanDrawGeom.applyAlpha(color, alpha)
+        val useGrad = style == SquigglyUnderlineSpan.STYLE_GRADIENT
+        val drawWave = style == SquigglyUnderlineSpan.STYLE_WAVY || (useGrad && gradientWavy)
+        if useGrad:
+            val c1 = SpanDrawGeom.applyAlpha(secondaryColor, alpha)
+            drawPaint.setShader(ensureGradientShader(segLeft, segRight, c0, c1))
+        else:
+            drawPaint.setShader(null)
+            drawPaint.setColor(c0)
+        drawPaint.setStrokeWidth(strokeWidthPx)
+
+        if drawWave:
+            drawPaint.setStyle(Paint.Style.STROKE)
+            val safeWaveLen = wavelengthPx >= 4.0f ? wavelengthPx : 4.0f
+            val halfWave = safeWaveLen * 0.5f
+            val ctrlAmp = amplitudePx * 2.0f
+            var pShift = phasePx % safeWaveLen
+            if pShift < 0.0f:
+                pShift += safeWaveLen
+            val clipPadY = amplitudePx + strokeWidthPx + 1.0f
+            val saveCount = canvas.save()
+            canvas.clipRect(segLeft, yBase - clipPadY, segRight, yBase + clipPadY)
+            wavePath.reset()
+            var curX = segLeft - pShift - safeWaveLen
+            wavePath.moveTo(curX, yBase)
+            var up = true
+            val limitX = segRight + safeWaveLen
+            while curX < limitX:
+                val nextX = curX + halfWave
+                val midX = curX + (halfWave * 0.5f)
+                val peakY = up ? (yBase - ctrlAmp) : (yBase + ctrlAmp)
+                wavePath.quadTo(midX, peakY, nextX, yBase)
+                curX = nextX
+                up = !up
+            canvas.drawPath(wavePath, drawPaint)
+            canvas.restoreToCount(saveCount)
+            return
+
+        if style == SquigglyUnderlineSpan.STYLE_DASHED:
+            drawPaint.setStyle(Paint.Style.STROKE)
+            val safeDash = dashLengthPx >= 1.0f ? dashLengthPx : 4.0f
+            val safeGap = gapLengthPx >= 1.0f ? gapLengthPx : 4.0f
+            val period = safeDash + safeGap
+            var pShift = phasePx % period
+            if pShift < 0.0f:
+                pShift += period
+            val clipPadY = strokeWidthPx + 1.0f
+            val saveCount = canvas.save()
+            canvas.clipRect(segLeft, yBase - clipPadY, segRight, yBase + clipPadY)
+            var curX = segLeft - pShift - period
+            while curX < segRight:
+                val dEnd = curX + safeDash
+                if dEnd > segLeft:
+                    canvas.drawLine(curX, yBase, dEnd, yBase, drawPaint)
+                curX += period
+            canvas.restoreToCount(saveCount)
+            return
+
+        if style == SquigglyUnderlineSpan.STYLE_DOTTED:
+            drawPaint.setStyle(Paint.Style.FILL)
+            val rad = strokeWidthPx * 0.5f
+            val safeGap = gapLengthPx >= 1.0f ? gapLengthPx : 4.0f
+            val step = (rad * 2.0f) + safeGap
+            var pShift = phasePx % step
+            if pShift < 0.0f:
+                pShift += step
+            var curX = segLeft + rad - pShift
+            if curX > segLeft + rad:
+                curX -= step
+            val maxX = segRight - rad
+            while curX <= maxX:
+                if curX >= segLeft + rad:
+                    canvas.drawCircle(curX, yBase, rad, drawPaint)
+                curX += step
+            return
+
+        # Straight gradient accent bar
+        drawPaint.setStyle(Paint.Style.STROKE)
+        val halfStroke = strokeWidthPx * 0.5f
+        if segRight - segLeft <= strokeWidthPx:
+            val midX = (segLeft + segRight) * 0.5f
+            drawPaint.setStyle(Paint.Style.FILL)
+            canvas.drawCircle(midX, yBase, halfStroke, drawPaint)
+        else:
+            canvas.drawLine(segLeft + halfStroke, yBase, segRight - halfStroke, yBase, drawPaint)
+
+    override fn drawBackground(
+        canvas: Canvas,
+        paint: Paint,
+        left: i32,
+        right: i32,
+        top: i32,
+        baseline: i32,
+        bottom: i32,
+        text: CharSequence,
+        start: i32,
+        end: i32,
+        lineNumber: i32
+    ) -> void:
+        if canvas == null || paint == null || text == null:
+            return
+        val spanned = text as? Spanned
+        if spanned == null:
+            return
+        val spanStart = spanned.getSpanStart(self)
+        val spanEnd = spanned.getSpanEnd(self)
+        if spanStart < 0 || spanEnd <= spanStart:
+            return
+        val trimEnd = SpanDrawGeom.trimLineEnd(text, start, end)
+        val segStart = spanStart > start ? spanStart : start
+        val segEnd = spanEnd < trimEnd ? spanEnd : trimEnd
+        if segEnd <= segStart:
+            return
+        val originX = SpanDrawGeom.resolveLineOriginX(text, spanned, paint, left, right, start, end, trimEnd)
+        val prefixW = segStart > start ? paint.measureText(text, start, segStart) : 0.0f
+        val segW = paint.measureText(text, segStart, segEnd)
+        val segLeft = originX + prefixW
+        val segRight = segLeft + segW
+        drawOnRange(canvas, segLeft, segRight, baseline as f32)
+
+# Rounded highlight chip span behind a text range matching Compose BackgroundAnnotation.kt.
+class RoundedBgSpan implements LineBackgroundSpan:
+    var bgColor: i32 = 0xFFEADDFF
+    var borderColor: i32 = 0
+    var borderWidthPx: f32 = 0.0f
+    var cornerRadiusPx: f32 = 8.0f
+    var spreadLeftPx: f32 = 0.0f
+    var spreadTopPx: f32 = 0.0f
+    var spreadRightPx: f32 = 0.0f
+    var spreadBottomPx: f32 = 0.0f
+    var mergeLines: bool = true
+    var alpha: f32 = 1.0f
+    var useGradient: bool = false
+    var gradientEndColor: i32 = 0
+    var fillPaint: Paint
+    var borderPaint: Paint
+    var chipRect: RectF
+    var chipPath: Path
+    var radii: [f32]
+    var cachedShader: LinearGradient = null
+    var lastGradLeft: f32 = 0.0f
+    var lastGradRight: f32 = 0.0f
+    var lastGradColor0: i32 = 0
+    var lastGradColor1: i32 = 0
+
+    init(bgColor: i32, cornerRadiusPx: f32):
+        self.bgColor = bgColor
+        self.cornerRadiusPx = cornerRadiusPx > 0.0f ? cornerRadiusPx : 0.0f
+        self.fillPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+        self.fillPaint.setStyle(Paint.Style.FILL)
+        self.borderPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+        self.borderPaint.setStyle(Paint.Style.STROKE)
+        self.chipRect = RectF()
+        self.chipPath = Path()
+        self.radii = [f32; 8]
+
+    static fn solid(bgColor: i32, cornerRadiusPx: f32) -> RoundedBgSpan = RoundedBgSpan(bgColor, cornerRadiusPx)
+
+    fn withSpread(leftPx: f32, topPx: f32, rightPx: f32, bottomPx: f32) -> RoundedBgSpan:
+        spreadLeftPx = leftPx
+        spreadTopPx = topPx
+        spreadRightPx = rightPx
+        spreadBottomPx = bottomPx
+        return self
+
+    fn withSpreadHV(horizontalPx: f32, verticalPx: f32) -> RoundedBgSpan:
+        spreadLeftPx = horizontalPx
+        spreadRightPx = horizontalPx
+        spreadTopPx = verticalPx
+        spreadBottomPx = verticalPx
+        return self
+
+    fn withBorder(color: i32, widthPx: f32) -> RoundedBgSpan:
+        borderColor = color
+        borderWidthPx = widthPx > 0.0f ? widthPx : 0.0f
+        return self
+
+    fn withMergeLines(merge: bool) -> RoundedBgSpan:
+        mergeLines = merge
+        return self
+
+    fn withAlpha(a: f32) -> RoundedBgSpan:
+        alpha = a < 0.0f ? 0.0f : (a > 1.0f ? 1.0f : a)
+        return self
+
+    fn withGradient(startColor: i32, endColor: i32) -> RoundedBgSpan:
+        bgColor = startColor
+        gradientEndColor = endColor
+        useGradient = true
+        return self
+
+    fn ensureGradientShader(leftPx: f32, rightPx: f32, c0: i32, c1: i32) -> LinearGradient:
+        val safeRight = rightPx > leftPx ? rightPx : (leftPx + 1.0f)
+        if cachedShader == null || leftPx != lastGradLeft || safeRight != lastGradRight || c0 != lastGradColor0 || c1 != lastGradColor1:
+            cachedShader = LinearGradient(leftPx, 0.0f, safeRight, 0.0f, c0, c1, Shader.TileMode.CLAMP)
+            lastGradLeft = leftPx
+            lastGradRight = safeRight
+            lastGradColor0 = c0
+            lastGradColor1 = c1
+        return cachedShader
+
+    fn drawOnRect(
+        canvas: Canvas,
+        leftPx: f32,
+        topPx: f32,
+        rightPx: f32,
+        bottomPx: f32,
+        isFirstLine: bool,
+        isLastLine: bool
+    ) -> void:
+        if canvas == null || alpha <= 0.0f:
+            return
+        val tSpread = (!mergeLines || isFirstLine) ? spreadTopPx : 0.0f
+        val bSpread = (!mergeLines || isLastLine) ? spreadBottomPx : 0.0f
+        val rLeft = leftPx - spreadLeftPx
+        val rTop = topPx - tSpread
+        val rRight = rightPx + spreadRightPx
+        val rBot = bottomPx + bSpread
+        val boxW = rRight - rLeft
+        val boxH = rBot - rTop
+        if boxW <= 0.0f || boxH <= 0.0f:
+            return
+        val maxRad = (boxW < boxH ? boxW : boxH) * 0.5f
+        val clampedRad = cornerRadiusPx > maxRad ? maxRad : (cornerRadiusPx > 0.0f ? cornerRadiusPx : 0.0f)
+        val topRad = (!mergeLines || isFirstLine) ? clampedRad : 0.0f
+        val botRad = (!mergeLines || isLastLine) ? clampedRad : 0.0f
+        radii[0] = topRad
+        radii[1] = topRad
+        radii[2] = topRad
+        radii[3] = topRad
+        radii[4] = botRad
+        radii[5] = botRad
+        radii[6] = botRad
+        radii[7] = botRad
+        chipRect.set(rLeft, rTop, rRight, rBot)
+        chipPath.reset()
+        chipPath.addRoundRect(chipRect, radii, Path.Direction.CW)
+        val c0 = SpanDrawGeom.applyAlpha(bgColor, alpha)
+        val hasFill = useGradient || ((c0 >>> 24) & 0xFF) != 0
+        if hasFill:
+            if useGradient:
+                val c1 = SpanDrawGeom.applyAlpha(gradientEndColor, alpha)
+                fillPaint.setShader(ensureGradientShader(rLeft, rRight, c0, c1))
+            else:
+                fillPaint.setShader(null)
+                fillPaint.setColor(c0)
+            canvas.drawPath(chipPath, fillPaint)
+        if borderColor != 0 && borderWidthPx > 0.0f:
+            val bc = SpanDrawGeom.applyAlpha(borderColor, alpha)
+            if ((bc >>> 24) & 0xFF) != 0:
+                borderPaint.setColor(bc)
+                borderPaint.setStrokeWidth(borderWidthPx)
+                canvas.drawPath(chipPath, borderPaint)
+
+    override fn drawBackground(
+        canvas: Canvas,
+        paint: Paint,
+        left: i32,
+        right: i32,
+        top: i32,
+        baseline: i32,
+        bottom: i32,
+        text: CharSequence,
+        start: i32,
+        end: i32,
+        lineNumber: i32
+    ) -> void:
+        if canvas == null || paint == null || text == null:
+            return
+        val spanned = text as? Spanned
+        if spanned == null:
+            return
+        val spanStart = spanned.getSpanStart(self)
+        val spanEnd = spanned.getSpanEnd(self)
+        if spanStart < 0 || spanEnd <= spanStart:
+            return
+        val trimEnd = SpanDrawGeom.trimLineEnd(text, start, end)
+        val segStart = spanStart > start ? spanStart : start
+        val segEnd = spanEnd < trimEnd ? spanEnd : trimEnd
+        if segEnd <= segStart:
+            return
+        val originX = SpanDrawGeom.resolveLineOriginX(text, spanned, paint, left, right, start, end, trimEnd)
+        val prefixW = segStart > start ? paint.measureText(text, start, segStart) : 0.0f
+        val segW = paint.measureText(text, segStart, segEnd)
+        val segLeft = originX + prefixW
+        val segRight = segLeft + segW
+        val isFirstLine = spanStart >= start
+        val isLastLine = spanEnd <= trimEnd
+        drawOnRect(canvas, segLeft, top as f32, segRight, bottom as f32, isFirstLine, isLastLine)
+
+# Inline vector placeholder embedding any kora.gfx.Symbol.* icon or MaterialShapesLib.SHAPE_* polygon.
+# Vertical alignment constants mirror Compose PlaceholderVerticalAlign in Placeholder.kt.
+class InlineIconPlaceholderSpan extends ReplacementSpan:
+    var kind: i32 = 0
+    var assetId: i32 = 0
+    var filled: bool = false
+    var widthPx: f32 = 18.0f
+    var heightPx: f32 = 18.0f
+    var color: i32 = 0xFF1D1B20
+    var verticalAlign: i32 = 7
+    var padStartPx: f32 = 0.0f
+    var padEndPx: f32 = 0.0f
+    var rotationDeg: f32 = 0.0f
+    var shapePath: Path
+    var shapePaint: Paint
+
+    static const KIND_SYMBOL: i32 = 0
+    static const KIND_SHAPE: i32 = 1
+
+    static const ALIGN_ABOVE_BASELINE: i32 = 1
+    static const ALIGN_TOP: i32 = 2
+    static const ALIGN_BOTTOM: i32 = 3
+    static const ALIGN_CENTER: i32 = 4
+    static const ALIGN_TEXT_TOP: i32 = 5
+    static const ALIGN_TEXT_BOTTOM: i32 = 6
+    static const ALIGN_TEXT_CENTER: i32 = 7
+
+    init(
+        kind: i32,
+        assetId: i32,
+        filled: bool,
+        widthPx: f32,
+        heightPx: f32,
+        color: i32,
+        verticalAlign: i32
+    ):
+        self.kind = kind
+        self.assetId = assetId
+        self.filled = filled
+        self.widthPx = widthPx > 0.0f ? widthPx : 16.0f
+        self.heightPx = heightPx > 0.0f ? heightPx : 16.0f
+        self.color = color
+        self.verticalAlign = verticalAlign
+        self.shapePath = Path()
+        self.shapePaint = Paint(Paint.ANTI_ALIAS_FLAG)
+        self.shapePaint.setStyle(Paint.Style.FILL)
+
+    static fn symbol(
+        symbolId: i32,
+        filled: bool,
+        sizePx: f32,
+        color: i32,
+        verticalAlign: i32 = InlineIconPlaceholderSpan.ALIGN_TEXT_CENTER
+    ) -> InlineIconPlaceholderSpan:
+        return InlineIconPlaceholderSpan(
+            InlineIconPlaceholderSpan.KIND_SYMBOL,
+            symbolId,
+            filled,
+            sizePx,
+            sizePx,
+            color,
+            verticalAlign
+        )
+
+    static fn shape(
+        shapeId: i32,
+        sizePx: f32,
+        color: i32,
+        verticalAlign: i32 = InlineIconPlaceholderSpan.ALIGN_TEXT_CENTER
+    ) -> InlineIconPlaceholderSpan:
+        return InlineIconPlaceholderSpan(
+            InlineIconPlaceholderSpan.KIND_SHAPE,
+            shapeId,
+            true,
+            sizePx,
+            sizePx,
+            color,
+            verticalAlign
+        )
+
+    fn withPadding(startPx: f32, endPx: f32) -> InlineIconPlaceholderSpan:
+        padStartPx = startPx >= 0.0f ? startPx : 0.0f
+        padEndPx = endPx >= 0.0f ? endPx : 0.0f
+        return self
+
+    fn withRotation(deg: f32) -> InlineIconPlaceholderSpan:
+        rotationDeg = deg
+        return self
+
+    fn withSize(wPx: f32, hPx: f32) -> InlineIconPlaceholderSpan:
+        widthPx = wPx > 0.0f ? wPx : 16.0f
+        heightPx = hPx > 0.0f ? hPx : 16.0f
+        return self
+
+    override fn getSize(
+        paint: Paint,
+        text: CharSequence,
+        start: i32,
+        end: i32,
+        fm: Paint.FontMetricsInt
+    ) -> i32:
+        if fm != null:
+            val iconH = Math.ceil(heightPx as f64) as i32
+            if verticalAlign == InlineIconPlaceholderSpan.ALIGN_ABOVE_BASELINE:
+                if fm.ascent > -iconH:
+                    fm.ascent = -iconH
+                if fm.top > fm.ascent:
+                    fm.top = fm.ascent
+            elif verticalAlign == InlineIconPlaceholderSpan.ALIGN_TOP || verticalAlign == InlineIconPlaceholderSpan.ALIGN_TEXT_TOP:
+                val neededDescent = fm.ascent + iconH
+                if fm.descent < neededDescent:
+                    fm.descent = neededDescent
+                if fm.bottom < fm.descent:
+                    fm.bottom = fm.descent
+            elif verticalAlign == InlineIconPlaceholderSpan.ALIGN_BOTTOM || verticalAlign == InlineIconPlaceholderSpan.ALIGN_TEXT_BOTTOM:
+                val neededAscent = fm.descent - iconH
+                if fm.ascent > neededAscent:
+                    fm.ascent = neededAscent
+                if fm.top > fm.ascent:
+                    fm.top = fm.ascent
+            else:
+                val textMid = (fm.ascent + fm.descent) / 2
+                val halfH = (iconH + 1) / 2
+                val neededAscent = textMid - halfH
+                val neededDescent = textMid + halfH
+                if fm.ascent > neededAscent:
+                    fm.ascent = neededAscent
+                if fm.descent < neededDescent:
+                    fm.descent = neededDescent
+                if fm.top > fm.ascent:
+                    fm.top = fm.ascent
+                if fm.bottom < fm.descent:
+                    fm.bottom = fm.descent
+        return Math.ceil((widthPx + padStartPx + padEndPx) as f64) as i32
+
+    override fn draw(
+        canvas: Canvas,
+        text: CharSequence,
+        start: i32,
+        end: i32,
+        x: f32,
+        top: i32,
+        y: i32,
+        bottom: i32,
+        paint: Paint
+    ) -> void:
+        if canvas == null || paint == null:
+            return
+        val fm = paint.getFontMetrics()
+        val halfH = heightPx * 0.5f
+        val cx = x + padStartPx + (widthPx * 0.5f)
+        var cy = (y as f32) + ((fm.ascent + fm.descent) * 0.5f)
+        if verticalAlign == InlineIconPlaceholderSpan.ALIGN_ABOVE_BASELINE:
+            cy = (y as f32) - halfH
+        elif verticalAlign == InlineIconPlaceholderSpan.ALIGN_TOP:
+            cy = (top as f32) + halfH
+        elif verticalAlign == InlineIconPlaceholderSpan.ALIGN_BOTTOM:
+            cy = (bottom as f32) - halfH
+        elif verticalAlign == InlineIconPlaceholderSpan.ALIGN_CENTER:
+            cy = ((top + bottom) as f32) * 0.5f
+        elif verticalAlign == InlineIconPlaceholderSpan.ALIGN_TEXT_TOP:
+            cy = (y as f32) + fm.ascent + halfH
+        elif verticalAlign == InlineIconPlaceholderSpan.ALIGN_TEXT_BOTTOM:
+            cy = (y as f32) + fm.descent - halfH
+        val sizePx = widthPx < heightPx ? widthPx : heightPx
+        if kind == InlineIconPlaceholderSpan.KIND_SYMBOL:
+            KoraIcons.draw(canvas, assetId, filled, cx, cy, sizePx, color)
+        else:
+            MaterialShapesLib.writePath(assetId, shapePath, cx, cy, sizePx, rotationDeg)
+            shapePaint.setColor(color)
+            canvas.drawPath(shapePath, shapePaint)
+
+# URL link callback matching Compose LinkAnnotation.Url alongside LinkClickHandler.
+interface UrlLinkHandler:
+    fn onUrlClick(url: String, linkId: i32) -> void
+
+# Link specification combining URL and clickable tag/ID semantics from Compose LinkAnnotation.kt.
+class LinkAnnotationDef:
+    var url: String = null
+    var tag: String = null
+    var linkId: i32 = -1
+    var color: i32 = 0xFF6750A4
+    var underline: bool = true
+    var handler: LinkClickHandler = null
+    var urlHandler: UrlLinkHandler = null
+
+    init():
+        return
+
+    static fn forUrl(url: String, linkId: i32, color: i32, underline: bool = true) -> LinkAnnotationDef:
+        val d = LinkAnnotationDef()
+        d.url = url
+        d.linkId = linkId
+        d.color = color
+        d.underline = underline
+        return d
+
+    static fn forClickable(
+        tag: String,
+        linkId: i32,
+        color: i32,
+        underline: bool = true,
+        handler: LinkClickHandler = null
+    ) -> LinkAnnotationDef:
+        val d = LinkAnnotationDef()
+        d.tag = tag
+        d.linkId = linkId
+        d.color = color
+        d.underline = underline
+        d.handler = handler
+        return d
+
+    fn withTag(t: String) -> LinkAnnotationDef:
+        tag = t
+        return self
+
+    fn withHandler(h: LinkClickHandler) -> LinkAnnotationDef:
+        handler = h
+        return self
+
+    fn withUrlHandler(h: UrlLinkHandler) -> LinkAnnotationDef:
+        urlHandler = h
+        return self
+
+class KoraAnnotatedLinkSpan extends ClickableSpan:
+    var url: String = null
+    var tag: String = null
+    var linkId: i32 = -1
+    var color: i32 = 0xFF6750A4
+    var underline: bool = true
+    var handler: LinkClickHandler = null
+    var urlHandler: UrlLinkHandler = null
+
+    init(linkDef: LinkAnnotationDef):
+        if linkDef != null:
+            self.url = linkDef.url
+            self.tag = linkDef.tag
+            self.linkId = linkDef.linkId
+            self.color = linkDef.color
+            self.underline = linkDef.underline
+            self.handler = linkDef.handler
+            self.urlHandler = linkDef.urlHandler
+
+    override fn onClick(widget: View) -> void:
+        if urlHandler != null && url != null:
+            urlHandler.onUrlClick(url, linkId)
+            return
+        if handler != null:
+            handler.onLinkClick(linkId)
+            return
+        if url != null && widget != null:
+            val ctx = widget.getContext()
+            if ctx != null:
+                try:
+                    val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url))
+                    intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    ctx.startActivity(intent)
+                catch e:
+                    return
+
+    override fn updateDrawState(ds: TextPaint) -> void:
+        if ds == null:
+            return
+        ds.setColor(color)
+        ds.setUnderlineText(underline)
+
+# Compose-style fluent builder compiling SpanSpec, ParagraphStyleDef, LinkAnnotationDef,
+# RoundedBgSpan, SquigglyUnderlineSpan, InlineIconPlaceholderSpan, and ShapeBulletSpan
+# into an Android SpannableStringBuilder.
+class AnnotatedStringBuilder:
+    var builder: SpannableStringBuilder
+    var density: f32 = 1.0f
+    var fontScale: f32 = 1.0f
+    var stackStarts: IntList
+    var stackKinds: IntList
+    var stackItems: ArrayList
+
+    static const KIND_SPAN: i32 = 1
+    static const KIND_PARAGRAPH: i32 = 2
+    static const KIND_LINK: i32 = 3
+    static const KIND_ROUNDED_BG: i32 = 4
+    static const KIND_SQUIGGLY: i32 = 5
+
+    init(density: f32, fontScale: f32):
+        self.builder = SpannableStringBuilder()
+        self.density = density > 0.0f ? density : 1.0f
+        self.fontScale = fontScale > 0.0f ? fontScale : 1.0f
+        self.stackStarts = IntList(8)
+        self.stackKinds = IntList(8)
+        self.stackItems = ArrayList()
+
+    static fn create(density: f32 = 1.0f, fontScale: f32 = 1.0f) -> AnnotatedStringBuilder:
+        return AnnotatedStringBuilder(density, fontScale)
+
+    fn length() -> i32 = builder.length()
+
+    fn rangeFrom(start: i32) -> TextRange:
+        val s = start < 0 ? 0 : (start > builder.length() ? builder.length() : start)
+        return TextRange(s, builder.length())
+
+    fn clear() -> AnnotatedStringBuilder:
+        builder.clear()
+        stackStarts.clear()
+        stackKinds.clear()
+        stackItems.clear()
+        return self
+
+    fn applySpanSpec(target: SpannableStringBuilder, start: i32, end: i32, spec: SpanSpec) -> void:
+        if target == null || spec == null || end <= start:
+            return
+        val flags = Spanned.SPAN_EXCLUSIVE_EXCLUSIVE
+        if spec.hasPillBg():
+            val fg = spec.hasColor() ? spec.color : 0xFF1D1B20
+            val radPx = spec.pillRadiusDp * density
+            val padHPx = spec.pillPadHDp * density
+            val padVPx = 2.0f * density
+            target.setSpan(KoraPillSpan(spec.bgColor, fg, radPx, padHPx, padVPx), start, end, flags)
+        else:
+            if spec.hasColor():
+                target.setSpan(ForegroundColorSpan(spec.color), start, end, flags)
+            if spec.hasBgColor():
+                target.setSpan(BackgroundColorSpan(spec.bgColor), start, end, flags)
+        if spec.isBold() && spec.isItalic():
+            target.setSpan(StyleSpan(Typeface.BOLD_ITALIC), start, end, flags)
+        elif spec.isBold():
+            target.setSpan(StyleSpan(Typeface.BOLD), start, end, flags)
+        elif spec.isItalic():
+            target.setSpan(StyleSpan(Typeface.ITALIC), start, end, flags)
+        if spec.isUnderline():
+            target.setSpan(UnderlineSpan(), start, end, flags)
+        if spec.isStrikethrough():
+            target.setSpan(StrikethroughSpan(), start, end, flags)
+        if spec.hasSizeSp():
+            val px = Math.round((spec.sizeSp * density * fontScale) as f64) as i32
+            target.setSpan(AbsoluteSizeSpan(px, false), start, end, flags)
+        if spec.needsMetricSpan():
+            target.setSpan(KoraMetricSpan(spec), start, end, flags)
+        if spec.hasLink():
+            val linkColor = spec.hasColor() ? spec.color : 0xFF6750A4
+            target.setSpan(KoraLinkSpan(spec.linkId, linkColor, spec.isUnderline(), null), start, end, flags)
+
+    fn applyParagraphStyle(target: SpannableStringBuilder, start: i32, end: i32, style: ParagraphStyleDef) -> void:
+        if target == null || style == null || end <= start:
+            return
+        val flags = Spanned.SPAN_EXCLUSIVE_EXCLUSIVE
+        target.setSpan(AlignmentSpan.Standard(style.toLayoutAlignment()), start, end, flags)
+        if style.indentStartPx != 0 || style.firstLineIndentPx != 0:
+            val firstTotal = style.indentStartPx + style.firstLineIndentPx
+            val clampedFirst = firstTotal > 0 ? firstTotal : 0
+            val clampedRest = style.indentStartPx > 0 ? style.indentStartPx : 0
+            target.setSpan(LeadingMarginSpan.Standard(clampedFirst, clampedRest), start, end, flags)
+        if style.lineHeightSp > 0.0f || style.paragraphSpacingPx > 0:
+            val lhPx = style.lineHeightSp > 0.0f ? (Math.round((style.lineHeightSp * density * fontScale) as f64) as i32) : 0
+            target.setSpan(KoraLineHeightSpan(lhPx, style.paragraphSpacingPx), start, end, flags)
+
+    fn applyStackEntry(target: SpannableStringBuilder, kind: i32, item: Object, start: i32, end: i32) -> void:
+        if target == null || item == null || end <= start:
+            return
+        val flags = Spanned.SPAN_EXCLUSIVE_EXCLUSIVE
+        if kind == AnnotatedStringBuilder.KIND_SPAN:
+            applySpanSpec(target, start, end, item as SpanSpec)
+        elif kind == AnnotatedStringBuilder.KIND_PARAGRAPH:
+            applyParagraphStyle(target, start, end, item as ParagraphStyleDef)
+        elif kind == AnnotatedStringBuilder.KIND_LINK:
+            target.setSpan(KoraAnnotatedLinkSpan(item as LinkAnnotationDef), start, end, flags)
+        elif kind == AnnotatedStringBuilder.KIND_ROUNDED_BG:
+            target.setSpan(item as RoundedBgSpan, start, end, flags)
+        elif kind == AnnotatedStringBuilder.KIND_SQUIGGLY:
+            target.setSpan(item as SquigglyUnderlineSpan, start, end, flags)
+
+    fn pushEntry(kind: i32, item: Object) -> i32:
+        val idx = stackStarts.len()
+        stackStarts.add(builder.length())
+        stackKinds.add(kind)
+        stackItems.add(item)
+        return idx
+
+    fn pushStyle(spec: SpanSpec) -> i32 = pushEntry(AnnotatedStringBuilder.KIND_SPAN, spec)
+    fn pushParagraphStyle(style: ParagraphStyleDef) -> i32 = pushEntry(AnnotatedStringBuilder.KIND_PARAGRAPH, style)
+    fn pushLink(link: LinkAnnotationDef) -> i32 = pushEntry(AnnotatedStringBuilder.KIND_LINK, link)
+    fn pushRoundedBg(span: RoundedBgSpan) -> i32 = pushEntry(AnnotatedStringBuilder.KIND_ROUNDED_BG, span)
+    fn pushSquiggly(span: SquigglyUnderlineSpan) -> i32 = pushEntry(AnnotatedStringBuilder.KIND_SQUIGGLY, span)
+
+    fn pop() -> AnnotatedStringBuilder:
+        val sz = stackStarts.len()
+        if sz <= 0:
+            return self
+        val last = sz - 1
+        val start = stackStarts.pop() orelse 0
+        val kind = stackKinds.pop() orelse 0
+        val item = stackItems.get(last)
+        stackItems.remove(last)
+        applyStackEntry(builder, kind, item, start, builder.length())
+        return self
+
+    fn popTo(index: i32) -> AnnotatedStringBuilder:
+        val target = index < 0 ? 0 : index
+        while stackStarts.len() > target:
+            pop()
+        return self
+
+    fn append(text: String) -> AnnotatedStringBuilder:
+        if text != null:
+            builder.append(text)
+        return self
+
+    fn appendLine(text: String) -> AnnotatedStringBuilder:
+        if text != null:
+            builder.append(text)
+        builder.append("\n")
+        return self
+
+    fn appendStyled(text: String, spec: SpanSpec) -> AnnotatedStringBuilder:
+        if text == null || text.length() == 0:
+            return self
+        val start = builder.length()
+        builder.append(text)
+        applySpanSpec(builder, start, builder.length(), spec)
+        return self
+
+    fn appendParagraph(text: String, style: ParagraphStyleDef) -> AnnotatedStringBuilder:
+        if text == null || text.length() == 0:
+            return self
+        if builder.length() > 0 && builder.charAt(builder.length() - 1) != '\n':
+            builder.append("\n")
+        val start = builder.length()
+        builder.append(text)
+        applyParagraphStyle(builder, start, builder.length(), style)
+        return self
+
+    fn appendLink(text: String, link: LinkAnnotationDef) -> AnnotatedStringBuilder:
+        if text == null || text.length() == 0:
+            return self
+        val start = builder.length()
+        builder.append(text)
+        if link != null:
+            builder.setSpan(KoraAnnotatedLinkSpan(link), start, builder.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+        return self
+
+    fn appendUrlLink(text: String, url: String, linkId: i32, color: i32) -> AnnotatedStringBuilder:
+        return appendLink(text, LinkAnnotationDef.forUrl(url, linkId, color, true))
+
+    fn appendRoundedBg(
+        text: String,
+        bgColor: i32,
+        textColor: i32,
+        cornerRadiusDp: f32,
+        spreadHDp: f32 = 4.0f,
+        spreadVDp: f32 = 1.0f,
+        mergeLines: bool = true
+    ) -> AnnotatedStringBuilder:
+        if text == null || text.length() == 0:
+            return self
+        val start = builder.length()
+        builder.append(text)
+        val end = builder.length()
+        val bg = RoundedBgSpan.solid(bgColor, cornerRadiusDp * density)
+        bg.withSpreadHV(spreadHDp * density, spreadVDp * density)
+        bg.withMergeLines(mergeLines)
+        builder.setSpan(bg, start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+        if textColor != 0:
+            builder.setSpan(ForegroundColorSpan(textColor), start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+        return self
+
+    fn appendRoundedBgSpan(text: String, span: RoundedBgSpan) -> AnnotatedStringBuilder:
+        if text == null || text.length() == 0:
+            return self
+        val start = builder.length()
+        builder.append(text)
+        if span != null:
+            builder.setSpan(span, start, builder.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+        return self
+
+    fn appendSquiggly(
+        text: String,
+        style: i32,
+        color: i32,
+        strokeDp: f32 = 1.5f,
+        amplitudeDp: f32 = 1.5f,
+        wavelengthDp: f32 = 6.0f
+    ) -> AnnotatedStringBuilder:
+        if text == null || text.length() == 0:
+            return self
+        val start = builder.length()
+        builder.append(text)
+        val span = SquigglyUnderlineSpan(
+            style,
+            color,
+            strokeDp * density,
+            amplitudeDp * density,
+            wavelengthDp * density
+        )
+        builder.setSpan(span, start, builder.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+        return self
+
+    fn appendSquigglySpan(text: String, span: SquigglyUnderlineSpan) -> AnnotatedStringBuilder:
+        if text == null || text.length() == 0:
+            return self
+        val start = builder.length()
+        builder.append(text)
+        if span != null:
+            builder.setSpan(span, start, builder.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+        return self
+
+    fn appendInlinePlaceholder(span: InlineIconPlaceholderSpan) -> AnnotatedStringBuilder:
+        if span == null:
+            return self
+        val start = builder.length()
+        builder.append("\uFFFC")
+        builder.setSpan(span, start, builder.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+        return self
+
+    fn appendInlineSymbol(
+        symbolId: i32,
+        filled: bool,
+        sizeDp: f32,
+        color: i32,
+        verticalAlign: i32 = InlineIconPlaceholderSpan.ALIGN_TEXT_CENTER
+    ) -> AnnotatedStringBuilder:
+        val span = InlineIconPlaceholderSpan.symbol(symbolId, filled, sizeDp * density, color, verticalAlign)
+        return appendInlinePlaceholder(span)
+
+    fn appendInlineShape(
+        shapeId: i32,
+        sizeDp: f32,
+        color: i32,
+        verticalAlign: i32 = InlineIconPlaceholderSpan.ALIGN_TEXT_CENTER
+    ) -> AnnotatedStringBuilder:
+        val span = InlineIconPlaceholderSpan.shape(shapeId, sizeDp * density, color, verticalAlign)
+        return appendInlinePlaceholder(span)
+
+    fn appendBullet(
+        text: String,
+        shapeId: i32,
+        bulletColor: i32,
+        sizeDp: f32,
+        gapDp: f32 = 8.0f,
+        spec: SpanSpec = null
+    ) -> AnnotatedStringBuilder:
+        if text == null:
+            return self
+        if builder.length() > 0 && builder.charAt(builder.length() - 1) != '\n':
+            builder.append("\n")
+        val start = builder.length()
+        if spec != null:
+            appendStyled(text, spec)
+        else:
+            builder.append(text)
+        val end = builder.length()
+        if end > start:
+            builder.setSpan(
+                ShapeBulletSpan(shapeId, bulletColor, sizeDp * density, gapDp * density),
+                start,
+                end,
+                Spanned.SPAN_EXCLUSIVE_EXCLUSIVE
+            )
+        return self
+
+    fn addStyle(range: TextRange, spec: SpanSpec) -> AnnotatedStringBuilder:
+        val r = range.clamp(builder.length())
+        applySpanSpec(builder, r.min(), r.max(), spec)
+        return self
+
+    fn addParagraphStyle(range: TextRange, style: ParagraphStyleDef) -> AnnotatedStringBuilder:
+        val r = range.clamp(builder.length())
+        applyParagraphStyle(builder, r.min(), r.max(), style)
+        return self
+
+    fn addLink(range: TextRange, link: LinkAnnotationDef) -> AnnotatedStringBuilder:
+        val r = range.clamp(builder.length())
+        if link != null && r.max() > r.min():
+            builder.setSpan(KoraAnnotatedLinkSpan(link), r.min(), r.max(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+        return self
+
+    fn addRoundedBg(range: TextRange, span: RoundedBgSpan) -> AnnotatedStringBuilder:
+        val r = range.clamp(builder.length())
+        if span != null && r.max() > r.min():
+            builder.setSpan(span, r.min(), r.max(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+        return self
+
+    fn addSquiggly(range: TextRange, span: SquigglyUnderlineSpan) -> AnnotatedStringBuilder:
+        val r = range.clamp(builder.length())
+        if span != null && r.max() > r.min():
+            builder.setSpan(span, r.min(), r.max(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+        return self
+
+    fn addBullet(range: TextRange, shapeId: i32, bulletColor: i32, sizeDp: f32, gapDp: f32) -> AnnotatedStringBuilder:
+        val r = range.clamp(builder.length())
+        if r.max() > r.min():
+            builder.setSpan(
+                ShapeBulletSpan(shapeId, bulletColor, sizeDp * density, gapDp * density),
+                r.min(),
+                r.max(),
+                Spanned.SPAN_EXCLUSIVE_EXCLUSIVE
+            )
+        return self
+
+    fn build() -> SpannableStringBuilder:
+        val openCount = stackStarts.len()
+        if openCount == 0:
+            return builder
+        val out = SpannableStringBuilder(builder)
+        val totalLen = out.length()
+        var i = openCount - 1
+        while i >= 0:
+            applyStackEntry(out, stackKinds.get(i), stackItems.get(i), stackStarts.get(i), totalLen)
+            i -= 1
+        return out
+
+# Direct StaticLayout measurement result matching Compose TextMeasurer / TextLayoutResult summary metrics.
+class TextMeasureResult:
+    var widthPx: i32 = 0
+    var heightPx: i32 = 0
+    var lineCount: i32 = 0
+    var didOverflow: bool = false
+    var firstBaseline: f32 = 0.0f
+    var lastBaseline: f32 = 0.0f
+    var layout: StaticLayout = null
+
+    init(
+        widthPx: i32,
+        heightPx: i32,
+        lineCount: i32,
+        didOverflow: bool,
+        firstBaseline: f32,
+        lastBaseline: f32,
+        layout: StaticLayout
+    ):
+        self.widthPx = widthPx
+        self.heightPx = heightPx
+        self.lineCount = lineCount
+        self.didOverflow = didOverflow
+        self.firstBaseline = firstBaseline
+        self.lastBaseline = lastBaseline
+        self.layout = layout
+
+    static fn empty() -> TextMeasureResult = TextMeasureResult(0, 0, 0, false, 0.0f, 0.0f, null)
+
+# Direct StaticLayout measurement API inspired by Compose TextMeasurer.kt.
+object TextMeasurer:
+    static fn makePaint(
+        sizeSp: f32,
+        weight: i32,
+        density: f32,
+        fontScale: f32,
+        letterSpacingEm: f32,
+        roundAxis: f32
+    ) -> TextPaint:
+        val safeDensity = density > 0.0f ? density : 1.0f
+        val safeScale = fontScale > 0.0f ? fontScale : 1.0f
+        val paint = TextPaint(Paint.ANTI_ALIAS_FLAG)
+        paint.setTextSize(sizeSp * safeDensity * safeScale)
+        if letterSpacingEm != 0.0f:
+            paint.setLetterSpacing(letterSpacingEm)
+        val clampedW = weight < 100 ? 100 : (weight > 1000 ? 1000 : weight)
+        paint.setTypeface(TypeScale.resolveTypeface(clampedW, roundAxis, sizeSp, "sans-serif"))
+        if !TypeScale.hasSharedVariableFonts() && roundAxis > 0.0f:
+            val rInt = Math.round(roundAxis as f64) as i32
+            try:
+                paint.setFontVariationSettings(f"'wght' {clampedW}, 'ROND' {rInt}")
+            catch e:
+                paint.setFontVariationSettings(null)
+        return paint
+
+    static fn measureWithPaint(
+        cs: CharSequence,
+        maxWidthPx: i32,
+        paint: TextPaint,
+        maxLines: i32 = 0,
+        paragraph: ParagraphStyleDef = null,
+        density: f32 = 1.0f,
+        fontScale: f32 = 1.0f,
+        maxHeightPx: i32 = 0
+    ) -> TextMeasureResult:
+        if paint == null:
+            return TextMeasureResult.empty()
+        val safeCs: CharSequence = cs != null ? cs : ""
+        val textLen = safeCs.length()
+        val safeW = maxWidthPx < 1 ? 1 : maxWidthPx
+        val b = StaticLayout.Builder.obtain(safeCs, 0, textLen, paint, safeW)
+        b.setIncludePad(false)
+        if paragraph != null:
+            b.setAlignment(paragraph.toLayoutAlignment())
+            b.setHyphenationFrequency(paragraph.toAndroidHyphenation())
+            b.setBreakStrategy(paragraph.toAndroidBreakStrategy())
+            if paragraph.indentStartPx > 0 || paragraph.firstLineIndentPx != 0:
+                val firstInd = paragraph.indentStartPx + paragraph.firstLineIndentPx
+                val clampedFirst = firstInd > 0 ? firstInd : 0
+                val clampedRest = paragraph.indentStartPx > 0 ? paragraph.indentStartPx : 0
+                b.setIndents([clampedFirst, clampedRest], null)
+            if paragraph.lineHeightSp > 0.0f:
+                val safeDensity = density > 0.0f ? density : 1.0f
+                val safeScale = fontScale > 0.0f ? fontScale : 1.0f
+                val targetPx = paragraph.lineHeightSp * safeDensity * safeScale
+                val fm = paint.getFontMetrics()
+                val natH = fm.descent - fm.ascent
+                b.setLineSpacing(targetPx - natH, 1.0f)
+        if maxLines > 0:
+            b.setMaxLines(maxLines)
+            b.setEllipsize(TextUtils.TruncateAt.END)
+        val layout = b.build()
+        val lines = layout.getLineCount()
+        var maxLineW = 0.0f
+        var overflow = false
+        var i = 0
+        while i < lines:
+            val lw = layout.getLineWidth(i)
+            if lw > maxLineW:
+                maxLineW = lw
+            if maxLines > 0 && layout.getEllipsisCount(i) > 0:
+                overflow = true
+            i += 1
+        if maxLines > 0 && lines > 0 && lines >= maxLines && layout.getLineEnd(lines - 1) < textLen:
+            overflow = true
+        val heightPx = layout.getHeight()
+        if maxWidthPx > 0 && maxLineW > (maxWidthPx as f32):
+            overflow = true
+        if maxHeightPx > 0 && heightPx > maxHeightPx:
+            overflow = true
+        val firstBase = lines > 0 ? (layout.getLineBaseline(0) as f32) : 0.0f
+        val lastBase = lines > 0 ? (layout.getLineBaseline(lines - 1) as f32) : 0.0f
+        val widthPx = Math.ceil(maxLineW as f64) as i32
+        return TextMeasureResult(widthPx, heightPx, lines, overflow, firstBase, lastBase, layout)
+
+    static fn measurePlain(
+        text: String,
+        maxWidthPx: i32,
+        sizeSp: f32,
+        weight: i32 = 400,
+        maxLines: i32 = 0,
+        paragraph: ParagraphStyleDef = null,
+        density: f32 = 1.0f,
+        fontScale: f32 = 1.0f,
+        letterSpacingEm: f32 = 0.0f,
+        roundAxis: f32 = 0.0f,
+        maxHeightPx: i32 = 0
+    ) -> TextMeasureResult:
+        val paint = makePaint(sizeSp, weight, density, fontScale, letterSpacingEm, roundAxis)
+        val safeText = text != null ? text : ""
+        return measureWithPaint(safeText, maxWidthPx, paint, maxLines, paragraph, density, fontScale, maxHeightPx)
+
+    static fn measureAnnotated(
+        cs: CharSequence,
+        maxWidthPx: i32,
+        baseSizeSp: f32,
+        baseWeight: i32 = 400,
+        maxLines: i32 = 0,
+        paragraph: ParagraphStyleDef = null,
+        density: f32 = 1.0f,
+        fontScale: f32 = 1.0f,
+        letterSpacingEm: f32 = 0.0f,
+        roundAxis: f32 = 0.0f,
+        maxHeightPx: i32 = 0
+    ) -> TextMeasureResult:
+        val paint = makePaint(baseSizeSp, baseWeight, density, fontScale, letterSpacingEm, roundAxis)
+        return measureWithPaint(cs, maxWidthPx, paint, maxLines, paragraph, density, fontScale, maxHeightPx)

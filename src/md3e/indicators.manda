@@ -1,0 +1,755 @@
+package kora.md3e
+
+import:
+    android.graphics: Canvas, Paint, Path, RectF
+    java.lang.Math
+    kora:
+        core: HeightBounds, KoraContext, NodeDelegate, NodePool, SignalF32, Size2i, WidthBounds
+        gfx: MaterialShapesLib, ShapeMorph
+        motion.SpringMath
+        tokens: LoadingTokenVals, ProgressTokenVals
+
+# ---------- LoadingIndicator & ContainedLoadingIndicator ----------
+# Exact Compose MD3e 7-polygon cycle:
+# SoftBurst -> Cookie9Sided -> Pentagon -> Pill -> Sunny -> Cookie4Sided -> Oval
+# Global rotation: 360 deg / 4.666s; morph interval: 650ms with +90 deg step per morph!
+
+class LoadingIndicatorDelegate implements NodeDelegate:
+    static const GLOBAL_ROT_DEG_PER_SEC: f32 = 360.0f / 4.666f
+    static const MORPH_INTERVAL_SEC: f32 = 0.650f
+
+    var contained: bool = false
+    var sizeDp: f32 = 48.0f
+    var activeSizeDp: f32 = 38.0f
+    var colorRole: i32 = Md3eStyle.ROLE_PRIMARY
+    var containerColorRole: i32 = Md3eStyle.ROLE_PRIMARY_CONTAINER
+    var colorOverride: i32 = 0
+    var containerOverride: i32 = 0
+    var determinate: bool = false
+    var progress: f32 = 0.0f
+
+    var morphs: [ShapeMorph] = null
+    var detMorph: ShapeMorph = null
+    var currentIdx: i32 = 0
+    var morphTimerSec: f32 = 0.0f
+    var morphProgress: f32 = 0.0f
+    var morphVel: f32 = 0.0f
+    var morphActive: bool = true
+    var globalRotDeg: f32 = 0.0f
+    var accumStepRotDeg: f32 = 0.0f
+    var path: Path = Path()
+    var paint: Paint = Paint(Paint.ANTI_ALIAS_FLAG)
+    var bgPaint: Paint = Paint(Paint.ANTI_ALIAS_FLAG)
+    var pathValid: bool = false
+    var lastPathIdx: i32 = -1
+    var lastPathProgress: f32 = -999.0f
+    var lastPathCx: f32 = -999.0f
+    var lastPathCy: f32 = -999.0f
+    var lastPathSize: f32 = -999.0f
+    var lastPathRot: f32 = -999.0f
+
+    init(contained: bool, sizeDp: f32, activeSizeDp: f32, colorRole: i32, containerColorRole: i32, determinate: bool, initialProgress: f32):
+        self.contained = contained
+        self.sizeDp = sizeDp
+        self.activeSizeDp = activeSizeDp
+        self.colorRole = colorRole
+        self.containerColorRole = containerColorRole
+        self.determinate = determinate
+        self.progress = Md3eStyle.clampF(initialProgress, 0.0f, 1.0f)
+        paint.setStyle(Paint.Style.FILL)
+        bgPaint.setStyle(Paint.Style.FILL)
+        if determinate:
+            detMorph = ShapeMorph(MaterialShapesLib.SHAPE_CIRCLE, MaterialShapesLib.SHAPE_SOFT_BURST)
+        else:
+            morphs = [
+                ShapeMorph(MaterialShapesLib.SHAPE_SOFT_BURST, MaterialShapesLib.SHAPE_COOKIE_9_SIDED),
+                ShapeMorph(MaterialShapesLib.SHAPE_COOKIE_9_SIDED, MaterialShapesLib.SHAPE_PENTAGON),
+                ShapeMorph(MaterialShapesLib.SHAPE_PENTAGON, MaterialShapesLib.SHAPE_PILL),
+                ShapeMorph(MaterialShapesLib.SHAPE_PILL, MaterialShapesLib.SHAPE_SUNNY),
+                ShapeMorph(MaterialShapesLib.SHAPE_SUNNY, MaterialShapesLib.SHAPE_COOKIE_4_SIDED),
+                ShapeMorph(MaterialShapesLib.SHAPE_COOKIE_4_SIDED, MaterialShapesLib.SHAPE_OVAL),
+                ShapeMorph(MaterialShapesLib.SHAPE_OVAL, MaterialShapesLib.SHAPE_SOFT_BURST)
+            ]
+
+    @kora_measure
+    override fn onMeasure(ctx: KoraContext, nodeId: i32, wBounds: WidthBounds, hBounds: HeightBounds) -> Size2i:
+        val px = Math.ceil((sizeDp * ctx.density) as f64) as i32
+        return Size2i(wBounds.constrain(px), hBounds.constrain(px))
+
+    override fn onLayout(ctx: KoraContext, nodeId: i32, w: i32, h: i32) -> void:
+        return
+
+    @kora_draw
+    override fn onDraw(ctx: KoraContext, nodeId: i32, canvas: Canvas, w: f32, h: f32) -> void:
+        val d = ctx.density
+        val cx = w * 0.5f
+        val cy = h * 0.5f
+        val minSide = w < h ? w : h
+        if contained:
+            val bgColor = containerOverride != 0 ? containerOverride : Md3eStyle.resolveColor(ctx, containerColorRole, 0)
+            bgPaint.setColor(bgColor)
+            canvas.drawCircle(cx, cy, minSide * 0.5f, bgPaint)
+        val fgColor = colorOverride != 0 ? colorOverride : Md3eStyle.resolveColor(ctx, colorRole, 0)
+        paint.setColor(fgColor)
+        val drawSize = Math.min(minSide, activeSizeDp * d)
+        if determinate:
+            val rot = 18.0f + (progress * 180.0f)
+            if !pathValid || lastPathProgress != progress || lastPathCx != cx || lastPathCy != cy || lastPathSize != drawSize:
+                detMorph.writeMorphedPath(progress, path, cx, cy, drawSize, rot)
+                pathValid = true
+                lastPathIdx = -1
+                lastPathProgress = progress
+                lastPathCx = cx
+                lastPathCy = cy
+                lastPathSize = drawSize
+                lastPathRot = rot
+            canvas.drawPath(path, paint)
+        else:
+            val rot = globalRotDeg + accumStepRotDeg
+            if !pathValid || lastPathIdx != currentIdx || lastPathProgress != morphProgress || lastPathCx != cx || lastPathCy != cy || lastPathSize != drawSize || lastPathRot != rot:
+                val m = morphs[currentIdx]
+                m.writeMorphedPath(morphProgress, path, cx, cy, drawSize, rot)
+                pathValid = true
+                lastPathIdx = currentIdx
+                lastPathProgress = morphProgress
+                lastPathCx = cx
+                lastPathCy = cy
+                lastPathSize = drawSize
+                lastPathRot = rot
+            canvas.drawPath(path, paint)
+
+    override fn onTouch(ctx: KoraContext, nodeId: i32, action: i32, x: f32, y: f32, rawX: f32, rawY: f32) -> bool = false
+    override fn onClick(ctx: KoraContext, nodeId: i32) -> void:
+        return
+
+    @kora_frame_hot
+    override fn onTick(ctx: KoraContext, nodeId: i32, dtSec: f32) -> bool:
+        if determinate:
+            return false
+        val safeDt = dtSec > 0.05f ? 0.05f : (dtSec < 0.0f ? 0.0f : dtSec)
+        globalRotDeg = globalRotDeg + (GLOBAL_ROT_DEG_PER_SEC * safeDt)
+        if globalRotDeg >= 360.0f:
+            globalRotDeg = globalRotDeg - 360.0f
+        morphTimerSec = morphTimerSec + safeDt
+        if morphTimerSec >= MORPH_INTERVAL_SEC:
+            morphTimerSec = morphTimerSec - MORPH_INTERVAL_SEC
+            currentIdx = (currentIdx + 1) % 7
+            accumStepRotDeg = accumStepRotDeg + 90.0f
+            if accumStepRotDeg >= 360.0f:
+                accumStepRotDeg = accumStepRotDeg - 360.0f
+            morphProgress = 0.0f
+            morphVel = 0.0f
+            morphActive = true
+        if morphActive:
+            val next = SpringMath.stepSeconds(morphProgress, morphVel, 1.0f, 200.0f, 0.6f, safeDt)
+            morphProgress = next.value
+            morphVel = next.velocity
+            if SpringMath.isAtRest(morphProgress, morphVel, 1.0f, 0.002f, 0.002f):
+                morphProgress = 1.0f
+                morphVel = 0.0f
+                morphActive = false
+        return true
+
+    override fn onDetach(ctx: KoraContext, nodeId: i32) -> void:
+        return
+
+object LoadingIndicator:
+    static fn create(
+        ctx: KoraContext,
+        sizeDp: f32 = LoadingTokenVals.ContainerWidth,
+        colorRole: i32 = Md3eStyle.ROLE_PRIMARY,
+        colorOverride: i32 = 0
+    ) -> i32:
+        val id = ctx.pool.alloc(NodePool.NK_CUSTOM)
+        val activeDp = sizeDp * (LoadingTokenVals.ActiveSize / LoadingTokenVals.ContainerWidth)
+        val del = LoadingIndicatorDelegate(false, sizeDp, activeDp, colorRole, Md3eStyle.ROLE_PRIMARY_CONTAINER, false, 0.0f)
+        del.colorOverride = colorOverride
+        ctx.pool.setDelegate(id, del)
+        ctx.pool.setA11y(id, "progress", "Loading")
+        ctx.attachToParent(id)
+        ctx.requestTick(id)
+        return id
+
+    static fn createDeterminate(
+        ctx: KoraContext,
+        progress: f32,
+        sizeDp: f32 = LoadingTokenVals.ContainerWidth,
+        colorRole: i32 = Md3eStyle.ROLE_PRIMARY,
+        colorOverride: i32 = 0
+    ) -> i32:
+        val id = ctx.pool.alloc(NodePool.NK_CUSTOM)
+        val activeDp = sizeDp * (LoadingTokenVals.ActiveSize / LoadingTokenVals.ContainerWidth)
+        val del = LoadingIndicatorDelegate(false, sizeDp, activeDp, colorRole, Md3eStyle.ROLE_PRIMARY_CONTAINER, true, progress)
+        del.colorOverride = colorOverride
+        ctx.pool.setDelegate(id, del)
+        ctx.pool.setA11y(id, "progress", "Loading progress")
+        ctx.attachToParent(id)
+        return id
+
+    static fn setProgress(ctx: KoraContext, nodeId: i32, progress: f32) -> void:
+        val d = ctx.pool.getDelegate(nodeId) as? LoadingIndicatorDelegate
+        if d != null:
+            val next = Md3eStyle.clampF(progress, 0.0f, 1.0f)
+            if next != d.progress:
+                d.progress = next
+                ctx.markDirty(nodeId, NodePool.DF_DRAW)
+
+object ContainedLoadingIndicator:
+    static fn create(
+        ctx: KoraContext,
+        sizeDp: f32 = LoadingTokenVals.ContainerWidth,
+        colorRole: i32 = Md3eStyle.ROLE_ON_PRIMARY_CONTAINER,
+        containerColorRole: i32 = Md3eStyle.ROLE_PRIMARY_CONTAINER,
+        colorOverride: i32 = 0,
+        containerOverride: i32 = 0
+    ) -> i32:
+        val id = ctx.pool.alloc(NodePool.NK_CUSTOM)
+        val activeDp = sizeDp * (LoadingTokenVals.ActiveSize / LoadingTokenVals.ContainerWidth)
+        val del = LoadingIndicatorDelegate(true, sizeDp, activeDp, colorRole, containerColorRole, false, 0.0f)
+        del.colorOverride = colorOverride
+        del.containerOverride = containerOverride
+        ctx.pool.setDelegate(id, del)
+        ctx.pool.setA11y(id, "progress", "Loading")
+        ctx.attachToParent(id)
+        ctx.requestTick(id)
+        return id
+
+    static fn createDeterminate(
+        ctx: KoraContext,
+        progress: f32,
+        sizeDp: f32 = LoadingTokenVals.ContainerWidth,
+        colorRole: i32 = Md3eStyle.ROLE_ON_PRIMARY_CONTAINER,
+        containerColorRole: i32 = Md3eStyle.ROLE_PRIMARY_CONTAINER
+    ) -> i32:
+        val id = ctx.pool.alloc(NodePool.NK_CUSTOM)
+        val activeDp = sizeDp * (LoadingTokenVals.ActiveSize / LoadingTokenVals.ContainerWidth)
+        val del = LoadingIndicatorDelegate(true, sizeDp, activeDp, colorRole, containerColorRole, true, progress)
+        ctx.pool.setDelegate(id, del)
+        ctx.pool.setA11y(id, "progress", "Loading progress")
+        ctx.attachToParent(id)
+        return id
+
+# ---------- LinearWavyProgress ----------
+
+class LinearWavyDelegate implements NodeDelegate:
+    var indeterminate: bool = false
+    var targetProgress: f32 = 0.0f
+    var shownProgress: f32 = 0.0f
+    var amplitude: f32 = 1.0f
+    var ampTarget: f32 = 1.0f
+    var ampHandle: i32 = -1
+    var progHandle: i32 = -1
+    var phase: f32 = 0.0f
+    var indetTime: f32 = 0.0f
+    var waveSpeed: f32 = 4.2f
+    var strokeDp: f32 = ProgressTokenVals.LinearActiveThickness
+    var waveAmpDp: f32 = ProgressTokenVals.LinearActiveWaveAmplitude
+    var wavelengthDp: f32 = ProgressTokenVals.LinearActiveWaveWavelength
+    var gapDp: f32 = ProgressTokenVals.LinearTrackActiveSpace
+    var stopSizeDp: f32 = ProgressTokenVals.LinearStopSize
+    var colorRole: i32 = Md3eStyle.ROLE_PRIMARY
+    var trackRole: i32 = Md3eStyle.ROLE_SECONDARY_CONTAINER
+    var colorOverride: i32 = 0
+    var trackOverride: i32 = 0
+    var activePaint: Paint = Paint(Paint.ANTI_ALIAS_FLAG)
+    var trackPaint: Paint = Paint(Paint.ANTI_ALIAS_FLAG)
+    var dotPaint: Paint = Paint(Paint.ANTI_ALIAS_FLAG)
+    var wavePath: Path = Path()
+    var wavePathValid: bool = false
+    var cStartX: f32 = -999.0f
+    var cEndX: f32 = -999.0f
+    var cCy: f32 = -999.0f
+    var cAmp: f32 = -999.0f
+    var cWl: f32 = -999.0f
+    var cPhase: f32 = -999.0f
+
+    init(indeterminate: bool, initialProgress: f32, thick: bool, colorRole: i32, trackRole: i32):
+        self.indeterminate = indeterminate
+        self.targetProgress = Md3eStyle.clampF(initialProgress, 0.0f, 1.0f)
+        self.shownProgress = self.targetProgress
+        if thick:
+            strokeDp = ProgressTokenVals.LinearLargeHeight
+            waveAmpDp = 4.0f
+        if indeterminate:
+            wavelengthDp = ProgressTokenVals.LinearIndeterminateActiveWaveWavelength
+            ampTarget = 1.0f
+            amplitude = 1.0f
+        else:
+            ampTarget = (self.targetProgress > 0.02f && self.targetProgress < 0.98f) ? 1.0f : 0.0f
+            amplitude = ampTarget
+        self.colorRole = colorRole
+        self.trackRole = trackRole
+        activePaint.setStyle(Paint.Style.STROKE)
+        activePaint.setStrokeCap(Paint.Cap.ROUND)
+        activePaint.setStrokeJoin(Paint.Join.ROUND)
+        trackPaint.setStyle(Paint.Style.STROKE)
+        trackPaint.setStrokeCap(Paint.Cap.ROUND)
+        dotPaint.setStyle(Paint.Style.FILL)
+
+    fn setProgressValue(ctx: KoraContext, nodeId: i32, v: f32):
+        val clamped = Md3eStyle.clampF(v, 0.0f, 1.0f)
+        if !indeterminate && clamped == targetProgress:
+            return
+        indeterminate = false
+        wavelengthDp = ProgressTokenVals.LinearActiveWaveWavelength
+        targetProgress = clamped
+        val ms = ctx.motionScheme
+        progHandle = ctx.springs.animate(nodeId, 1, shownProgress, targetProgress, ms.defaultEffectsStiffness, ms.defaultEffectsDamping)
+        val nextAmp = (targetProgress > 0.02f && targetProgress < 0.98f) ? 1.0f : 0.0f
+        if nextAmp != ampTarget:
+            ampTarget = nextAmp
+            ampHandle = ctx.springs.animate(nodeId, 2, amplitude, ampTarget, ms.defaultSpatialStiffness, ms.defaultSpatialDamping)
+        ctx.requestTick(nodeId)
+
+    fn drawWaveSegment(canvas: Canvas, startX: f32, endX: f32, cy: f32, ampPx: f32, wlPx: f32, phaseRad: f32, strokePx: f32, color: i32):
+        if endX <= startX:
+            return
+        activePaint.setColor(color)
+        activePaint.setStrokeWidth(strokePx)
+        if ampPx <= 0.15f:
+            canvas.drawLine(startX, cy, endX, cy, activePaint)
+            return
+        val safeWl = wlPx > 4.0f ? wlPx : 4.0f
+        val unchanged = wavePathValid && Md3eStyle.absF(startX - cStartX) < 0.01f && Md3eStyle.absF(endX - cEndX) < 0.01f && Md3eStyle.absF(cy - cCy) < 0.01f && Md3eStyle.absF(ampPx - cAmp) < 0.01f && Md3eStyle.absF(safeWl - cWl) < 0.01f && Md3eStyle.absF(phaseRad - cPhase) < 0.005f
+        if !unchanged:
+            wavePath.reset()
+            val step = Md3eStyle.clampF(safeWl / 16.0f, 4.0f, 12.0f)
+            val k = 6.2831853f / safeWl
+            val dAng = step * k
+            val cosD = Math.cos(dAng as f64) as f32
+            val sinD = Math.sin(dAng as f64) as f32
+            val ang0 = (startX * k) + phaseRad
+            var sinA = Math.sin(ang0 as f64) as f32
+            var cosA = Math.cos(ang0 as f64) as f32
+            var x = startX
+            wavePath.moveTo(x, cy + (ampPx * sinA))
+            x = x + step
+            while x < endX:
+                val nextSin = (sinA * cosD) + (cosA * sinD)
+                val nextCos = (cosA * cosD) - (sinA * sinD)
+                sinA = nextSin
+                cosA = nextCos
+                wavePath.lineTo(x, cy + (ampPx * sinA))
+                x = x + step
+            val endY = cy + (ampPx * (Math.sin(((endX * k) + phaseRad) as f64) as f32))
+            wavePath.lineTo(endX, endY)
+            wavePathValid = true
+            cStartX = startX
+            cEndX = endX
+            cCy = cy
+            cAmp = ampPx
+            cWl = safeWl
+            cPhase = phaseRad
+        canvas.drawPath(wavePath, activePaint)
+
+    @kora_measure
+    override fn onMeasure(ctx: KoraContext, nodeId: i32, wBounds: WidthBounds, hBounds: HeightBounds) -> Size2i:
+        val d = ctx.density
+        val minW = Math.ceil((180.0f * d) as f64) as i32
+        val w = wBounds.hasMax() ? wBounds.max : minW
+        val totalH = Math.ceil(((strokeDp + (waveAmpDp * 2.0f) + 2.0f) * d) as f64) as i32
+        return Size2i(wBounds.constrain(w), hBounds.constrain(totalH))
+
+    override fn onLayout(ctx: KoraContext, nodeId: i32, w: i32, h: i32) -> void:
+        return
+
+    @kora_draw
+    override fn onDraw(ctx: KoraContext, nodeId: i32, canvas: Canvas, w: f32, h: f32) -> void:
+        val d = ctx.density
+        val pool = ctx.pool
+        if progHandle >= 0:
+            shownProgress = Md3eStyle.clampF(ctx.springs.getValue(progHandle, shownProgress), 0.0f, 1.0f)
+        if ampHandle >= 0:
+            amplitude = Md3eStyle.clampF(ctx.springs.getValue(ampHandle, amplitude), 0.0f, 1.25f)
+        val strokePx = strokeDp * d
+        val halfStroke = strokePx * 0.5f
+        val stopR = (stopSizeDp * d) * 0.5f
+        val edgeInset = halfStroke > stopR ? halfStroke : stopR
+        val cy = h * 0.5f
+        val gapPx = gapDp * d
+        val ampPx = waveAmpDp * d * amplitude
+        val wlPx = wavelengthDp * d
+        val fgColor = colorOverride != 0 ? colorOverride : Md3eStyle.resolveColor(ctx, colorRole, 0)
+        val bgColor = trackOverride != 0 ? trackOverride : Md3eStyle.resolveColor(ctx, trackRole, 0)
+        val leftX = pool.padL[nodeId] + edgeInset
+        val rightX = w - pool.padR[nodeId] - edgeInset
+        val usableW = rightX - leftX
+        if usableW <= 1.0f:
+            return
+        trackPaint.setColor(bgColor)
+        trackPaint.setStrokeWidth(strokePx)
+        dotPaint.setColor(fgColor)
+        if indeterminate:
+            val cycle = indetTime % 1.8f
+            val u = cycle / 1.8f
+            val headNorm = Md3eStyle.clampF(u * 1.45f, 0.0f, 1.0f)
+            val tailNorm = Md3eStyle.clampF((u - 0.35f) * 1.55f, 0.0f, 1.0f)
+            val s0 = Md3eStyle.clampF(leftX + (usableW * (tailNorm * tailNorm)), leftX, rightX)
+            val s1 = Md3eStyle.clampF(leftX + (usableW * (1.0f - ((1.0f - headNorm) * (1.0f - headNorm)))), leftX, rightX)
+            if s0 - gapPx - strokePx > leftX:
+                canvas.drawLine(leftX, cy, s0 - gapPx - strokePx, cy, trackPaint)
+            if s1 + gapPx + strokePx < rightX:
+                canvas.drawLine(s1 + gapPx + strokePx, cy, rightX, cy, trackPaint)
+            if s1 > s0:
+                drawWaveSegment(canvas, s0, s1, cy, ampPx, wlPx, phase, strokePx, fgColor)
+        else:
+            val activeEnd = leftX + (usableW * shownProgress)
+            if shownProgress > 0.005f:
+                drawWaveSegment(canvas, leftX, activeEnd, cy, ampPx, wlPx, phase, strokePx, fgColor)
+            val trackStart = shownProgress > 0.005f ? (activeEnd + gapPx + strokePx) : leftX
+            if trackStart < rightX:
+                canvas.drawLine(trackStart, cy, rightX, cy, trackPaint)
+            if shownProgress < 0.995f:
+                canvas.drawCircle(rightX, cy, stopR, dotPaint)
+
+    override fn onTouch(ctx: KoraContext, nodeId: i32, action: i32, x: f32, y: f32, rawX: f32, rawY: f32) -> bool = false
+    override fn onClick(ctx: KoraContext, nodeId: i32) -> void:
+        return
+
+    @kora_frame_hot
+    override fn onTick(ctx: KoraContext, nodeId: i32, dtSec: f32) -> bool:
+        val safeDt = dtSec > 0.05f ? 0.05f : (dtSec < 0.0f ? 0.0f : dtSec)
+        var progActive = false
+        if progHandle >= 0:
+            shownProgress = Md3eStyle.clampF(ctx.springs.getValue(progHandle, shownProgress), 0.0f, 1.0f)
+            if ctx.springs.isSettled(progHandle):
+                progHandle = -1
+            else:
+                progActive = true
+        var ampActive = false
+        if ampHandle >= 0:
+            amplitude = Md3eStyle.clampF(ctx.springs.getValue(ampHandle, amplitude), 0.0f, 1.25f)
+            if ctx.springs.isSettled(ampHandle):
+                ampHandle = -1
+            else:
+                ampActive = true
+        if indeterminate:
+            indetTime = indetTime + safeDt
+            if indetTime >= 1.8f:
+                indetTime = indetTime - 1.8f
+            phase = phase - (safeDt * 8.5f)
+            if phase <= -6.2831853f:
+                phase = phase + 6.2831853f
+            return true
+        if waveSpeed != 0.0f && (amplitude > 0.02f || ampTarget > 0.0f):
+            phase = phase - (safeDt * waveSpeed)
+            if phase <= -6.2831853f:
+                phase = phase + 6.2831853f
+            elif phase >= 6.2831853f:
+                phase = phase - 6.2831853f
+            return true
+        return progActive || ampActive
+
+    override fn onDetach(ctx: KoraContext, nodeId: i32) -> void:
+        ctx.springs.cancelNode(nodeId)
+
+object LinearWavyProgress:
+    static fn determinate(
+        ctx: KoraContext,
+        progress: f32,
+        thick: bool = false,
+        colorRole: i32 = Md3eStyle.ROLE_PRIMARY,
+        trackRole: i32 = Md3eStyle.ROLE_SECONDARY_CONTAINER
+    ) -> i32:
+        val id = ctx.pool.alloc(NodePool.NK_CUSTOM)
+        ctx.pool.setSize(id, -2.0f, -1.0f)
+        ctx.pool.setDelegate(id, LinearWavyDelegate(false, progress, thick, colorRole, trackRole))
+        ctx.pool.setA11y(id, "progress", "Progress")
+        ctx.attachToParent(id)
+        if progress > 0.02f && progress < 0.98f:
+            ctx.requestTick(id)
+        return id
+
+    static fn indeterminate(
+        ctx: KoraContext,
+        thick: bool = false,
+        colorRole: i32 = Md3eStyle.ROLE_PRIMARY,
+        trackRole: i32 = Md3eStyle.ROLE_SECONDARY_CONTAINER
+    ) -> i32:
+        val id = ctx.pool.alloc(NodePool.NK_CUSTOM)
+        ctx.pool.setSize(id, -2.0f, -1.0f)
+        ctx.pool.setDelegate(id, LinearWavyDelegate(true, 0.0f, thick, colorRole, trackRole))
+        ctx.pool.setA11y(id, "progress", "Loading")
+        ctx.attachToParent(id)
+        ctx.requestTick(id)
+        return id
+
+    static fn setProgress(ctx: KoraContext, nodeId: i32, progress: f32) -> void:
+        val d = ctx.pool.getDelegate(nodeId) as? LinearWavyDelegate
+        if d != null:
+            d.setProgressValue(ctx, nodeId, progress)
+
+    static fn bindSignal(ctx: KoraContext, nodeId: i32, sig: SignalF32) -> void:
+        if sig == null:
+            return
+        sig.bindContext(ctx)
+        LinearWavyProgress.setProgress(ctx, nodeId, sig.get())
+        val ctxRef = ctx
+        val sigRef = sig
+        val nid = nodeId
+        sig.subscribeCallback(|| => {
+            LinearWavyProgress.setProgress(ctxRef, nid, sigRef.get())
+        })
+
+# ---------- CircularWavyProgress ----------
+
+class CircularWavyDelegate implements NodeDelegate:
+    var indeterminate: bool = false
+    var sizeDp: f32 = ProgressTokenVals.CircularSize
+    var strokeDp: f32 = ProgressTokenVals.CircularActiveThickness
+    var waveAmpDp: f32 = ProgressTokenVals.CircularActiveWaveAmplitude
+    var gapDp: f32 = ProgressTokenVals.CircularTrackActiveSpace
+    var targetProgress: f32 = 0.0f
+    var shownProgress: f32 = 0.0f
+    var amplitude: f32 = 1.0f
+    var ampTarget: f32 = 1.0f
+    var progHandle: i32 = -1
+    var ampHandle: i32 = -1
+    var rotDeg: f32 = -90.0f
+    var phase: f32 = 0.0f
+    var indetTime: f32 = 0.0f
+    var waveSpeed: f32 = 3.8f
+    var colorRole: i32 = Md3eStyle.ROLE_PRIMARY
+    var trackRole: i32 = Md3eStyle.ROLE_SECONDARY_CONTAINER
+    var colorOverride: i32 = 0
+    var trackOverride: i32 = 0
+    var activePaint: Paint = Paint(Paint.ANTI_ALIAS_FLAG)
+    var trackPaint: Paint = Paint(Paint.ANTI_ALIAS_FLAG)
+    var wavePath: Path = Path()
+    var rect: RectF = RectF()
+    var wavePathValid: bool = false
+    var cCx: f32 = -999.0f
+    var cCy: f32 = -999.0f
+    var cBaseR: f32 = -999.0f
+    var cStartDeg: f32 = -999.0f
+    var cSweepDeg: f32 = -999.0f
+    var cAmpPx: f32 = -999.0f
+    var cWaveCount: f32 = -999.0f
+    var cPhase: f32 = -999.0f
+
+    init(indeterminate: bool, initialProgress: f32, sizeDp: f32, colorRole: i32, trackRole: i32):
+        self.indeterminate = indeterminate
+        self.sizeDp = sizeDp
+        self.targetProgress = Md3eStyle.clampF(initialProgress, 0.0f, 1.0f)
+        self.shownProgress = self.targetProgress
+        self.ampTarget = indeterminate ? 1.0f : ((self.targetProgress > 0.03f && self.targetProgress < 0.97f) ? 1.0f : 0.0f)
+        self.amplitude = self.ampTarget
+        self.colorRole = colorRole
+        self.trackRole = trackRole
+        activePaint.setStyle(Paint.Style.STROKE)
+        activePaint.setStrokeCap(Paint.Cap.ROUND)
+        activePaint.setStrokeJoin(Paint.Join.ROUND)
+        trackPaint.setStyle(Paint.Style.STROKE)
+        trackPaint.setStrokeCap(Paint.Cap.ROUND)
+
+    fn setProgressValue(ctx: KoraContext, nodeId: i32, v: f32):
+        val clamped = Md3eStyle.clampF(v, 0.0f, 1.0f)
+        if !indeterminate && clamped == targetProgress:
+            return
+        indeterminate = false
+        targetProgress = clamped
+        val ms = ctx.motionScheme
+        progHandle = ctx.springs.animate(nodeId, 1, shownProgress, targetProgress, ms.defaultEffectsStiffness, ms.defaultEffectsDamping)
+        val nextAmp = (targetProgress > 0.03f && targetProgress < 0.97f) ? 1.0f : 0.0f
+        if nextAmp != ampTarget:
+            ampTarget = nextAmp
+            ampHandle = ctx.springs.animate(nodeId, 2, amplitude, ampTarget, ms.defaultSpatialStiffness, ms.defaultSpatialDamping)
+        ctx.requestTick(nodeId)
+
+    fn drawWavyArc(canvas: Canvas, cx: f32, cy: f32, baseR: f32, startDeg: f32, sweepDeg: f32, ampPx: f32, waveCount: f32, strokePx: f32, color: i32):
+        if sweepDeg <= 0.5f:
+            return
+        activePaint.setColor(color)
+        activePaint.setStrokeWidth(strokePx)
+        if ampPx <= 0.12f:
+            rect.set(cx - baseR, cy - baseR, cx + baseR, cy + baseR)
+            canvas.drawArc(rect, startDeg, sweepDeg, false, activePaint)
+            return
+        val unchanged = wavePathValid && Md3eStyle.absF(cx - cCx) < 0.01f && Md3eStyle.absF(cy - cCy) < 0.01f && Md3eStyle.absF(baseR - cBaseR) < 0.01f && Md3eStyle.absF(startDeg - cStartDeg) < 0.05f && Md3eStyle.absF(sweepDeg - cSweepDeg) < 0.05f && Md3eStyle.absF(ampPx - cAmpPx) < 0.01f && waveCount == cWaveCount && Md3eStyle.absF(phase - cPhase) < 0.005f
+        if !unchanged:
+            wavePath.reset()
+            val minForWaves = Math.ceil(((waveCount * (sweepDeg / 360.0f)) * 10.0f) as f64) as i32
+            val bySweep = Math.ceil((sweepDeg * 0.28f) as f64) as i32
+            val rawSteps = minForWaves > bySweep ? minForWaves : bySweep
+            val steps = Md3eStyle.clampI(rawSteps, 12, 108)
+            val startRad = startDeg * 0.0174532925f
+            val sweepRad = sweepDeg * 0.0174532925f
+            val dAng = sweepRad / (steps as f32)
+            val dWAng = dAng * waveCount
+            val wAng0 = (startRad * waveCount) + phase
+            var cosA = Math.cos(startRad as f64) as f32
+            var sinA = Math.sin(startRad as f64) as f32
+            val cosDA = Math.cos(dAng as f64) as f32
+            val sinDA = Math.sin(dAng as f64) as f32
+            var cosW = Math.cos(wAng0 as f64) as f32
+            var sinW = Math.sin(wAng0 as f64) as f32
+            val cosDW = Math.cos(dWAng as f64) as f32
+            val sinDW = Math.sin(dWAng as f64) as f32
+            var i = 0
+            while i <= steps:
+                val rr = baseR + (ampPx * sinW)
+                val px = cx + (rr * cosA)
+                val py = cy + (rr * sinA)
+                if i == 0:
+                    wavePath.moveTo(px, py)
+                else:
+                    wavePath.lineTo(px, py)
+                val nextCosA = (cosA * cosDA) - (sinA * sinDA)
+                val nextSinA = (sinA * cosDA) + (cosA * sinDA)
+                cosA = nextCosA
+                sinA = nextSinA
+                val nextCosW = (cosW * cosDW) - (sinW * sinDW)
+                val nextSinW = (sinW * cosDW) + (cosW * sinDW)
+                cosW = nextCosW
+                sinW = nextSinW
+                i += 1
+            wavePathValid = true
+            cCx = cx
+            cCy = cy
+            cBaseR = baseR
+            cStartDeg = startDeg
+            cSweepDeg = sweepDeg
+            cAmpPx = ampPx
+            cWaveCount = waveCount
+            cPhase = phase
+        canvas.drawPath(wavePath, activePaint)
+
+    @kora_measure
+    override fn onMeasure(ctx: KoraContext, nodeId: i32, wBounds: WidthBounds, hBounds: HeightBounds) -> Size2i:
+        val px = Math.ceil((sizeDp * ctx.density) as f64) as i32
+        return Size2i(wBounds.constrain(px), hBounds.constrain(px))
+
+    override fn onLayout(ctx: KoraContext, nodeId: i32, w: i32, h: i32) -> void:
+        return
+
+    override fn onDraw(ctx: KoraContext, nodeId: i32, canvas: Canvas, w: f32, h: f32) -> void:
+        val d = ctx.density
+        if progHandle >= 0:
+            shownProgress = Md3eStyle.clampF(ctx.springs.getValue(progHandle, shownProgress), 0.0f, 1.0f)
+        if ampHandle >= 0:
+            amplitude = Md3eStyle.clampF(ctx.springs.getValue(ampHandle, amplitude), 0.0f, 1.25f)
+        val strokePx = strokeDp * d
+        val ampPx = waveAmpDp * d * amplitude
+        val minSide = w < h ? w : h
+        val baseR = (minSide * 0.5f) - (strokePx * 0.5f) - (waveAmpDp * d)
+        if baseR <= 2.0f:
+            return
+        val cx = w * 0.5f
+        val cy = h * 0.5f
+        val fgColor = colorOverride != 0 ? colorOverride : Md3eStyle.resolveColor(ctx, colorRole, 0)
+        val bgColor = trackOverride != 0 ? trackOverride : Md3eStyle.resolveColor(ctx, trackRole, 0)
+        val circum = 6.2831853f * baseR
+        val wlPx = ProgressTokenVals.CircularActiveWaveWavelength * d
+        val waveCount = Math.max(4.0f, Math.round((circum / (wlPx > 4.0f ? wlPx : 4.0f)) as f64) as f32)
+        val gapDeg = (((gapDp * d) + strokePx) / circum) * 360.0f
+        trackPaint.setColor(bgColor)
+        trackPaint.setStrokeWidth(strokePx)
+        rect.set(cx - baseR, cy - baseR, cx + baseR, cy + baseR)
+        if indeterminate:
+            val pulse = Math.sin((indetTime * 2.8f) as f64) as f32
+            val sweep = 105.0f + ((pulse * 0.5f + 0.5f) * 155.0f)
+            val startD = rotDeg
+            val trackStart = startD + sweep + gapDeg
+            val trackSweep = 360.0f - sweep - (gapDeg * 2.0f)
+            if trackSweep > 4.0f:
+                canvas.drawArc(rect, trackStart, trackSweep, false, trackPaint)
+            drawWavyArc(canvas, cx, cy, baseR, startD, sweep, ampPx, waveCount, strokePx, fgColor)
+        else:
+            val sweep = shownProgress * 360.0f
+            if shownProgress < 0.995f:
+                val trackStart = -90.0f + sweep + (shownProgress > 0.01f ? gapDeg : 0.0f)
+                val trackSweep = 360.0f - sweep - (shownProgress > 0.01f ? (gapDeg * 2.0f) : 0.0f)
+                if trackSweep > 2.0f:
+                    canvas.drawArc(rect, trackStart, trackSweep, false, trackPaint)
+            if shownProgress > 0.005f:
+                drawWavyArc(canvas, cx, cy, baseR, -90.0f, sweep, ampPx, waveCount, strokePx, fgColor)
+
+    override fn onTouch(ctx: KoraContext, nodeId: i32, action: i32, x: f32, y: f32, rawX: f32, rawY: f32) -> bool = false
+    override fn onClick(ctx: KoraContext, nodeId: i32) -> void:
+        return
+
+    @kora_frame_hot
+    override fn onTick(ctx: KoraContext, nodeId: i32, dtSec: f32) -> bool:
+        val safeDt = dtSec > 0.05f ? 0.05f : (dtSec < 0.0f ? 0.0f : dtSec)
+        var progActive = false
+        if progHandle >= 0:
+            shownProgress = Md3eStyle.clampF(ctx.springs.getValue(progHandle, shownProgress), 0.0f, 1.0f)
+            if ctx.springs.isSettled(progHandle):
+                progHandle = -1
+            else:
+                progActive = true
+        var ampActive = false
+        if ampHandle >= 0:
+            amplitude = Md3eStyle.clampF(ctx.springs.getValue(ampHandle, amplitude), 0.0f, 1.25f)
+            if ctx.springs.isSettled(ampHandle):
+                ampHandle = -1
+            else:
+                ampActive = true
+        if indeterminate:
+            indetTime = indetTime + safeDt
+            if indetTime >= 2.2439948f:
+                indetTime = indetTime - 2.2439948f
+            rotDeg = rotDeg + (155.0f * safeDt)
+            if rotDeg >= 360.0f:
+                rotDeg = rotDeg - 360.0f
+            phase = phase - (safeDt * 5.2f)
+            if phase <= -6.2831853f:
+                phase = phase + 6.2831853f
+            return true
+        if waveSpeed != 0.0f && (amplitude > 0.02f || ampTarget > 0.0f):
+            phase = phase - (safeDt * waveSpeed)
+            if phase <= -6.2831853f:
+                phase = phase + 6.2831853f
+            elif phase >= 6.2831853f:
+                phase = phase - 6.2831853f
+            return true
+        return progActive || ampActive
+
+    override fn onDetach(ctx: KoraContext, nodeId: i32) -> void:
+        ctx.springs.cancelNode(nodeId)
+
+object CircularWavyProgress:
+    static fn determinate(
+        ctx: KoraContext,
+        progress: f32,
+        sizeDp: f32 = ProgressTokenVals.CircularLargeSize,
+        colorRole: i32 = Md3eStyle.ROLE_PRIMARY,
+        trackRole: i32 = Md3eStyle.ROLE_SECONDARY_CONTAINER
+    ) -> i32:
+        val id = ctx.pool.alloc(NodePool.NK_CUSTOM)
+        ctx.pool.setDelegate(id, CircularWavyDelegate(false, progress, sizeDp, colorRole, trackRole))
+        ctx.pool.setA11y(id, "progress", "Progress")
+        ctx.attachToParent(id)
+        if progress > 0.03f && progress < 0.97f:
+            ctx.requestTick(id)
+        return id
+
+    static fn indeterminate(
+        ctx: KoraContext,
+        sizeDp: f32 = ProgressTokenVals.CircularLargeSize,
+        colorRole: i32 = Md3eStyle.ROLE_PRIMARY,
+        trackRole: i32 = Md3eStyle.ROLE_SECONDARY_CONTAINER
+    ) -> i32:
+        val id = ctx.pool.alloc(NodePool.NK_CUSTOM)
+        ctx.pool.setDelegate(id, CircularWavyDelegate(true, 0.0f, sizeDp, colorRole, trackRole))
+        ctx.pool.setA11y(id, "progress", "Loading")
+        ctx.attachToParent(id)
+        ctx.requestTick(id)
+        return id
+
+    static fn setProgress(ctx: KoraContext, nodeId: i32, progress: f32) -> void:
+        val d = ctx.pool.getDelegate(nodeId) as? CircularWavyDelegate
+        if d != null:
+            d.setProgressValue(ctx, nodeId, progress)
+
+    static fn bindSignal(ctx: KoraContext, nodeId: i32, sig: SignalF32) -> void:
+        if sig == null:
+            return
+        sig.bindContext(ctx)
+        CircularWavyProgress.setProgress(ctx, nodeId, sig.get())
+        val ctxRef = ctx
+        val sigRef = sig
+        val nid = nodeId
+        sig.subscribeCallback(|| => {
+            CircularWavyProgress.setProgress(ctxRef, nid, sigRef.get())
+        })
