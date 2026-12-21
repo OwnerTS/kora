@@ -718,14 +718,22 @@ class ScrollFieldDelegate implements NodeDelegate:
         canvas.drawRoundRect(drawRect, pillCornerR, pillCornerR, pillPaint)
 
         # Clip wheel items inside rounded container
+        val wheelH = h - labelH
         clipPath.reset()
         drawRect.set(0.0f, labelH, w, h)
         clipPath.addRoundRect(drawRect, cornerR, cornerR, Path.Direction.CW)
         val saveCnt = canvas.save()
         canvas.clipPath(clipPath)
 
-        # Ripple inside wheel
-        ripple.draw(canvas, w, h, d, colors.onSurface, clipPath)
+        # Ripple inside wheel (local coordinates relative to wheel top)
+        if ripple.active && wheelH > 0.0f:
+            val rsc = canvas.save()
+            canvas.translate(0.0f, labelH)
+            drawRect.set(0.0f, 0.0f, w, wheelH)
+            clipPath.reset()
+            clipPath.addRoundRect(drawRect, cornerR, cornerR, Path.Direction.CW)
+            ripple.draw(canvas, w, wheelH, d, colors.onSurface, clipPath)
+            canvas.restoreToCount(rsc)
 
         # Render neighbor items with soft perspective fade & crisp centered tabular numerals
         if !state.inputMode:
@@ -869,7 +877,7 @@ class ScrollFieldDelegate implements NodeDelegate:
             if ev != null:
                 vt.addMovement(ev)
                 ev.recycle()
-            ripple.press(x, y)
+            ripple.press(x, y - ctx.dp(labelAreaDp()))
             ctx.requestTick(nid)
             return true
         elif action == MotionEvent.ACTION_MOVE:

@@ -82,7 +82,29 @@ object CalendarLocale:
         catch e:
             val _s = 0
         try:
-            cachedPattern = DateFormat.getBestDateTimePattern(loc, "yMMMd")
+            val rawPat = DateFormat.getBestDateTimePattern(loc, "yMMMd")
+            if rawPat != null:
+                val sb = StringBuilder()
+                val pn = rawPat.length()
+                var pi = 0
+                while pi < pn:
+                    val ch = rawPat.charAt(pi)
+                    if ch == 'y':
+                        var cnt = 0
+                        while pi < pn && rawPat.charAt(pi) == 'y':
+                            cnt += 1
+                            pi += 1
+                        if cnt == 1 || cnt == 2:
+                            sb.append("yyyy")
+                        else:
+                            for _k in 0..cnt:
+                                sb.append('y')
+                    else:
+                        sb.append(ch)
+                        pi += 1
+                cachedPattern = sb.toString()
+            else:
+                cachedPattern = null
         catch e:
             cachedPattern = null
         try:
@@ -392,6 +414,7 @@ class NavigationDrawerItemDelegate implements NodeDelegate:
         val hPad = 12.0f * d
         val pillL = hPad
         val pillR = (w - hPad) > pillL ? (w - hPad) : pillL
+        val pillW = pillR - pillL
         val pillH = h
         val pillRds = pillH * 0.5f
 
@@ -402,14 +425,18 @@ class NavigationDrawerItemDelegate implements NodeDelegate:
 
         val baseFg = ColorArgb.lerpColor(cs.onSurfaceVariant, cs.onSecondaryContainer, selT)
         val fg = enabled ? baseFg : Md3eStyle.disabledContentColor(cs.onSurface)
-        if enabled && ripple.active:
+        if enabled && ripple.active && pillW > 0.0f:
             if pillL != lastClipL || pillR != lastClipR || pillH != lastClipH:
                 clipPath.reset()
+                rect.set(0.0f, 0.0f, pillW, pillH)
                 clipPath.addRoundRect(rect, pillRds, pillRds, Path.Direction.CW)
                 lastClipL = pillL
                 lastClipR = pillR
                 lastClipH = pillH
-            ripple.draw(canvas, w, h, d, fg, clipPath)
+            val rsc = canvas.save()
+            canvas.translate(pillL, 0.0f)
+            ripple.draw(canvas, pillW, pillH, d, fg, clipPath)
+            canvas.restoreToCount(rsc)
 
         val midY = h * 0.5f
         var curX = pillL + (16.0f * d)
@@ -455,7 +482,8 @@ class NavigationDrawerItemDelegate implements NodeDelegate:
         if !ctx.pool.hasFlag(nodeId, NodePool.NF_ENABLED):
             return false
         if action == MotionEvent.ACTION_DOWN:
-            ripple.press(x, y)
+            val hPad = 12.0f * ctx.density
+            ripple.press(x - hPad, y)
             ctx.requestTick(nodeId)
             return true
         elif action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL:
@@ -1392,16 +1420,25 @@ class SegmentedButtonRowDelegate implements NodeDelegate:
                     fillPaint.setColor(fillCol)
                     canvas.drawRect(l, top + halfS, r, bottom - halfS, fillPaint)
                 if needRipple:
+                    val rsc = canvas.save()
+                    canvas.translate(l, top + halfS)
+                    val segH = barH - strokeW
                     clipPath.reset()
-                    clipPath.addRect(l, top + halfS, r, bottom - halfS, Path.Direction.CW)
-                    ripple.draw(canvas, w, h, d, isSel ? cs.onSecondaryContainer : cs.onSurface, clipPath)
+                    clipPath.addRect(0.0f, 0.0f, segW, segH, Path.Direction.CW)
+                    ripple.draw(canvas, segW, segH, d, isSel ? cs.onSecondaryContainer : cs.onSurface, clipPath)
+                    canvas.restoreToCount(rsc)
             elif selT > 0.005f || needRipple:
                 writeSegmentPath(clipPath, l, top + halfS, r, bottom - halfS, i, n, pillR - halfS)
                 if selT > 0.005f:
                     fillPaint.setColor(fillCol)
                     canvas.drawPath(clipPath, fillPaint)
                 if needRipple:
-                    ripple.draw(canvas, w, h, d, isSel ? cs.onSecondaryContainer : cs.onSurface, clipPath)
+                    val rsc = canvas.save()
+                    canvas.translate(l, top + halfS)
+                    val segH = barH - strokeW
+                    writeSegmentPath(clipPath, 0.0f, 0.0f, segW, segH, i, n, pillR - halfS)
+                    ripple.draw(canvas, segW, segH, d, isSel ? cs.onSecondaryContainer : cs.onSurface, clipPath)
+                    canvas.restoreToCount(rsc)
 
             val fgBase = ColorArgb.lerpColor(cs.onSurface, cs.onSecondaryContainer, selT)
             val fg = isEn ? fgBase : ColorArgb.withAlpha(cs.onSurface, SegmentedButtonTokenVals.DisabledLabelTextOpacity)
@@ -1465,7 +1502,9 @@ class SegmentedButtonRowDelegate implements NodeDelegate:
                 return false
             pressedIndex = idx
             rippleIndex = idx
-            ripple.press(x, y)
+            val segL = halfS + ((idx as f32) * segW)
+            val segTop = ((h - (SegmentedButtonTokenVals.ContainerHeight * d)) * 0.5f) + halfS
+            ripple.press(x - segL, y - segTop)
             ctx.requestTick(nodeId)
             ctx.markDirty(nodeId, (NodePool.DF_DRAW | NodePool.DF_LAYER))
             return true
@@ -2355,12 +2394,17 @@ class AppBarOverflowDelegate implements NodeDelegate:
                     paint.setColor(cs.secondaryContainer)
                     canvas.drawCircle(cx, cy, 20.0f * d, paint)
                 if i == rippleSlot && ripple.active:
-                    if lastRippleSlot != i || lastRippleD != d:
+                    val rr = 20.0f * d
+                    val rsz = rr * 2.0f
+                    if lastRippleD != d:
                         clipPath.reset()
-                        clipPath.addCircle(cx, cy, 20.0f * d, Path.Direction.CW)
-                        lastRippleSlot = i
+                        clipPath.addCircle(rr, rr, rr, Path.Direction.CW)
                         lastRippleD = d
-                    ripple.draw(canvas, w, h, d, cs.onSurfaceVariant, clipPath)
+                    lastRippleSlot = i
+                    val rsc = canvas.save()
+                    canvas.translate(cx - rr, cy - rr)
+                    ripple.draw(canvas, rsz, rsz, d, cs.onSurfaceVariant, clipPath)
+                    canvas.restoreToCount(rsc)
                 val col = it.selected ? cs.onSecondaryContainer : cs.onSurfaceVariant
                 KoraIcons.draw(canvas, it.icon, it.selected, cx, cy, iconSz, it.enabled ? col : Md3eStyle.disabledContentColor(cs.onSurface))
         if hasOverflow:
@@ -2371,12 +2415,17 @@ class AppBarOverflowDelegate implements NodeDelegate:
                 paint.setColor(cs.secondaryContainer)
                 canvas.drawCircle(cx, cy, 20.0f * d, paint)
             if idx == rippleSlot && ripple.active:
-                if lastRippleSlot != idx || lastRippleD != d:
+                val rr = 20.0f * d
+                val rsz = rr * 2.0f
+                if lastRippleD != d:
                     clipPath.reset()
-                    clipPath.addCircle(cx, cy, 20.0f * d, Path.Direction.CW)
-                    lastRippleSlot = idx
+                    clipPath.addCircle(rr, rr, rr, Path.Direction.CW)
                     lastRippleD = d
-                ripple.draw(canvas, w, h, d, menuOpen ? cs.onSecondaryContainer : cs.onSurfaceVariant, clipPath)
+                lastRippleSlot = idx
+                val rsc = canvas.save()
+                canvas.translate(cx - rr, cy - rr)
+                ripple.draw(canvas, rsz, rsz, d, menuOpen ? cs.onSecondaryContainer : cs.onSurfaceVariant, clipPath)
+                canvas.restoreToCount(rsc)
             KoraIcons.draw(canvas, overflowIcon, false, cx, cy, iconSz, menuOpen ? cs.onSecondaryContainer : cs.onSurfaceVariant)
 
     override fn onTouch(ctx: KoraContext, nodeId: i32, action: i32, x: f32, y: f32, rawX: f32, rawY: f32) -> bool:
@@ -2387,9 +2436,20 @@ class AppBarOverflowDelegate implements NodeDelegate:
             return false
         val idx = slotPx > 0.0f ? ((coord / slotPx) as i32) : -1
         if action == MotionEvent.ACTION_DOWN:
+            var allowPress = false
+            if idx >= 0 && idx < visibleCount:
+                val it = items.get(idx) as AppBarActionItem
+                allowPress = (it != null && it.enabled)
+            elif hasOverflow && idx == visibleCount:
+                allowPress = true
+            if !allowPress:
+                return false
             pressedSlot = idx
             rippleSlot = idx
-            ripple.press(x, y)
+            val rr = 20.0f * ctx.density
+            val cx = vertical ? (ctx.pool.w[nodeId] * 0.5f) : (((idx as f32) + 0.5f) * slotPx)
+            val cy = vertical ? (((idx as f32) + 0.5f) * slotPx) : (ctx.pool.h[nodeId] * 0.5f)
+            ripple.press(x - (cx - rr), y - (cy - rr))
             ctx.requestTick(nodeId)
             return true
         elif action == MotionEvent.ACTION_UP:
@@ -2728,7 +2788,7 @@ class DateInputDelegate implements NodeDelegate:
         canvas.clipOutRect(notchL, 0.0f, notchR, boxTop + (6.0f * d))
         rect.set(borderW * 0.5f, boxTop, w - (borderW * 0.5f), boxBot)
         DateInputUtil.createOutlinedFieldPaint(strokePaint, borderCol, borderW)
-        canvas.drawRoundRect(rect, 4.0f * d, 4.0f * d, strokePaint)
+        canvas.drawRoundRect(rect, 12.0f * d, 12.0f * d, strokePaint)
         canvas.restoreToCount(sc)
         textPaint.setColor(hasErr ? cs.error : (focused ? cs.primary : cs.onSurfaceVariant))
         NavDrawUtil.drawStartText(canvas, label, 16.0f * d, boxTop, textPaint)
@@ -2971,6 +3031,29 @@ class DateRangeInputDelegate implements NodeDelegate:
         else:
             removeIslands(ctx)
 
+    fn setRange(ctx: KoraContext, sy: i32, sm: i32, sd: i32, ey: i32, em: i32, ed: i32):
+        startY = sy
+        startM = sm
+        startD = sd
+        endY = ey
+        endM = em
+        endD = ed
+        startText = sy > 0 ? CalendarLocale.formatDateNumeric(sy, sm, sd) : ""
+        endText = ey > 0 ? CalendarLocale.formatDateNumeric(ey, em, ed) : ""
+        errorMessage = ""
+        startError = false
+        endError = false
+        suppressWatcher = true
+        if startEdit != null:
+            startEdit.setText(startText)
+            startEdit.setSelection(startText.length())
+        if endEdit != null:
+            endEdit.setText(endText)
+            endEdit.setSelection(endText.length())
+        suppressWatcher = false
+        if ctx != null && nodeRef >= 0:
+            ctx.markDirty(nodeRef, NodePool.DF_DRAW)
+
     fn onNativeChanged(ctx: KoraContext, isStart: bool, raw: String):
         if suppressWatcher:
             return
@@ -3071,7 +3154,7 @@ class DateRangeInputDelegate implements NodeDelegate:
         canvas.clipOutRect(notchL, 0.0f, notchL + lw, boxTop + (6.0f * d))
         rect.set(l + (bw * 0.5f), boxTop, r - (bw * 0.5f), boxBot)
         DateInputUtil.createOutlinedFieldPaint(strokePaint, hasErr ? cs.error : cs.outline, bw)
-        canvas.drawRoundRect(rect, 4.0f * d, 4.0f * d, strokePaint)
+        canvas.drawRoundRect(rect, 12.0f * d, 12.0f * d, strokePaint)
         canvas.restoreToCount(sc)
         textPaint.setColor(hasErr ? cs.error : cs.onSurfaceVariant)
         NavDrawUtil.drawStartText(canvas, lbl, l + (13.0f * d), boxTop, textPaint)
@@ -3166,8 +3249,20 @@ class DatePickerDialogDelegate implements NodeDelegate:
     var modeToggleRect: RectF = RectF()
     var nodeRef: i32 = -1
 
+    var origSelY: i32 = -1
+    var origSelM: i32 = -1
+    var origSelD: i32 = -1
+    var origEndY: i32 = -1
+    var origEndM: i32 = -1
+    var origEndD: i32 = -1
+    var origDispY: i32 = 2026
+    var origDispM: i32 = 1
+
     var paint: Paint = Paint(Paint.ANTI_ALIAS_FLAG)
     var textPaint: Paint = Paint(Paint.ANTI_ALIAS_FLAG)
+    var actionRipple: RippleState = RippleState(true)
+    var rippleClipPath: Path = Path()
+    var rippleTarget: i32 = 0
     var cachedHeadline: String = "Selected date"
     var cSelY: i32 = -999
     var cSelM: i32 = -999
@@ -3188,6 +3283,74 @@ class DatePickerDialogDelegate implements NodeDelegate:
         self.onDismiss = onDismiss
         paint.setStyle(Paint.Style.FILL)
 
+    fn syncPickerToInput(ctx: KoraContext):
+        val dp = ctx.pool.getDelegate(pickerId) as? DatePickerDelegate
+        if dp == null || inputId < 0 || !ctx.pool.isValid(inputId):
+            return
+        if rangeMode:
+            val rd = ctx.pool.getDelegate(inputId) as? DateRangeInputDelegate
+            if rd != null:
+                rd.setRange(ctx, dp.selYear, dp.selMonth, dp.selDay, dp.rangeEndYear, dp.rangeEndMonth, dp.rangeEndDay)
+        else:
+            val idel = ctx.pool.getDelegate(inputId) as? DateInputDelegate
+            if idel != null && dp.selYear > 0:
+                idel.setDate(ctx, dp.selYear, dp.selMonth, dp.selDay)
+
+    fn syncInputToPicker(ctx: KoraContext):
+        val dp = ctx.pool.getDelegate(pickerId) as? DatePickerDelegate
+        if dp == null || inputId < 0 || !ctx.pool.isValid(inputId):
+            return
+        if rangeMode:
+            val rd = ctx.pool.getDelegate(inputId) as? DateRangeInputDelegate
+            if rd != null && rd.startY > 0 && rd.errorMessage.length() == 0:
+                dp.selYear = rd.startY
+                dp.selMonth = rd.startM
+                dp.selDay = rd.startD
+                dp.rangeEndYear = rd.endY
+                dp.rangeEndMonth = rd.endM
+                dp.rangeEndDay = rd.endD
+                dp.displayYear = rd.startY
+                dp.displayMonth = rd.startM < 1 ? 1 : (rd.startM > 12 ? 12 : rd.startM)
+                dp.yearPickerOpen = false
+                ctx.markDirty(pickerId, NodePool.DF_DRAW)
+        else:
+            val idel = ctx.pool.getDelegate(inputId) as? DateInputDelegate
+            if idel != null && idel.selYear > 0 && idel.errorMessage.length() == 0:
+                dp.selYear = idel.selYear
+                dp.selMonth = idel.selMonth
+                dp.selDay = idel.selDay
+                dp.displayYear = idel.selYear
+                dp.displayMonth = idel.selMonth < 1 ? 1 : (idel.selMonth > 12 ? 12 : idel.selMonth)
+                dp.yearPickerOpen = false
+                ctx.markDirty(pickerId, NodePool.DF_DRAW)
+
+    fn snapshotState(ctx: KoraContext):
+        val dp = ctx.pool.getDelegate(pickerId) as? DatePickerDelegate
+        if dp != null:
+            origSelY = dp.selYear
+            origSelM = dp.selMonth
+            origSelD = dp.selDay
+            origEndY = dp.rangeEndYear
+            origEndM = dp.rangeEndMonth
+            origEndD = dp.rangeEndDay
+            origDispY = dp.displayYear
+            origDispM = dp.displayMonth
+
+    fn restoreSnapshot(ctx: KoraContext):
+        val dp = ctx.pool.getDelegate(pickerId) as? DatePickerDelegate
+        if dp != null:
+            dp.selYear = origSelY
+            dp.selMonth = origSelM
+            dp.selDay = origSelD
+            dp.rangeEndYear = origEndY
+            dp.rangeEndMonth = origEndM
+            dp.rangeEndDay = origEndD
+            dp.displayYear = origDispY
+            dp.displayMonth = origDispM
+            dp.yearPickerOpen = false
+            ctx.markDirty(pickerId, NodePool.DF_DRAW)
+        syncPickerToInput(ctx)
+
     fn syncChildVisibility(ctx: KoraContext):
         val showNow = visible
         if pickerId >= 0 && ctx.pool.isValid(pickerId):
@@ -3205,14 +3368,25 @@ class DatePickerDialogDelegate implements NodeDelegate:
 
     fn setVisible(ctx: KoraContext, show: bool, notifyDismiss: bool):
         val prev = visible
+        if show && !prev && ctx != null:
+            inputMode = false
+            snapshotState(ctx)
+            syncPickerToInput(ctx)
+        elif !show && prev && notifyDismiss && ctx != null:
+            restoreSnapshot(ctx)
         visible = show
+        if !show:
+            downTarget = 0
+            actionRipple.cancel()
         if ctx != null && nodeRef >= 0:
             val ms = NavDrawUtil.motionOrDefault(ctx)
             val cur = ctx.springs.getValue(progHandle, prev ? 1.0f : 0.0f)
             progHandle = ctx.springs.animate(nodeRef, SLOT_PROG, cur, show ? 1.0f : 0.0f, ms.fastEffectsStiffness, ms.fastEffectsDamping)
             if show:
-                ctx.pool.setFlag(nodeRef, NodePool.NF_VISIBLE, true)
+                ctx.pool.setFlag(nodeRef, (NodePool.NF_VISIBLE | NodePool.NF_INTERACTIVE), true)
                 ctx.pool.alpha[nodeRef] = 1.0f
+            else:
+                ctx.pool.setFlag(nodeRef, NodePool.NF_INTERACTIVE, false)
             syncChildVisibility(ctx)
             ctx.requestTick(nodeRef)
             ctx.markDirty(nodeRef, (NodePool.DF_MEASURE | NodePool.DF_LAYOUT | NodePool.DF_DRAW))
@@ -3351,7 +3525,7 @@ class DatePickerDialogDelegate implements NodeDelegate:
         val cardW = NavDrawUtil.clampF((w as f32) - (32.0f * d), 300.0f * d, DatePickerTokenVals.ModalContainerWidth * d)
         val headerH = 120.0f * d
         val footerH = 60.0f * d
-        val bodyH = inputMode ? (104.0f * d) : (392.0f * d)
+        val bodyH = inputMode ? (104.0f * d) : (364.0f * d)
         val cardH = headerH + bodyH + footerH
         val cx = (w as f32) * 0.5f
         val cy = (h as f32) * 0.5f
@@ -3390,40 +3564,56 @@ class DatePickerDialogDelegate implements NodeDelegate:
         textPaint.setColor(ColorArgb.withAlpha(cs.onSurfaceVariant, a))
         NavDrawUtil.drawStartText(canvas, title, cardRect.left + pad, cardRect.top + (28.0f * d), textPaint)
 
-        ctx.typeScale.applyToPaint(textPaint, rangeMode ? ctx.typeScale.titleLarge : ctx.typeScale.headlineLarge, d, ctx.fontScale)
+        ctx.typeScale.applyToPaint(textPaint, rangeMode ? ctx.typeScale.titleLarge : ctx.typeScale.headlineMedium, d, ctx.fontScale)
         textPaint.setColor(ColorArgb.withAlpha(cs.onSurface, a))
         val head = NavDrawUtil.ellipsizeToWidth(headlineText(ctx), cardRect.width() - (pad * 2.0f) - (48.0f * d), textPaint)
         NavDrawUtil.drawStartText(canvas, head, cardRect.left + pad, cardRect.top + (80.0f * d), textPaint)
 
         modeToggleRect.set(cardRect.right - (60.0f * d), cardRect.top + (56.0f * d), cardRect.right - (12.0f * d), cardRect.top + (104.0f * d))
-        if downTarget == 1:
-            paint.setColor(ColorArgb.withAlpha(cs.onSurfaceVariant, 0.10f * a))
-            canvas.drawCircle(modeToggleRect.centerX(), modeToggleRect.centerY(), 20.0f * d, paint)
+        if actionRipple.active && rippleTarget == 1:
+            val rsc = canvas.save()
+            canvas.translate(modeToggleRect.left, modeToggleRect.top)
+            val mw = modeToggleRect.width()
+            val mh = modeToggleRect.height()
+            rippleClipPath.reset()
+            rippleClipPath.addCircle(mw * 0.5f, mh * 0.5f, 20.0f * d, Path.Direction.CW)
+            actionRipple.draw(canvas, mw, mh, d, cs.onSurfaceVariant, rippleClipPath)
+            canvas.restoreToCount(rsc)
         KoraIcons.draw(canvas, inputMode ? Symbol.CALENDAR_TODAY : Symbol.EDIT, false, modeToggleRect.centerX(), modeToggleRect.centerY(), 24.0f * d, ColorArgb.withAlpha(cs.onSurfaceVariant, a))
 
         # Divider below header
-        paint.setColor(ColorArgb.withAlpha(cs.outlineVariant, 0.6f * a))
+        paint.setColor(ColorArgb.withAlpha(cs.outlineVariant, 0.5f * a))
         canvas.drawRect(cardRect.left, cardRect.top + (119.0f * d), cardRect.right, cardRect.top + (120.0f * d), paint)
 
-        # Action bar buttons (Cancel / OK, 48dp touch targets flush right)
-        val btnH = 48.0f * d
-        val btnY = cardRect.bottom - (6.0f * d) - btnH
+        # Action bar buttons (Cancel / OK, 48dp touch targets flush right with pill ripples)
+        val btnH = 40.0f * d
+        val btnY = cardRect.bottom - (10.0f * d) - btnH
         ctx.typeScale.applyToPaint(textPaint, ctx.typeScale.labelLarge, d, ctx.fontScale)
         val okW = textPaint.measureText(confirmLabel) + (24.0f * d)
         val minBtnW = 48.0f * d
         val effOkW = okW > minBtnW ? okW : minBtnW
         confirmRect.set(cardRect.right - (16.0f * d) - effOkW, btnY, cardRect.right - (16.0f * d), btnY + btnH)
-        if downTarget == 2:
-            paint.setColor(ColorArgb.withAlpha(cs.primary, 0.10f * a))
-            canvas.drawRoundRect(confirmRect, btnH * 0.5f, btnH * 0.5f, paint)
+        if actionRipple.active && rippleTarget == 2:
+            val rsc = canvas.save()
+            canvas.translate(confirmRect.left, confirmRect.top)
+            val bw = confirmRect.width()
+            rippleClipPath.reset()
+            rippleClipPath.addRoundRect(0.0f, 0.0f, bw, btnH, btnH * 0.5f, btnH * 0.5f, Path.Direction.CW)
+            actionRipple.draw(canvas, bw, btnH, d, cs.primary, rippleClipPath)
+            canvas.restoreToCount(rsc)
         textPaint.setColor(ColorArgb.withAlpha(cs.primary, a))
         NavDrawUtil.drawCenteredText(canvas, confirmLabel, confirmRect.centerX(), confirmRect.centerY(), textPaint)
         val cancelW = textPaint.measureText(dismissLabel) + (24.0f * d)
         val effCancelW = cancelW > minBtnW ? cancelW : minBtnW
         dismissRect.set(confirmRect.left - (8.0f * d) - effCancelW, btnY, confirmRect.left - (8.0f * d), btnY + btnH)
-        if downTarget == 3:
-            paint.setColor(ColorArgb.withAlpha(cs.primary, 0.10f * a))
-            canvas.drawRoundRect(dismissRect, btnH * 0.5f, btnH * 0.5f, paint)
+        if actionRipple.active && rippleTarget == 3:
+            val rsc = canvas.save()
+            canvas.translate(dismissRect.left, dismissRect.top)
+            val bw = dismissRect.width()
+            rippleClipPath.reset()
+            rippleClipPath.addRoundRect(0.0f, 0.0f, bw, btnH, btnH * 0.5f, btnH * 0.5f, Path.Direction.CW)
+            actionRipple.draw(canvas, bw, btnH, d, cs.primary, rippleClipPath)
+            canvas.restoreToCount(rsc)
         NavDrawUtil.drawCenteredText(canvas, dismissLabel, dismissRect.centerX(), dismissRect.centerY(), textPaint)
 
         canvas.restoreToCount(sc)
@@ -3434,10 +3624,19 @@ class DatePickerDialogDelegate implements NodeDelegate:
         if action == MotionEvent.ACTION_DOWN:
             if modeToggleRect.contains(x, y):
                 downTarget = 1
-            elif confirmRect.contains(x, y):
+                rippleTarget = 1
+                actionRipple.press(x - modeToggleRect.left, y - modeToggleRect.top)
+                ctx.requestTick(nodeId)
+            elif x >= confirmRect.left && x <= confirmRect.right && y >= (confirmRect.top - (4.0f * ctx.density)) && y <= (confirmRect.bottom + (4.0f * ctx.density)):
                 downTarget = 2
-            elif dismissRect.contains(x, y):
+                rippleTarget = 2
+                actionRipple.press(x - confirmRect.left, y - confirmRect.top)
+                ctx.requestTick(nodeId)
+            elif x >= dismissRect.left && x <= dismissRect.right && y >= (dismissRect.top - (4.0f * ctx.density)) && y <= (dismissRect.bottom + (4.0f * ctx.density)):
                 downTarget = 3
+                rippleTarget = 3
+                actionRipple.press(x - dismissRect.left, y - dismissRect.top)
+                ctx.requestTick(nodeId)
             elif !cardRect.contains(x, y):
                 downTarget = 4
             else:
@@ -3446,21 +3645,30 @@ class DatePickerDialogDelegate implements NodeDelegate:
             return true
         elif action == MotionEvent.ACTION_CANCEL:
             downTarget = 0
+            actionRipple.cancel()
+            ctx.requestTick(nodeId)
             ctx.markDirty(nodeId, NodePool.DF_DRAW)
             return true
         elif action == MotionEvent.ACTION_UP:
             val dt = downTarget
             downTarget = 0
+            actionRipple.release()
+            ctx.requestTick(nodeId)
             ctx.markDirty(nodeId, NodePool.DF_DRAW)
             if dt == 1 && modeToggleRect.contains(x, y):
-                inputMode = !inputMode
+                if !inputMode:
+                    syncPickerToInput(ctx)
+                    inputMode = true
+                else:
+                    syncInputToPicker(ctx)
+                    inputMode = false
                 syncChildVisibility(ctx)
                 ctx.markDirty(nodeId, (NodePool.DF_MEASURE | NodePool.DF_LAYOUT | NodePool.DF_DRAW))
                 return true
-            if dt == 2 && confirmRect.contains(x, y):
+            if dt == 2 && x >= confirmRect.left && x <= confirmRect.right && y >= (confirmRect.top - (4.0f * ctx.density)) && y <= (confirmRect.bottom + (4.0f * ctx.density)):
                 commitSelection(ctx)
                 return true
-            if (dt == 3 && dismissRect.contains(x, y)) || (dt == 4 && !cardRect.contains(x, y)):
+            if (dt == 3 && x >= dismissRect.left && x <= dismissRect.right && y >= (dismissRect.top - (4.0f * ctx.density)) && y <= (dismissRect.bottom + (4.0f * ctx.density))) || (dt == 4 && !cardRect.contains(x, y)):
                 setVisible(ctx, false, true)
                 return true
         return true
@@ -3470,16 +3678,21 @@ class DatePickerDialogDelegate implements NodeDelegate:
 
     @kora_frame_hot
     override fn onTick(ctx: KoraContext, nodeId: i32, dtSec: f32) -> bool:
+        val rAlive = actionRipple.step(dtSec)
+        if !rAlive:
+            rippleTarget = 0
         val settled = progHandle < 0 || ctx.springs.isSettled(progHandle)
         if settled:
             progHandle = -1
             if !visible:
                 ctx.pool.setFlag(nodeId, NodePool.NF_VISIBLE, false)
                 ctx.pool.alpha[nodeId] = 0.0f
-            return false
+            return rAlive
         return true
 
     override fn onDetach(ctx: KoraContext, nodeId: i32) -> void:
+        actionRipple.cancel()
+        rippleTarget = 0
         ctx.springs.cancelNode(nodeId)
 
 object DatePickerDialog:
@@ -3503,7 +3716,11 @@ object DatePickerDialog:
         pool.alpha[id] = 0.0f
         pool.setA11y(id, "dialog", title)
         ctx.pushParent(id)
-        del.pickerId = rangeMode ? DatePicker.createRange(ctx, null) : DatePicker.create(ctx, null)
+        del.pickerId = rangeMode ? DatePicker.createRangeEmbedded(ctx, null) : DatePicker.createEmbedded(ctx, null)
+        val dp = pool.getDelegate(del.pickerId) as? DatePickerDelegate
+        if dp != null:
+            val notifyCb: Runnable = || => ctx.markDirty(id, NodePool.DF_DRAW)
+            dp.onChangedNotify = notifyCb
         del.inputId = rangeMode ? DateRangeInput.create(ctx, 1900, 2100, null) : DateInput.create(ctx, "Date", 1900, 2100, null)
         ctx.popParent()
         del.syncChildVisibility(ctx)
@@ -3722,8 +3939,10 @@ class TimePickerDialogDelegate implements NodeDelegate:
             val cur = ctx.springs.getValue(progHandle, prev ? 1.0f : 0.0f)
             progHandle = ctx.springs.animate(nodeRef, SLOT_PROG, cur, show ? 1.0f : 0.0f, ms.fastEffectsStiffness, ms.fastEffectsDamping)
             if show:
-                ctx.pool.setFlag(nodeRef, NodePool.NF_VISIBLE, true)
+                ctx.pool.setFlag(nodeRef, (NodePool.NF_VISIBLE | NodePool.NF_INTERACTIVE), true)
                 ctx.pool.alpha[nodeRef] = 1.0f
+            else:
+                ctx.pool.setFlag(nodeRef, NodePool.NF_INTERACTIVE, false)
             # Backing TimePicker stays hidden so only our cohesive MD3e dialog card renders (zero double card / purple clash / saveLayerAlpha).
             if pickerId >= 0 && ctx.pool.isValid(pickerId):
                 ctx.pool.setFlag(pickerId, NodePool.NF_VISIBLE, false)
@@ -4612,10 +4831,11 @@ class SearchViewDelegate implements NodeDelegate:
             val cur = ctx.springs.getValue(openHandle, prev ? 1.0f : 0.0f)
             openHandle = ctx.springs.animate(nodeRef, SLOT_OPEN, cur, show ? 1.0f : 0.0f, ms.defaultSpatialStiffness, ms.defaultSpatialDamping)
             if show:
-                ctx.pool.setFlag(nodeRef, NodePool.NF_VISIBLE, true)
+                ctx.pool.setFlag(nodeRef, (NodePool.NF_VISIBLE | NodePool.NF_INTERACTIVE), true)
                 ctx.pool.alpha[nodeRef] = 1.0f
                 ensureInputIsland(ctx)
             else:
+                ctx.pool.setFlag(nodeRef, NodePool.NF_INTERACTIVE, false)
                 removeInputIsland(ctx)
             ctx.requestTick(nodeRef)
             ctx.markDirty(nodeRef, (NodePool.DF_MEASURE | NodePool.DF_LAYOUT | NodePool.DF_DRAW))

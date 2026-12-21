@@ -1511,13 +1511,16 @@ class CarouselDelegate implements NodeDelegate:
                     titlePaint.setColor(ColorArgb.withAlpha(fgCol, safeA))
                     val tfm = titlePaint.getFontMetrics()
                     val titleY = cardH - ctx.dp(item.subtitle.length() > 0 ? 34.0f : 18.0f)
-                    canvas.drawText(item.title, tx, titleY - ((tfm.ascent + tfm.descent) * 0.5f), titlePaint)
+                    val textMaxW = itemW - ctx.dp(32.0f)
+                    val safeTitle = NavDrawUtil.ellipsizeToWidth(item.title, textMaxW, titlePaint)
+                    canvas.drawText(safeTitle, tx, titleY - ((tfm.ascent + tfm.descent) * 0.5f), titlePaint)
                     if item.subtitle.length() > 0:
                         ctx.typeScale.applyToPaint(subPaint, ctx.typeScale.bodySmall, d, fs)
                         subPaint.setTextAlign(Paint.Align.LEFT)
                         subPaint.setColor(ColorArgb.withAlpha(fgCol, safeA * 0.78f))
                         val sfm = subPaint.getFontMetrics()
-                        canvas.drawText(item.subtitle, tx, cardH - ctx.dp(16.0f) - ((sfm.ascent + sfm.descent) * 0.5f), subPaint)
+                        val safeSub = NavDrawUtil.ellipsizeToWidth(item.subtitle, textMaxW, subPaint)
+                        canvas.drawText(safeSub, tx, cardH - ctx.dp(16.0f) - ((sfm.ascent + sfm.descent) * 0.5f), subPaint)
 
                 canvas.restoreToCount(sc)
             i = i + 1
@@ -1599,7 +1602,16 @@ class CarouselDelegate implements NodeDelegate:
             val absDx = dxTotal < 0.0f ? -dxTotal : dxTotal
             val absDy = dyTotal < 0.0f ? -dyTotal : dyTotal
             if axisLocked == 0:
-                if absDy > touchSlopPx && absDy >= absDx:
+                if absDx > (touchSlopPx * 0.5f) && absDx >= (absDy * 0.75f):
+                    axisLocked = 1
+                    hasDragged = true
+                    if hv != null:
+                        val p: ViewParent = hv.getParent()
+                        if p != null:
+                            p.requestDisallowInterceptTouchEvent(true)
+                    val effDx = dxTotal > 0.0f ? (dxTotal - (touchSlopPx * 0.5f)) : (dxTotal + (touchSlopPx * 0.5f))
+                    dragRawPx = dragStartPx - effDx
+                elif absDy > touchSlopPx && absDy > (absDx * 1.35f):
                     axisLocked = 2
                     dragging = false
                     velEst.reset()
@@ -1611,17 +1623,11 @@ class CarouselDelegate implements NodeDelegate:
                     if wasAnimatingOnDown && cachedStepPx > 1.0f:
                         startSnapTo(ctx, nid, Math.round((scrollPx / cachedStepPx) as f64) as i32, 0.0f)
                     return false
-                if absDx > touchSlopPx && absDx > (absDy * 1.1f):
-                    axisLocked = 1
-                    hasDragged = true
-                    if hv != null:
-                        val p: ViewParent = hv.getParent()
-                        if p != null:
-                            p.requestDisallowInterceptTouchEvent(true)
-                    val effDx = dxTotal > 0.0f ? (dxTotal - touchSlopPx) : (dxTotal + touchSlopPx)
-                    dragRawPx = dragStartPx - effDx
                 else:
-                    return false
+                    # Retain gesture ownership until horizontal vs vertical intent is clear.
+                    lastRawX = rawX
+                    velEst.add(rawX, nowNs)
+                    return true
             else:
                 val dx = rawX - lastRawX
                 dragRawPx = dragRawPx - dx
@@ -1694,7 +1700,17 @@ class CarouselDelegate implements NodeDelegate:
             else:
                 val hPx = ctx.pool.h[nid] > 0.0f ? ctx.pool.h[nid] : ctx.dp(heightDp)
                 val cardH = hPx - (showDots ? ctx.dp(20.0f) : 0.0f)
-                if y >= 0.0f && y <= cardH:
+                if showDots && n > 1 && y > cardH:
+                    val wPx = ctx.pool.w[nid] > 0.0f ? ctx.pool.w[nid] : lastLayoutW
+                    val dotH = ctx.dp(6.0f)
+                    val dotGap = ctx.dp(6.0f)
+                    val activeW = ctx.dp(20.0f)
+                    val totalDotsW = (activeW + ((n - 1) as f32) * dotH) + (((n - 1) as f32) * dotGap)
+                    val dotsL = (wPx - totalDotsW) * 0.5f
+                    if totalDotsW > 1.0f:
+                        val dotPage = Math.floor((((x - dotsL) / totalDotsW) * (n as f32)) as f64) as i32
+                        scrollToPage(dotPage, true)
+                elif y >= 0.0f && y <= cardH:
                     val focalLeft = useKeylines ? (mode == 2 ? klLeft[2] : klLeft[1]) : cachedPadPx
                     val focalRight = focalLeft + cachedLargeW
                     if x < focalLeft && state.currentPage > 0:

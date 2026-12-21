@@ -24,6 +24,12 @@
     <td align="center"><img src="docs/screenshots/adaptive.png" width="210" alt="Adaptive"/><br/><sub><b>Adaptive Layout</b></sub></td>
   </tr>
   <tr>
+    <td align="center"><img src="docs/screenshots/overflow.png" width="210" alt="Overflow Menu"/><br/><sub><b>Segmented Overflow Menu</b></sub></td>
+    <td align="center"><img src="docs/screenshots/carousel.png" width="210" alt="Carousel"/><br/><sub><b>Centered Hero & Multi-Browse</b></sub></td>
+    <td align="center"><img src="docs/screenshots/date_picker.png" width="210" alt="Date Picker"/><br/><sub><b>Date Picker + Year Grid</b></sub></td>
+    <td align="center"><img src="docs/screenshots/date_dialog.png" width="210" alt="Date Dialog"/><br/><sub><b>Date Picker Dialog</b></sub></td>
+  </tr>
+  <tr>
     <td align="center"><img src="docs/screenshots/examples_settings.png" width="210" alt="Examples Settings"/><br/><sub><b>Settings + Plugin Card</b></sub></td>
     <td align="center"><img src="docs/screenshots/about_plugin.png" width="210" alt="About Kora"/><br/><sub><b>About + Live Wasm Stats</b></sub></td>
     <td align="center"><img src="docs/screenshots/preview_banner.png" width="210" alt="Preview Banner"/><br/><sub><b>@kora_preview (.kora)</b></sub></td>
@@ -33,16 +39,16 @@
 
 ---
 
-## Релизные артефакты (`v1.1.0`)
+## Релизные артефакты (`v1.0.0`)
 
-Готовые бинарники лежат в разделе **[Releases](https://github.com/OwnerTS/kora/releases/tag/v1.1.0)**:
+Готовые бинарники лежат в разделе **[Releases](https://github.com/OwnerTS/kora/releases/tag/v1.0.0)**:
 
 | Файл | Размер | Назначение | SHA-256 |
 | :--- | ---: | :--- | :--- |
-| [`kora_plugin.wasm`](https://github.com/OwnerTS/kora/releases/download/v1.1.0/kora_plugin.wasm) | `202,242 B` | Wasm Component Model плагин компилятора (ABI `1`, `.kora` DSL, `KORA001`–`KORA007`, превью, error-boundaries, отчёты) | `ae5ecaf1ecb554730531120d63825a03669838c58021adfb86c768c56cc43c8e` |
-| [`kora_embed.dex`](https://github.com/OwnerTS/kora/releases/download/v1.1.0/kora_embed.dex) | `1,404,516 B` | Универсальный runtime-DEX фреймворка (`468` классов, без `KoraExteraAdapter`, для `bundle` в APK или плагинов) | `804a886aea033ce6b7564cf202c8905bc75ee928665f893fb2c78e64d1930c54` |
-| [`kora_extera_smoke.dex`](https://github.com/OwnerTS/kora/releases/download/v1.1.0/kora_extera_smoke.dex) | `1,405,460 B` | Runtime-DEX с опциональным мостом `kora.host.KoraExteraAdapter` (`469` классов, без лока на exteraGram) | `c743c6f0bca281b2021028f5794ba87c9877713d3cb387c8d9bae3b91675cc36` |
-| [`kora_catalog.apk`](https://github.com/OwnerTS/kora/releases/download/v1.1.0/kora_catalog.apk) | `1,552,735 B` | Готовое демо-приложение Kora Material 3 Catalog (1 DEX, `588` классов, подпись v2 ECDSA P-256, 5 `Preview_*` Activity) | `0fd911f5868a7aed85794cdab71092b66b405dabb81bcdf3e4f326e249078cff` |
+| [`kora_plugin.wasm`](https://github.com/OwnerTS/kora/releases/download/v1.0.0/kora_plugin.wasm) | `202,242 B` | Wasm Component Model плагин компилятора (ABI `1`, `.kora` DSL, `KORA001`–`KORA007`, превью, error-boundaries, отчёты) | `2fe0c1f816c7b1fd3d368d265761cffa63ba1dd866a451e4c0c697e8cb702804` |
+| [`kora_embed.dex`](https://github.com/OwnerTS/kora/releases/download/v1.0.0/kora_embed.dex) | `1,417,620 B` | Универсальный runtime-DEX фреймворка (`469` классов, без `KoraExteraAdapter`, для `bundle` в APK или плагинов) | `e9d935a30bd89845b3553b8aef7571540a39e6f68a49c1b9d45c869723a32740` |
+| [`kora_extera_smoke.dex`](https://github.com/OwnerTS/kora/releases/download/v1.0.0/kora_extera_smoke.dex) | `1,418,564 B` | Runtime-DEX с опциональным мостом `kora.host.KoraExteraAdapter` (`470` классов, без лока на exteraGram) | `5c4d952c305b94ce22bff5a3fa696368dc372b104e4ec655efd75c5625e117b3` |
+| [`kora_catalog.apk`](https://github.com/OwnerTS/kora/releases/download/v1.0.0/kora_catalog.apk) | `1,565,023 B` | Готовое демо-приложение Kora Material 3 Catalog (1 DEX, `589` классов, подпись v2 ECDSA P-256, 5 `Preview_*` Activity) | `e2f370a772af070b9c1d0584a10852d5568f7a933f6d5e52a85e1184b62add25` |
 
 ---
 
@@ -58,10 +64,10 @@ mkdir -p my-kora-app/src my-kora-app/libs
 cd my-kora-app
 
 curl -fsSL -o libs/kora_plugin.wasm \
-  https://github.com/OwnerTS/kora/releases/download/v1.1.0/kora_plugin.wasm
+  https://github.com/OwnerTS/kora/releases/download/v1.0.0/kora_plugin.wasm
 
 curl -fsSL -o libs/kora_embed.dex \
-  https://github.com/OwnerTS/kora/releases/download/v1.1.0/kora_embed.dex
+  https://github.com/OwnerTS/kora/releases/download/v1.0.0/kora_embed.dex
 ```
 
 **Windows (PowerShell):**
@@ -70,13 +76,13 @@ New-Item -ItemType Directory -Force my-kora-app\src, my-kora-app\libs | Out-Null
 Set-Location my-kora-app
 
 Invoke-WebRequest -OutFile libs\kora_plugin.wasm `
-  https://github.com/OwnerTS/kora/releases/download/v1.1.0/kora_plugin.wasm
+  https://github.com/OwnerTS/kora/releases/download/v1.0.0/kora_plugin.wasm
 
 Invoke-WebRequest -OutFile libs\kora_embed.dex `
-  https://github.com/OwnerTS/kora/releases/download/v1.1.0/kora_embed.dex
+  https://github.com/OwnerTS/kora/releases/download/v1.0.0/kora_embed.dex
 ```
 
-> Можно заменить `v1.1.0` на `latest/download`, чтобы всегда тянуть свежий релиз. Проверить плагин можно командой: `manda plugin inspect libs/kora_plugin.wasm`.
+> Можно заменить `v1.0.0` на `latest/download`, чтобы всегда тянуть свежий релиз. Проверить плагин можно командой: `manda plugin inspect libs/kora_plugin.wasm`.
 
 ### 2. Настройте `manda.kdl`
 
@@ -233,16 +239,16 @@ cd ..
 
 # Собрать каталог-APK
 cd catalog
-manda apk --no-incremental --allow-unused-imports -o ../dist/kora_catalog.apk
+manda apk -o ../dist/kora_catalog.apk
 ```
 
 Для подключения клонированного Kora в свой проект одним DEX укажите `sources "src" "vendor/kora/src"` в `manda.kdl` (при необходимости исключите `vendor/kora/src/host/extera_adapter.manda`).
 
-> **Важно:** при сборке проектов с Kora не передавайте `--shrink` / `--minify` / `--opt-size`. Для `MainActivity` с `@kora_preview` используйте `--no-incremental --allow-unused-imports`.
+> **Важно:** при сборке проектов с Kora не передавайте `--shrink` / `--minify` / `--opt-size`. Начиная с `v1.0.0`, `Preview_*` использует `android.os.Bundle` напрямую — отдельные неиспользуемые импорты `Activity`/`Bundle` и `--allow-unused-imports` больше не нужны.
 
 ---
 
-## Возможности `kora_plugin.wasm` (`v1.1.0`)
+## Возможности `kora_plugin.wasm` (`v1.0.0`)
 
 | Фаза | Что делает |
 | :--- | :--- |

@@ -90,7 +90,7 @@ pub fn describe_cbor() -> Vec<u8> {
     cbor_str_array(&mut out, &["map-foreign", "frontend", "check", "lower", "pack"]);
     // len 7
     cbor_kv_uint(&mut out, "abi_ver", 1);
-    cbor_kv_str(&mut out, "version", "1.1.0");
+    cbor_kv_str(&mut out, "version", "1.0.0");
     // len 8
     cbor_str(&mut out, "provides");
     cbor_str_array(
@@ -267,7 +267,7 @@ fn run_frontend(
                     r#"class {cls_name} extends {base_cls}:
     var __kora_ctx: KoraContext = null
 
-    override fn onCreate(savedInstanceState: Bundle):
+    override fn onCreate(savedInstanceState: android.os.Bundle):
         super.onCreate(savedInstanceState)
         val __pwin = self.getWindow()
         if __pwin != null:
@@ -1391,7 +1391,7 @@ mod tests {
         let v = decode(&bytes).unwrap();
         assert_eq!(v.get_u64("abi_ver"), Some(1));
         assert_eq!(v.get_str("name"), Some("kora"));
-        assert_eq!(v.get_str("version"), Some("1.1.0"));
+        assert_eq!(v.get_str("version"), Some("1.0.0"));
         assert_eq!(v.get_array("phases").unwrap().len(), 5);
         assert_eq!(v.get_array("attrs").unwrap().len(), 7);
         assert_eq!(v.get_array("file_exts").unwrap()[0].as_str(), Some(".kora"));

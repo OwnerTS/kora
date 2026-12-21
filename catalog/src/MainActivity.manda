@@ -2,10 +2,8 @@ package kora.catalog
 
 import:
     android:
-        app.Activity
         content.Context
         graphics: Canvas, LinearGradient, Paint, RectF, Shader
-        os.Bundle
         view:
             MotionEvent
             inputmethod.InputMethodManager
@@ -480,7 +478,7 @@ class RootShellDelegate implements NodeDelegate:
         if activity.menuScrimId >= 0 && p.hasFlag(activity.menuScrimId, NodePool.NF_VISIBLE):
             Md3eStyle.measureChild(ctx, activity.menuScrimId, WidthBounds.exact(w), HeightBounds.exact(h))
         if activity.overflowMenuId >= 0 && p.hasFlag(activity.overflowMenuId, NodePool.NF_VISIBLE):
-            Md3eStyle.measureChild(ctx, activity.overflowMenuId, WidthBounds.atMost(ctx.dp(240.0f) as i32), HeightBounds.atMost(ctx.dp(320.0f) as i32))
+            Md3eStyle.measureChild(ctx, activity.overflowMenuId, WidthBounds.atMost(ctx.dp(248.0f) as i32), HeightBounds.atMost(ctx.dp(360.0f) as i32))
         if activity.themeSheetId >= 0 && p.hasFlag(activity.themeSheetId, NodePool.NF_VISIBLE):
             Md3eStyle.measureChild(ctx, activity.themeSheetId, WidthBounds.exact(w), HeightBounds.exact(h))
         if activity.aboutDialogId >= 0 && p.hasFlag(activity.aboutDialogId, NodePool.NF_VISIBLE):
@@ -588,7 +586,7 @@ fn AdaptiveHeaderPreview() -> i32:
 @kora_error_boundary
 @kora_preview(name = "Plugin Status Preview")
 fn PluginStatusPreview() -> i32:
-    return KoraPluginStatusCard("Kora Compiler Plugin", "Wasm Component v1.1.0", "5 phases · 7 attrs · KORA001–KORA007")
+    return KoraPluginStatusCard("Kora Compiler Plugin", "Wasm Component v1.0.0", "5 phases · 7 attrs · KORA001–KORA007")
 
 @kora_component
 @kora_error_boundary
@@ -858,13 +856,14 @@ class MainActivity extends KoraActivity:
         menuScrimId = p.alloc(NodePool.NK_CUSTOM)
         p.setDelegate(menuScrimId, MenuDismissLayerDelegate(self))
         p.setFlag(menuScrimId, NodePool.NF_VISIBLE, false)
+        p.setFlag(menuScrimId, (NodePool.NF_INTERACTIVE | NodePool.NF_CLICKABLE | NodePool.NF_ENABLED), true)
         p.appendChild(rootId, menuScrimId)
 
         val moreItems = ArrayList()
         moreItems.add(KoraMenuItem.of(0, "About Kora", Symbol.INFO, 0))
         moreItems.add(KoraMenuItem.of(1, "Toggle FPS overlay", Symbol.SPEED, 0))
         moreItems.add(KoraMenuItem.of(2, "Reset theme", Symbol.REFRESH, 1))
-        overflowMenuId = KoraMenu.create(ctx, moreItems, KoraMenu.STANDARD, false, CatalogOverflowMenuListener(self))
+        overflowMenuId = KoraMenu.create(ctx, moreItems, KoraMenu.SEGMENTED, false, CatalogOverflowMenuListener(self))
 
         val sheetBody = BuildThemePickerBody(ctx, self)
         themeSheetId = ModalBottomSheet.create(ctx, sheetBody, 0.82f, 0.94f, null)
@@ -1243,7 +1242,7 @@ class MainActivity extends KoraActivity:
                     hots += parseReportStat(s, "h")
         catch e:
             pass
-        val statsLine = comps > 0 || draws > 0 ? f"\n\nWasm plugin v1.1.0:\n{comps} components · {prevs} previews · {bounds} error guards\n{states} states · {draws} draw · {meas} measure · {hots} hot hooks" : ""
+        val statsLine = comps > 0 || draws > 0 ? f"\n\nWasm plugin v1.0.0:\n{comps} components · {prevs} previews · {bounds} error guards\n{states} states · {draws} draw · {meas} measure · {hots} hot hooks" : ""
         return "Explore Material 3 Expressive components, dynamic color, spring motion, rounded icons, and adaptive layouts built with Kora." + statsLine
 
     fn showAboutDialog() -> void:

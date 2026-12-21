@@ -21,7 +21,7 @@ import:
         gfx: KoraIcons, RenderEffects, RippleState, Symbol
         motion.DecayMath
         text.TextLayoutCache
-        tokens: ColorArgb, DatePickerTokenVals, DialogTokenVals, ElevationTokenVals, MenuTokenVals, ScrollbarTokenVals, SheetTokenVals, SnackbarTokenVals, TimePickerTokenVals, TooltipTokenVals
+        tokens: ColorArgb, DatePickerTokenVals, DialogTokenVals, ElevationTokenVals, ScrollbarTokenVals, SheetTokenVals, SnackbarTokenVals, TimePickerTokenVals, TooltipTokenVals
 
 # Callback interfaces specific to kora.md3e overlays & pickers.
 interface DateSelectCallback:
@@ -825,6 +825,7 @@ class AlertDialogDelegate implements NodeDelegate:
     var confirmRect: RectF = RectF()
     var dismissRect: RectF = RectF()
     var pressedBtn: i32 = 0
+    var rippleBtn: i32 = 0
     var nodeRef: i32 = -1
     var downX: f32 = 0.0f
     var downY: f32 = 0.0f
@@ -989,10 +990,14 @@ class AlertDialogDelegate implements NodeDelegate:
             val rawCW = textPaint.measureText(confirmLabel) + (24.0f * d)
             val cW = rawCW > (48.0f * d) ? rawCW : (48.0f * d)
             confirmRect.set(cardRect.right - pad - cW, btnY, cardRect.right - pad, btnY + btnVisualH)
-            if ripple.active && pressedBtn == 1:
+            if ripple.active && rippleBtn == 1:
+                val rsc = canvas.save()
+                canvas.translate(confirmRect.left, confirmRect.top)
+                val bw = confirmRect.width()
                 clipPath.reset()
-                clipPath.addRoundRect(confirmRect, btnVisualH * 0.5f, btnVisualH * 0.5f, Path.Direction.CW)
-                ripple.draw(canvas, w, h, d, cs.primary, clipPath)
+                clipPath.addRoundRect(0.0f, 0.0f, bw, btnVisualH, btnVisualH * 0.5f, btnVisualH * 0.5f, Path.Direction.CW)
+                ripple.draw(canvas, bw, btnVisualH, d, cs.primary, clipPath)
+                canvas.restoreToCount(rsc)
             textPaint.setColor(ColorArgb.withAlpha(cs.primary, a))
             NavDrawUtil.drawCenteredText(canvas, confirmLabel, confirmRect.centerX(), confirmRect.centerY(), textPaint)
         else:
@@ -1003,10 +1008,14 @@ class AlertDialogDelegate implements NodeDelegate:
             val dW = rawDW > (48.0f * d) ? rawDW : (48.0f * d)
             val dRight = confirmLabel.length() > 0 ? (confirmRect.left - (8.0f * d)) : (cardRect.right - pad)
             dismissRect.set(dRight - dW, btnY, dRight, btnY + btnVisualH)
-            if ripple.active && pressedBtn == 2:
+            if ripple.active && rippleBtn == 2:
+                val rsc = canvas.save()
+                canvas.translate(dismissRect.left, dismissRect.top)
+                val bw = dismissRect.width()
                 clipPath.reset()
-                clipPath.addRoundRect(dismissRect, btnVisualH * 0.5f, btnVisualH * 0.5f, Path.Direction.CW)
-                ripple.draw(canvas, w, h, d, cs.primary, clipPath)
+                clipPath.addRoundRect(0.0f, 0.0f, bw, btnVisualH, btnVisualH * 0.5f, btnVisualH * 0.5f, Path.Direction.CW)
+                ripple.draw(canvas, bw, btnVisualH, d, cs.primary, clipPath)
+                canvas.restoreToCount(rsc)
             textPaint.setColor(ColorArgb.withAlpha(cs.primary, a))
             NavDrawUtil.drawCenteredText(canvas, dismissLabel, dismissRect.centerX(), dismissRect.centerY(), textPaint)
         else:
@@ -1027,11 +1036,13 @@ class AlertDialogDelegate implements NodeDelegate:
             moved = false
             if confirmLabel.length() > 0 && hitExpandedBtn(confirmRect, x, y, hitPadY):
                 pressedBtn = 1
-                ripple.press(x, y)
+                rippleBtn = 1
+                ripple.press(x - confirmRect.left, y - confirmRect.top)
                 ctx.requestTick(nodeId)
             elif dismissLabel.length() > 0 && hitExpandedBtn(dismissRect, x, y, hitPadY):
                 pressedBtn = 2
-                ripple.press(x, y)
+                rippleBtn = 2
+                ripple.press(x - dismissRect.left, y - dismissRect.top)
                 ctx.requestTick(nodeId)
             else:
                 pressedBtn = 0
@@ -1070,6 +1081,8 @@ class AlertDialogDelegate implements NodeDelegate:
     @kora_frame_hot
     override fn onTick(ctx: KoraContext, nodeId: i32, dtSec: f32) -> bool:
         val rA = ripple.step(dtSec)
+        if !rA:
+            rippleBtn = 0
         val settled = ctx.springs.isSettled(progHandle) && ctx.springs.isSettled(alphaHandle)
         if settled && !visible:
             ctx.pool.setFlag(nodeId, NodePool.NF_VISIBLE, false)
@@ -1078,6 +1091,8 @@ class AlertDialogDelegate implements NodeDelegate:
         return rA || !settled
 
     override fn onDetach(ctx: KoraContext, nodeId: i32) -> void:
+        ripple.cancel()
+        rippleBtn = 0
         ctx.springs.cancelNode(nodeId)
 
 object AlertDialog:
@@ -1399,6 +1414,11 @@ class KoraMenuDelegate implements NodeDelegate:
     var downY: f32 = 0.0f
     var moved: bool = false
     var pressedIndex: i32 = -1
+    var rippleIndex: i32 = -1
+    var pressRowX: f32 = 0.0f
+    var pressRowY: f32 = 0.0f
+    var pressRowW: f32 = 0.0f
+    var pressRowH: f32 = 0.0f
     var ripple: RippleState = RippleState(true)
 
     var paint: Paint = Paint(Paint.ANTI_ALIAS_FLAG)
@@ -1424,6 +1444,7 @@ class KoraMenuDelegate implements NodeDelegate:
         pressedIndex = -1
         if !show:
             activeSubmenuParent = null
+            rippleIndex = -1
             ripple.cancel()
         if ctx != null && nodeRef >= 0:
             val ms = NavDrawUtil.motionOrDefault(ctx)
@@ -1439,10 +1460,10 @@ class KoraMenuDelegate implements NodeDelegate:
             ctx.requestTick(nodeRef)
             ctx.markDirty(nodeRef, (NodePool.DF_MEASURE | NodePool.DF_DRAW))
 
-    fn itemHeightDp() -> f32 = variant == VARIANT_SEGMENTED ? MenuTokenVals.SegmentedItem : 48.0f
-    fn vertPadDp() -> f32 = variant == VARIANT_SEGMENTED ? 4.0f : 8.0f
+    fn itemHeightDp() -> f32 = variant == VARIANT_SEGMENTED ? 46.0f : 48.0f
+    fn vertPadDp() -> f32 = variant == VARIANT_SEGMENTED ? 6.0f : 8.0f
     fn itemGapDp() -> f32 = variant == VARIANT_SEGMENTED ? 2.0f : 0.0f
-    fn groupGapDp() -> f32 = variant == VARIANT_SEGMENTED ? 6.0f : 9.0f
+    fn groupGapDp() -> f32 = variant == VARIANT_SEGMENTED ? 6.0f : 8.0f
 
     fn setRoundRadii(tl: f32, tr: f32, br: f32, bl: f32):
         radii[0] = tl
@@ -1472,6 +1493,28 @@ class KoraMenuDelegate implements NodeDelegate:
                 total = total + (itemHeightDp() * d)
         return total
 
+    fn itemTopAt(targetIdx: i32, d: f32) -> f32:
+        var cy = vertPadDp() * d
+        if targetIdx == -2:
+            return cy
+        if activeSubmenuParent != null:
+            cy = cy + (48.0f * d)
+        val list = activeList()
+        val n = list.size()
+        var prevGroup = -999
+        for i in 0..n:
+            val it = list.get(i) as KoraMenuItem
+            if it != null:
+                if prevGroup != -999 && it.groupIndex != prevGroup:
+                    cy = cy + (groupGapDp() * d)
+                elif prevGroup != -999:
+                    cy = cy + (itemGapDp() * d)
+                prevGroup = it.groupIndex
+                if i == targetIdx:
+                    return cy
+                cy = cy + (itemHeightDp() * d)
+        return vertPadDp() * d
+
     fn itemIndexAt(y: f32, d: f32) -> i32:
         var cy = vertPadDp() * d
         if activeSubmenuParent != null:
@@ -1499,9 +1542,23 @@ class KoraMenuDelegate implements NodeDelegate:
     override fn onMeasure(ctx: KoraContext, nodeId: i32, wBounds: WidthBounds, hBounds: HeightBounds) -> Size2i:
         nodeRef = nodeId
         val d = ctx.density
-        val prefW = (240.0f * d) as i32
+        ctx.typeScale.applyToPaint(textPaint, ctx.typeScale.labelLarge, d, ctx.fontScale)
+        var maxLabelW = 0.0f
+        val list = activeList()
+        val n = list.size()
+        for i in 0..n:
+            val it = list.get(i) as KoraMenuItem
+            if it != null:
+                val lw = textPaint.measureText(it.label)
+                val extra = ((it.leadingIcon >= 0 || it.checked) ? 52.0f : 20.0f) + ((it.trailingIcon >= 0 || it.trailingText.length() > 0 || (it.submenu != null && it.submenu.size() > 0)) ? 44.0f : 20.0f)
+                val cand = lw + (extra * d)
+                if cand > maxLabelW:
+                    maxLabelW = cand
+        val minW = 200.0f * d
+        val maxW = 264.0f * d
+        val prefW = (maxLabelW < minW ? minW : (maxLabelW > maxW ? maxW : maxLabelW)) as i32
         val w = wBounds.hasMax() ? (prefW < wBounds.max ? prefW : wBounds.max) : prefW
-        val h = computeHeightPx(d) as i32
+        val h = Math.ceil(computeHeightPx(d) as f64) as i32
         return Size2i(wBounds.constrain(w), hBounds.constrain(h))
 
     override fn onLayout(ctx: KoraContext, nodeId: i32, w: i32, h: i32) -> void:
@@ -1518,7 +1575,7 @@ class KoraMenuDelegate implements NodeDelegate:
         val s = 0.92f + (0.08f * p)
         canvas.scale(s, s, w, 0.0f)
 
-        val outerR = (variant == VARIANT_SEGMENTED ? MenuTokenVals.SegmentedContainerShape : 12.0f) * d
+        val outerR = (variant == VARIANT_SEGMENTED ? 20.0f : 16.0f) * d
         val baseBg = variant == VARIANT_VIBRANT ? cs.tertiaryContainer : cs.surfaceContainer
         val baseFg = variant == VARIANT_VIBRANT ? cs.onTertiaryContainer : cs.onSurface
         val baseIcon = variant == VARIANT_VIBRANT ? cs.onTertiaryContainer : cs.onSurfaceVariant
@@ -1527,9 +1584,9 @@ class KoraMenuDelegate implements NodeDelegate:
         val surfLum = (((cs.surfaceContainer >>> 16) & 0xFF) + ((cs.surfaceContainer >>> 8) & 0xFF) + (cs.surfaceContainer & 0xFF))
         val segRowBg = surfLum > 384 ? cs.surfaceContainerLowest : cs.surfaceContainerHigh
 
-        # Unified elevated container card for ALL variants (fixes detached clipped pills in SEGMENTED!)
+        # Unified elevated container card for ALL variants
         rect.set(0.0f, 0.0f, w, h)
-        OverlayTreeUtil.drawSoftShadow(canvas, rect, outerR, MenuTokenVals.ContainerElevation, d, cs.scrim, a, paint)
+        OverlayTreeUtil.drawSoftShadow(canvas, rect, outerR, 6.0f, d, cs.scrim, a, paint)
         paint.setColor(ColorArgb.withAlpha(baseBg, a))
         canvas.drawRoundRect(rect, outerR, outerR, paint)
 
@@ -1537,15 +1594,21 @@ class KoraMenuDelegate implements NodeDelegate:
         ctx.typeScale.applyToPaint(textPaint, ctx.typeScale.labelLarge, d, ctx.fontScale)
 
         if activeSubmenuParent != null:
-            val padX = variant == VARIANT_SEGMENTED ? (4.0f * d) : (4.0f * d)
-            rect.set(padX, cy, w - padX, cy + (44.0f * d))
+            val padX = 6.0f * d
+            val bRowH = 44.0f * d
+            val bRowW = w - (padX * 2.0f)
+            rect.set(padX, cy, padX + bRowW, cy + bRowH)
             if variant == VARIANT_SEGMENTED:
                 paint.setColor(ColorArgb.withAlpha(segRowBg, a))
-                canvas.drawRoundRect(rect, 12.0f * d, 12.0f * d, paint)
-            if ripple.active && pressedIndex == -2:
+                canvas.drawRoundRect(rect, 14.0f * d, 14.0f * d, paint)
+            if ripple.active && rippleIndex == -2:
+                val rsc = canvas.save()
+                canvas.translate(padX, cy)
+                rect.set(0.0f, 0.0f, bRowW, bRowH)
                 clipPath.reset()
-                clipPath.addRoundRect(rect, 10.0f * d, 10.0f * d, Path.Direction.CW)
-                ripple.draw(canvas, w, h, d, baseFg, clipPath)
+                clipPath.addRoundRect(rect, 12.0f * d, 12.0f * d, Path.Direction.CW)
+                ripple.draw(canvas, bRowW, bRowH, d, baseFg, clipPath)
+                canvas.restoreToCount(rsc)
             KoraIcons.draw(canvas, Symbol.ARROW_BACK, false, 26.0f * d, cy + (22.0f * d), 20.0f * d, ColorArgb.withAlpha(baseFg, a))
             textPaint.setColor(ColorArgb.withAlpha(baseFg, a))
             NavDrawUtil.drawStartText(canvas, activeSubmenuParent.label, 48.0f * d, cy + (22.0f * d), textPaint)
@@ -1560,9 +1623,9 @@ class KoraMenuDelegate implements NodeDelegate:
                 if prevGroup != -999 && it.groupIndex != prevGroup:
                     val gGap = groupGapDp() * d
                     if variant != VARIANT_SEGMENTED:
-                        paint.setColor(ColorArgb.withAlpha(cs.outlineVariant, 0.55f * a))
+                        paint.setColor(ColorArgb.withAlpha(cs.outlineVariant, 0.38f * a))
                         val divY = cy + (gGap * 0.5f)
-                        canvas.drawRect(12.0f * d, divY - (0.5f * d), w - (12.0f * d), divY + (0.5f * d), paint)
+                        canvas.drawRect(16.0f * d, divY - (0.5f * d), w - (16.0f * d), divY + (0.5f * d), paint)
                     cy = cy + gGap
                 elif prevGroup != -999:
                     cy = cy + (itemGapDp() * d)
@@ -1580,69 +1643,63 @@ class KoraMenuDelegate implements NodeDelegate:
 
                 prevGroup = it.groupIndex
                 val ih = itemHeightDp() * d
-                val padX = variant == VARIANT_SEGMENTED ? (4.0f * d) : 0.0f
+                val padX = variant == VARIANT_SEGMENTED ? (6.0f * d) : (4.0f * d)
+                val rowW = w - (padX * 2.0f)
                 val rowTop = cy
                 val rowBot = cy + ih
-                rect.set(padX, rowTop, w - padX, rowBot)
+                val topR = (variant == VARIANT_SEGMENTED ? (it.checked ? 20.0f : (isFirstInGroup ? 14.0f : 4.0f)) : (it.checked ? 12.0f : 10.0f)) * d
+                val botR = (variant == VARIANT_SEGMENTED ? (it.checked ? 20.0f : (isLastInGroup ? 14.0f : 4.0f)) : (it.checked ? 12.0f : 10.0f)) * d
+                rect.set(padX, rowTop, padX + rowW, rowBot)
 
                 if variant == VARIANT_SEGMENTED:
-                    val topR = (it.checked ? 16.0f : (isFirstInGroup ? 12.0f : 4.0f)) * d
-                    val botR = (it.checked ? 16.0f : (isLastInGroup ? 12.0f : 4.0f)) * d
                     setRoundRadii(topR, topR, botR, botR)
                     clipPath.reset()
                     clipPath.addRoundRect(rect, radii, Path.Direction.CW)
                     paint.setColor(ColorArgb.withAlpha(it.checked ? selBg : segRowBg, a))
                     canvas.drawPath(clipPath, paint)
                 elif it.checked:
-                    val pillInsetX = 6.0f * d
                     val pillInsetY = 2.0f * d
-                    rect.set(pillInsetX, rowTop + pillInsetY, w - pillInsetX, rowBot - pillInsetY)
+                    rect.set(padX, rowTop + pillInsetY, padX + rowW, rowBot - pillInsetY)
                     clipPath.reset()
-                    clipPath.addRoundRect(rect, 8.0f * d, 8.0f * d, Path.Direction.CW)
+                    clipPath.addRoundRect(rect, 12.0f * d, 12.0f * d, Path.Direction.CW)
                     paint.setColor(ColorArgb.withAlpha(selBg, a))
                     canvas.drawPath(clipPath, paint)
-                    rect.set(padX, rowTop, w - padX, rowBot)
-                else:
-                    clipPath.reset()
-                    clipPath.addRect(rect, Path.Direction.CW)
 
-                # Strictly clip ripple to the pressed row (rounded in SEGMENTED / checked rows)
-                if ripple.active && pressedIndex == i:
-                    if variant != VARIANT_SEGMENTED && !it.checked:
-                        val rpL = 0.0f
-                        val rpR = w
-                        val rpTopR = i == 0 && activeSubmenuParent == null ? (8.0f * d) : 0.0f
-                        val rpBotR = i == n - 1 ? (8.0f * d) : 0.0f
-                        setRoundRadii(rpTopR, rpTopR, rpBotR, rpBotR)
-                        rect.set(rpL, rowTop, rpR, rowBot)
-                        clipPath.reset()
-                        clipPath.addRoundRect(rect, radii, Path.Direction.CW)
-                    ripple.draw(canvas, w, h, d, it.checked ? selFg : baseFg, clipPath)
+                # Row-local ripple (translated to row origin so center & radius match tapped row!)
+                if ripple.active && rippleIndex == i && rowW > 0.0f && ih > 0.0f:
+                    val rsc = canvas.save()
+                    canvas.translate(padX, rowTop)
+                    setRoundRadii(topR, topR, botR, botR)
+                    rect.set(0.0f, 0.0f, rowW, ih)
+                    clipPath.reset()
+                    clipPath.addRoundRect(rect, radii, Path.Direction.CW)
+                    ripple.draw(canvas, rowW, ih, d, it.checked ? selFg : baseFg, clipPath)
+                    canvas.restoreToCount(rsc)
 
                 val fgCol = ColorArgb.withAlpha(it.checked ? selFg : baseFg, (it.enabled ? 1.0f : 0.38f) * a)
                 val icCol = ColorArgb.withAlpha(it.checked ? selFg : baseIcon, (it.enabled ? 1.0f : 0.38f) * a)
                 val midY = rowTop + (ih * 0.5f)
-                val iconCX = 26.0f * d
-                var textX = (variant == VARIANT_SEGMENTED ? 18.0f : 16.0f) * d
+                val iconCX = (variant == VARIANT_SEGMENTED ? 28.0f : 26.0f) * d
+                var textX = (variant == VARIANT_SEGMENTED ? 20.0f : 16.0f) * d
                 if it.checked:
                     KoraIcons.draw(canvas, Symbol.CHECK, false, iconCX, midY, 20.0f * d, icCol)
-                    textX = 48.0f * d
+                    textX = (variant == VARIANT_SEGMENTED ? 50.0f : 48.0f) * d
                 elif it.leadingIcon >= 0:
                     KoraIcons.draw(canvas, it.leadingIcon, false, iconCX, midY, 20.0f * d, icCol)
-                    textX = 48.0f * d
+                    textX = (variant == VARIANT_SEGMENTED ? 50.0f : 48.0f) * d
                 textPaint.setColor(fgCol)
                 val hasTrail = (it.submenu != null && it.submenu.size() > 0) || it.trailingIcon >= 0 || it.trailingText.length() > 0
-                val rightReserve = hasTrail ? (44.0f * d) : (16.0f * d)
+                val rightReserve = hasTrail ? (44.0f * d) : (18.0f * d)
                 NavDrawUtil.drawStartText(canvas, NavDrawUtil.ellipsizeToWidth(it.label, w - textX - rightReserve, textPaint), textX, midY, textPaint)
 
                 if it.submenu != null && it.submenu.size() > 0:
-                    KoraIcons.draw(canvas, Symbol.CHEVRON_RIGHT, false, w - (24.0f * d), midY, 20.0f * d, icCol)
+                    KoraIcons.draw(canvas, Symbol.CHEVRON_RIGHT, false, w - (26.0f * d), midY, 20.0f * d, icCol)
                 elif it.trailingIcon >= 0:
-                    KoraIcons.draw(canvas, it.trailingIcon, false, w - (24.0f * d), midY, 20.0f * d, icCol)
+                    KoraIcons.draw(canvas, it.trailingIcon, false, w - (26.0f * d), midY, 20.0f * d, icCol)
                 elif it.trailingText.length() > 0:
                     textPaint.setTextAlign(Paint.Align.RIGHT)
                     textPaint.setColor(ColorArgb.withAlpha(baseIcon, (it.enabled ? 1.0f : 0.38f) * a))
-                    canvas.drawText(it.trailingText, w - (16.0f * d), midY - ((textPaint.getFontMetrics().ascent + textPaint.getFontMetrics().descent) * 0.5f), textPaint)
+                    canvas.drawText(it.trailingText, w - (18.0f * d), midY - ((textPaint.getFontMetrics().ascent + textPaint.getFontMetrics().descent) * 0.5f), textPaint)
                     textPaint.setTextAlign(Paint.Align.LEFT)
 
                 cy = rowBot
@@ -1656,7 +1713,8 @@ class KoraMenuDelegate implements NodeDelegate:
             downX = x
             downY = y
             moved = false
-            val hitIdx = itemIndexAt(y, ctx.density)
+            val d = ctx.density
+            val hitIdx = itemIndexAt(y, d)
             var allowPress = false
             if hitIdx == -2:
                 allowPress = true
@@ -1667,7 +1725,13 @@ class KoraMenuDelegate implements NodeDelegate:
                     allowPress = (it != null && it.enabled)
             if allowPress:
                 pressedIndex = hitIdx
-                ripple.press(x, y)
+                rippleIndex = hitIdx
+                val padX = (hitIdx == -2 || variant == VARIANT_SEGMENTED) ? (6.0f * d) : (4.0f * d)
+                pressRowX = padX
+                pressRowY = itemTopAt(hitIdx, d)
+                pressRowW = ctx.pool.w[nodeId] - (padX * 2.0f)
+                pressRowH = (hitIdx == -2 ? 44.0f : itemHeightDp()) * d
+                ripple.press(x - pressRowX, y - pressRowY)
                 ctx.requestTick(nodeId)
             else:
                 pressedIndex = -1
@@ -1722,6 +1786,8 @@ class KoraMenuDelegate implements NodeDelegate:
     @kora_frame_hot
     override fn onTick(ctx: KoraContext, nodeId: i32, dtSec: f32) -> bool:
         val rA = ripple.step(dtSec)
+        if !rA:
+            rippleIndex = -1
         val settled = ctx.springs.isSettled(progHandle) && ctx.springs.isSettled(alphaHandle)
         if settled && !expanded:
             ctx.pool.setFlag(nodeId, NodePool.NF_VISIBLE, false)
@@ -1730,6 +1796,8 @@ class KoraMenuDelegate implements NodeDelegate:
         return rA || !settled
 
     override fn onDetach(ctx: KoraContext, nodeId: i32) -> void:
+        ripple.cancel()
+        rippleIndex = -1
         ctx.springs.cancelNode(nodeId)
 
 object KoraMenu:
@@ -2105,12 +2173,27 @@ class DatePickerDelegate implements NodeDelegate:
     var selMonth: i32 = -1
     var selDay: i32 = -1
     var rangeMode: bool = false
+    var embedded: bool = false
+    var yearPickerOpen: bool = false
+    var yearPageStart: i32 = 2019
     var rangeEndYear: i32 = -1
     var rangeEndMonth: i32 = -1
     var rangeEndDay: i32 = -1
     var onDateSelect: DateSelectCallback = null
     var onRangeSelect: DateRangeSelectCallback = null
+    var onChangedNotify: Runnable = null
     var nodeRef: i32 = -1
+
+    var pressTarget: i32 = 0  # 0=none, 1=prev, 2=next, 3=headerToggle, 4=day, 5=year
+    var pressedValue: i32 = -1
+    var downX: f32 = 0.0f
+    var downY: f32 = 0.0f
+    var pressLeft: f32 = 0.0f
+    var pressTop: f32 = 0.0f
+    var pressW: f32 = 0.0f
+    var pressH: f32 = 0.0f
+    var pressRadius: f32 = 0.0f
+    var headerPillRight: f32 = 180.0f
 
     var paint: Paint = Paint(Paint.ANTI_ALIAS_FLAG)
     var strokePaint: Paint = Paint(Paint.ANTI_ALIAS_FLAG)
@@ -2119,8 +2202,9 @@ class DatePickerDelegate implements NodeDelegate:
     var ripple: RippleState = RippleState(true)
     var clipPath: Path = Path()
 
-    init(rangeMode: bool, onDateSelect: DateSelectCallback, onRangeSelect: DateRangeSelectCallback):
+    init(rangeMode: bool, onDateSelect: DateSelectCallback, onRangeSelect: DateRangeSelectCallback, embedded: bool = false):
         self.rangeMode = rangeMode
+        self.embedded = embedded
         self.onDateSelect = onDateSelect
         self.onRangeSelect = onRangeSelect
         try:
@@ -2134,6 +2218,7 @@ class DatePickerDelegate implements NodeDelegate:
             todayDay = 21
         displayYear = todayYear
         displayMonth = todayMonth
+        yearPageStart = displayYear - 7
         selYear = todayYear
         selMonth = todayMonth
         selDay = todayDay
@@ -2141,6 +2226,15 @@ class DatePickerDelegate implements NodeDelegate:
         strokePaint.setStyle(Paint.Style.STROKE)
 
     fn stepMonth(ctx: KoraContext, delta: i32):
+        if yearPickerOpen:
+            yearPageStart = yearPageStart + (delta * 15)
+            if yearPageStart < 1900:
+                yearPageStart = 1900
+            elif yearPageStart > 2086:
+                yearPageStart = 2086
+            if ctx != null && nodeRef >= 0:
+                ctx.markDirty(nodeRef, NodePool.DF_DRAW)
+            return
         var m = displayMonth + delta
         var y = displayYear
         while m > 12:
@@ -2153,6 +2247,14 @@ class DatePickerDelegate implements NodeDelegate:
         displayMonth = m
         if ctx != null && nodeRef >= 0:
             ctx.markDirty(nodeRef, NodePool.DF_DRAW)
+
+    fn notifyChanged(ctx: KoraContext):
+        if onChangedNotify != null:
+            try:
+                onChangedNotify.run()
+            catch e:
+                if ctx != null:
+                    ctx.errorCount = ctx.errorCount + 1
 
     fn onDayPicked(ctx: KoraContext, day: i32):
         if !rangeMode:
@@ -2190,18 +2292,31 @@ class DatePickerDelegate implements NodeDelegate:
                         onRangeSelect.onRangeSelected(selYear, selMonth, selDay, rangeEndYear, rangeEndMonth, rangeEndDay)
                     catch e:
                         ctx.errorCount = ctx.errorCount + 1
+        notifyChanged(ctx)
         ctx.markDirty(nodeRef, NodePool.DF_DRAW)
 
     @kora_measure
     override fn onMeasure(ctx: KoraContext, nodeId: i32, wBounds: WidthBounds, hBounds: HeightBounds) -> Size2i:
         nodeRef = nodeId
         val d = ctx.density
-        val w = wBounds.hasMax() ? (360.0f * d < wBounds.max as f32 ? (360.0f * d) as i32 : wBounds.max) : ((360.0f * d) as i32)
-        val h = (384.0f * d) as i32
+        val prefW = (360.0f * d) as i32
+        val w = wBounds.hasMax() ? (prefW < wBounds.max ? prefW : wBounds.max) : prefW
+        val h = Math.ceil((364.0f * d) as f64) as i32
         return Size2i(wBounds.constrain(w), hBounds.constrain(h))
 
     override fn onLayout(ctx: KoraContext, nodeId: i32, w: i32, h: i32) -> void:
         nodeRef = nodeId
+
+    fn drawTargetRipple(canvas: Canvas, d: f32, color: i32):
+        if !ripple.active || pressTarget == 0 || pressW <= 0.0f || pressH <= 0.0f:
+            return
+        val rsc = canvas.save()
+        canvas.translate(pressLeft, pressTop)
+        rect.set(0.0f, 0.0f, pressW, pressH)
+        clipPath.reset()
+        clipPath.addRoundRect(rect, pressRadius, pressRadius, Path.Direction.CW)
+        ripple.draw(canvas, pressW, pressH, d, color, clipPath)
+        canvas.restoreToCount(rsc)
 
     override fn onDraw(ctx: KoraContext, nodeId: i32, canvas: Canvas, w: f32, h: f32) -> void:
         if canvas == null || w <= 0.0f || h <= 0.0f:
@@ -2209,19 +2324,67 @@ class DatePickerDelegate implements NodeDelegate:
         val d = ctx.density
         val cs = ctx.colors
         val r = DatePickerTokenVals.ModalContainerShape * d
-        rect.set(0.0f, 0.0f, w, h)
-        NavDrawUtil.drawShadowRoundRect(canvas, rect, r, DatePickerTokenVals.ModalContainerElevation, d, cs.scrim, paint)
-        paint.setColor(cs.surfaceContainerHigh)
-        canvas.drawRoundRect(rect, r, r, paint)
+        if !embedded:
+            rect.set(0.0f, 0.0f, w, h)
+            OverlayTreeUtil.drawSoftShadow(canvas, rect, r, 2.0f, d, cs.scrim, 1.0f, paint)
+            paint.setColor(cs.surfaceContainerHigh)
+            canvas.drawRoundRect(rect, r, r, paint)
 
         val pad = 16.0f * d
-        # Month/Year header row
-        val headerY = 30.0f * d
-        ctx.typeScale.applyToPaint(textPaint, ctx.typeScale.titleSmall, d, ctx.fontScale)
+        # Month/Year header row (symmetric 48dp hit targets aligned with draw coords)
+        val headerY = 28.0f * d
+        val prevCx = w - (68.0f * d)
+        val nextCx = w - (24.0f * d)
+        if pressTarget == 3:
+            drawTargetRipple(canvas, d, cs.onSurfaceVariant)
+        elif pressTarget == 1 || pressTarget == 2:
+            drawTargetRipple(canvas, d, cs.onSurfaceVariant)
+
+        ctx.typeScale.applyToPaint(textPaint, ctx.typeScale.titleSmallEmphasized, d, ctx.fontScale)
         textPaint.setColor(cs.onSurfaceVariant)
-        NavDrawUtil.drawStartText(canvas, f"{CalendarMath.monthName(displayMonth)} {displayYear}", pad + (4.0f * d), headerY, textPaint)
-        KoraIcons.draw(canvas, Symbol.CHEVRON_LEFT, false, w - (72.0f * d), headerY, 24.0f * d, cs.onSurfaceVariant)
-        KoraIcons.draw(canvas, Symbol.CHEVRON_RIGHT, false, w - (30.0f * d), headerY, 24.0f * d, cs.onSurfaceVariant)
+        val headerLabel = f"{CalendarMath.monthName(displayMonth)} {displayYear}"
+        val labelW = textPaint.measureText(headerLabel)
+        NavDrawUtil.drawStartText(canvas, headerLabel, pad + (4.0f * d), headerY, textPaint)
+        val arrowCx = pad + (4.0f * d) + labelW + (12.0f * d)
+        headerPillRight = arrowCx + (16.0f * d)
+        KoraIcons.draw(canvas, yearPickerOpen ? Symbol.KEYBOARD_ARROW_UP : Symbol.KEYBOARD_ARROW_DOWN, false, arrowCx, headerY, 20.0f * d, cs.onSurfaceVariant)
+        KoraIcons.draw(canvas, Symbol.CHEVRON_LEFT, false, prevCx, headerY, 22.0f * d, cs.onSurfaceVariant)
+        KoraIcons.draw(canvas, Symbol.CHEVRON_RIGHT, false, nextCx, headerY, 22.0f * d, cs.onSurfaceVariant)
+
+        if yearPickerOpen:
+            val gridTop = 64.0f * d
+            val colW = (w - (pad * 2.0f)) / 3.0f
+            val rowH = 56.0f * d
+            val pillW = colW - (12.0f * d)
+            val pillH = 38.0f * d
+            ctx.typeScale.applyToPaint(textPaint, ctx.typeScale.bodyLarge, d, ctx.fontScale)
+            for idx in 0..15:
+                val yr = yearPageStart + idx
+                if yr > 2100:
+                    continue
+                val col = idx % 3
+                val row = idx / 3
+                val cx = pad + (colW * ((col as f32) + 0.5f))
+                val cy = gridTop + (rowH * ((row as f32) + 0.5f))
+                val isSel = yr == displayYear
+                val isCur = yr == todayYear
+                if isSel:
+                    paint.setColor(cs.primary)
+                    rect.set(cx - (pillW * 0.5f), cy - (pillH * 0.5f), cx + (pillW * 0.5f), cy + (pillH * 0.5f))
+                    canvas.drawRoundRect(rect, pillH * 0.5f, pillH * 0.5f, paint)
+                    textPaint.setColor(cs.onPrimary)
+                elif isCur:
+                    strokePaint.setColor(cs.primary)
+                    strokePaint.setStrokeWidth(1.0f * d)
+                    rect.set(cx - (pillW * 0.5f), cy - (pillH * 0.5f), cx + (pillW * 0.5f), cy + (pillH * 0.5f))
+                    canvas.drawRoundRect(rect, pillH * 0.5f, pillH * 0.5f, strokePaint)
+                    textPaint.setColor(cs.primary)
+                else:
+                    textPaint.setColor(cs.onSurface)
+                if pressTarget == 5 && pressedValue == yr:
+                    drawTargetRipple(canvas, d, isSel ? cs.onPrimary : cs.primary)
+                NavDrawUtil.drawCenteredText(canvas, f"{yr}", cx, cy, textPaint)
+            return
 
         # Day-of-week labels
         val gridW = w - (pad * 2.0f)
@@ -2272,47 +2435,140 @@ class DatePickerDelegate implements NodeDelegate:
                 textPaint.setColor(cs.primary)
             else:
                 textPaint.setColor(inRange ? cs.onPrimaryContainer : cs.onSurface)
-            NavDrawUtil.drawCenteredText(canvas, f"{day}", cx, cy, textPaint)
 
-        if ripple.active:
-            clipPath.reset()
-            clipPath.addRoundRect(rect, r, r, Path.Direction.CW)
-            ripple.draw(canvas, w, h, d, cs.primary, clipPath)
+            if pressTarget == 4 && pressedValue == day:
+                drawTargetRipple(canvas, d, (isStart || isEnd) ? cs.onPrimary : cs.primary)
+
+            NavDrawUtil.drawCenteredText(canvas, f"{day}", cx, cy, textPaint)
 
     override fn onTouch(ctx: KoraContext, nodeId: i32, action: i32, x: f32, y: f32, rawX: f32, rawY: f32) -> bool:
         val d = ctx.density
         val w = ctx.pool.w[nodeId]
+        val pad = 16.0f * d
+        val headerY = 28.0f * d
+        val prevCx = w - (68.0f * d)
+        val nextCx = w - (24.0f * d)
         if action == MotionEvent.ACTION_DOWN:
-            ripple.press(x, y)
-            ctx.requestTick(nodeId)
-            return true
-        elif action == MotionEvent.ACTION_UP:
-            ripple.release()
-            ctx.requestTick(nodeId)
+            downX = x
+            downY = y
+            pressTarget = 0
+            pressedValue = -1
             if y < 52.0f * d:
-                if x >= w - (96.0f * d) && x < w - (50.0f * d):
-                    stepMonth(ctx, -1)
-                elif x >= w - (50.0f * d):
-                    stepMonth(ctx, 1)
+                val btnR = 20.0f * d
+                if x >= prevCx - (22.0f * d) && x < prevCx + (22.0f * d):
+                    pressTarget = 1
+                    pressLeft = prevCx - btnR
+                    pressTop = headerY - btnR
+                    pressW = btnR * 2.0f
+                    pressH = btnR * 2.0f
+                    pressRadius = btnR
+                    ripple.press(btnR, btnR)
+                    ctx.requestTick(nodeId)
+                elif x >= nextCx - (22.0f * d):
+                    pressTarget = 2
+                    pressLeft = nextCx - btnR
+                    pressTop = headerY - btnR
+                    pressW = btnR * 2.0f
+                    pressH = btnR * 2.0f
+                    pressRadius = btnR
+                    ripple.press(btnR, btnR)
+                    ctx.requestTick(nodeId)
+                elif x >= pad && x <= headerPillRight:
+                    pressTarget = 3
+                    pressLeft = pad - (4.0f * d)
+                    pressTop = headerY - (18.0f * d)
+                    pressW = (headerPillRight - pressLeft) + (4.0f * d)
+                    pressH = 36.0f * d
+                    pressRadius = 18.0f * d
+                    ripple.press(x - pressLeft, y - pressTop)
+                    ctx.requestTick(nodeId)
                 return true
-            val pad = 16.0f * d
+            if yearPickerOpen:
+                val gridTop = 64.0f * d
+                val colW = (w - (pad * 2.0f)) / 3.0f
+                val rowH = 56.0f * d
+                if y >= gridTop && x >= pad && x < w - pad:
+                    val col = ((x - pad) / colW) as i32
+                    val row = ((y - gridTop) / rowH) as i32
+                    if col >= 0 && col < 3 && row >= 0 && row < 5:
+                        val yr = yearPageStart + (row * 3) + col
+                        if yr <= 2100:
+                            val pillW = colW - (12.0f * d)
+                            val pillH = 38.0f * d
+                            val cx = pad + (colW * ((col as f32) + 0.5f))
+                            val cy = gridTop + (rowH * ((row as f32) + 0.5f))
+                            pressTarget = 5
+                            pressedValue = yr
+                            pressLeft = cx - (pillW * 0.5f)
+                            pressTop = cy - (pillH * 0.5f)
+                            pressW = pillW
+                            pressH = pillH
+                            pressRadius = pillH * 0.5f
+                            ripple.press(x - pressLeft, y - pressTop)
+                            ctx.requestTick(nodeId)
+                return true
             val gridTop = 88.0f * d
             val rowH = 44.0f * d
             if y >= gridTop && x >= pad && x < w - pad:
                 val colW = (w - (pad * 2.0f)) / 7.0f
                 val col = ((x - pad) / colW) as i32
                 val row = ((y - gridTop) / rowH) as i32
-                if col < 0 || col >= 7 || row < 0 || row >= 6:
-                    return true
-                val cell = (row * 7) + col
-                val startDow = CalendarMath.dayOfWeek(displayYear, displayMonth, 1)
-                val day = cell - startDow + 1
-                if day >= 1 && day <= CalendarMath.daysInMonth(displayYear, displayMonth):
-                    onDayPicked(ctx, day)
+                if col >= 0 && col < 7 && row >= 0 && row < 6:
+                    val cell = (row * 7) + col
+                    val startDow = CalendarMath.dayOfWeek(displayYear, displayMonth, 1)
+                    val day = cell - startDow + 1
+                    if day >= 1 && day <= CalendarMath.daysInMonth(displayYear, displayMonth):
+                        val circleR = 19.0f * d
+                        val cx = pad + (colW * ((col as f32) + 0.5f))
+                        val cy = gridTop + (rowH * ((row as f32) + 0.5f))
+                        pressTarget = 4
+                        pressedValue = day
+                        pressLeft = cx - circleR
+                        pressTop = cy - circleR
+                        pressW = circleR * 2.0f
+                        pressH = circleR * 2.0f
+                        pressRadius = circleR
+                        ripple.press(circleR, circleR)
+                        ctx.requestTick(nodeId)
             return true
         elif action == MotionEvent.ACTION_MOVE:
-            return false
+            val dx = x - downX
+            val dy = y - downY
+            if ((dx * dx) + (dy * dy)) > ((10.0f * d) * (10.0f * d)):
+                pressTarget = 0
+                pressedValue = -1
+                ripple.cancel()
+                ctx.requestTick(nodeId)
+                return false
+            return pressTarget != 0
+        elif action == MotionEvent.ACTION_UP:
+            val pt = pressTarget
+            val pv = pressedValue
+            ripple.release()
+            ctx.requestTick(nodeId)
+            if pt == 1 && y < 52.0f * d && x >= prevCx - (22.0f * d) && x < prevCx + (22.0f * d):
+                stepMonth(ctx, -1)
+            elif pt == 2 && y < 52.0f * d && x >= nextCx - (22.0f * d):
+                stepMonth(ctx, 1)
+            elif pt == 3 && y < 52.0f * d && x >= pad && x <= headerPillRight:
+                yearPickerOpen = !yearPickerOpen
+                if yearPickerOpen:
+                    yearPageStart = displayYear - 7
+                    if yearPageStart < 1900:
+                        yearPageStart = 1900
+                    elif yearPageStart > 2086:
+                        yearPageStart = 2086
+                ctx.markDirty(nodeId, NodePool.DF_DRAW)
+            elif pt == 5 && pv >= 1900 && pv <= 2100:
+                displayYear = pv
+                yearPickerOpen = false
+                ctx.markDirty(nodeId, NodePool.DF_DRAW)
+            elif pt == 4 && pv >= 1 && pv <= CalendarMath.daysInMonth(displayYear, displayMonth):
+                onDayPicked(ctx, pv)
+            return true
         elif action == MotionEvent.ACTION_CANCEL:
+            pressTarget = 0
+            pressedValue = -1
             ripple.cancel()
             ctx.requestTick(nodeId)
             return true
@@ -2323,16 +2579,22 @@ class DatePickerDelegate implements NodeDelegate:
 
     @kora_frame_hot
     override fn onTick(ctx: KoraContext, nodeId: i32, dtSec: f32) -> bool:
-        return ripple.step(dtSec)
+        val active = ripple.step(dtSec)
+        if !active:
+            pressTarget = 0
+            pressedValue = -1
+        return active
 
     override fn onDetach(ctx: KoraContext, nodeId: i32) -> void:
+        pressTarget = 0
+        pressedValue = -1
         ripple.cancel()
 
 object DatePicker:
-    static fn create(ctx: KoraContext, onDateSelect: DateSelectCallback = null) -> i32:
+    static fn create(ctx: KoraContext, onDateSelect: DateSelectCallback = null, embedded: bool = false) -> i32:
         val pool = ctx.pool
         val id = pool.alloc(NodePool.NK_SURFACE)
-        val del = DatePickerDelegate(false, onDateSelect, null)
+        val del = DatePickerDelegate(false, onDateSelect, null, embedded)
         del.nodeRef = id
         pool.setDelegate(id, del)
         pool.setFlag(id, (NodePool.NF_INTERACTIVE | NodePool.NF_CLICKABLE), true)
@@ -2340,16 +2602,22 @@ object DatePicker:
         ctx.attachToParent(id)
         return id
 
-    static fn createRange(ctx: KoraContext, onRangeSelect: DateRangeSelectCallback = null) -> i32:
+    static fn createEmbedded(ctx: KoraContext, onDateSelect: DateSelectCallback = null) -> i32:
+        return create(ctx, onDateSelect, true)
+
+    static fn createRange(ctx: KoraContext, onRangeSelect: DateRangeSelectCallback = null, embedded: bool = false) -> i32:
         val pool = ctx.pool
         val id = pool.alloc(NodePool.NK_SURFACE)
-        val del = DatePickerDelegate(true, null, onRangeSelect)
+        val del = DatePickerDelegate(true, null, onRangeSelect, embedded)
         del.nodeRef = id
         pool.setDelegate(id, del)
         pool.setFlag(id, (NodePool.NF_INTERACTIVE | NodePool.NF_CLICKABLE), true)
         pool.setA11y(id, "dialog", "Date range picker")
         ctx.attachToParent(id)
         return id
+
+    static fn createRangeEmbedded(ctx: KoraContext, onRangeSelect: DateRangeSelectCallback = null) -> i32:
+        return createRange(ctx, onRangeSelect, true)
 
     static fn setDisplayMonth(ctx: KoraContext, pickerId: i32, year: i32, month: i32):
         val del = ctx.pool.getDelegate(pickerId) as? DatePickerDelegate

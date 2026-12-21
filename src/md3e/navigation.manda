@@ -221,6 +221,7 @@ class NavBarDelegate implements NodeDelegate:
     var nodeRef: i32 = -1
 
     var pressedIndex: i32 = -1
+    var rippleIndex: i32 = -1
     var downX: f32 = 0.0f
     var downY: f32 = 0.0f
     var touchSlop: f32 = 24.0f
@@ -501,17 +502,23 @@ class NavBarDelegate implements NodeDelegate:
             indPaint.setColor(cs.secondaryContainer)
             canvas.drawRoundRect(indRect, indR, indR, indPaint)
 
-        # Draw ripple clipped to pressed cell pill
-        if pressedIndex >= 0 && pressedIndex < n && ripple.active:
-            val pcx = pad + (cellW * ((pressedIndex as f32) + 0.5f))
+        # Draw ripple clipped to pressed cell pill in cell-local coordinates
+        if rippleIndex >= 0 && rippleIndex < n && ripple.active:
+            val pcx = pad + (cellW * ((rippleIndex as f32) + 0.5f))
             val rx0 = pcx - (cellW * 0.5f)
-            val rx1 = pcx + (cellW * 0.5f)
-            itemClipPath.reset()
-            if mode == MODE_FLOATING:
-                itemClipPath.addRoundRect(rx0, 8.0f * d, rx1, h - (8.0f * d), h * 0.5f, h * 0.5f, Path.Direction.CW)
-            else:
-                itemClipPath.addRect(rx0, 0.0f, rx1, h, Path.Direction.CW)
-            ripple.draw(canvas, w, h, d, cs.onSecondaryContainer, itemClipPath)
+            val topPad = mode == MODE_FLOATING ? (8.0f * d) : 0.0f
+            val cellH = h - (topPad * 2.0f)
+            if cellW > 0.0f && cellH > 0.0f:
+                val rSave = canvas.save()
+                canvas.translate(rx0, topPad)
+                itemClipPath.reset()
+                if mode == MODE_FLOATING:
+                    val cellR = cellH * 0.5f
+                    itemClipPath.addRoundRect(0.0f, 0.0f, cellW, cellH, cellR, cellR, Path.Direction.CW)
+                else:
+                    itemClipPath.addRect(0.0f, 0.0f, cellW, cellH, Path.Direction.CW)
+                ripple.draw(canvas, cellW, cellH, d, cs.onSecondaryContainer, itemClipPath)
+                canvas.restoreToCount(rSave)
 
         # Draw each destination icon + label + optional badge
         val iconSz = NavBarTokenVals.ItemIconSize * d
@@ -570,8 +577,19 @@ class NavBarDelegate implements NodeDelegate:
             moved = false
             pressedIndex = hitIndex(x, w, d)
             if pressedIndex >= 0:
-                ripple.press(x, y)
-                ctx.requestTick(nodeId)
+                val downItem = getItem(pressedIndex)
+                if downItem != null && downItem.enabled:
+                    val n = itemCount()
+                    val pad = horizontalPaddingPx(d)
+                    val innerW = (w - (pad * 2.0f)) > 1.0f ? (w - (pad * 2.0f)) : 1.0f
+                    val cellW = innerW / (n as f32)
+                    val rx0 = pad + (cellW * (pressedIndex as f32))
+                    val topPad = mode == MODE_FLOATING ? (8.0f * d) : 0.0f
+                    rippleIndex = pressedIndex
+                    ripple.press(x - rx0, y - topPad)
+                    ctx.requestTick(nodeId)
+                else:
+                    pressedIndex = -1
             return true
         elif action == MotionEvent.ACTION_MOVE:
             if !moved:
@@ -619,6 +637,8 @@ class NavBarDelegate implements NodeDelegate:
     @kora_frame_hot
     override fn onTick(ctx: KoraContext, nodeId: i32, dtSec: f32) -> bool:
         val rActive = ripple.step(dtSec)
+        if !rActive:
+            rippleIndex = -1
         return rActive || hasActiveSprings(ctx)
 
     fn onBoundSignalChanged(ctx: KoraContext, nid: i32, sig: SignalI32):
@@ -627,6 +647,7 @@ class NavBarDelegate implements NodeDelegate:
 
     override fn onDetach(ctx: KoraContext, nodeId: i32) -> void:
         ripple.cancel()
+        rippleIndex = -1
         boundSignal = null
         nodeRef = -1
         ctx.springs.cancelNode(nodeId)
@@ -735,6 +756,7 @@ class NavRailDelegate implements NodeDelegate:
     var downY: f32 = 0.0f
     var moved: bool = false
     var lastHitZone: i32 = -1  # -2 = toggle, -3 = fab, >=0 item index
+    var rippleZone: i32 = -1
     var ripple: RippleState = RippleState(true)
 
     var paint: Paint = Paint(Paint.ANTI_ALIAS_FLAG)
@@ -942,6 +964,15 @@ class NavRailDelegate implements NodeDelegate:
             val togIconSz = NavDrawUtil.clampF(togH * 0.56f, 18.0f * d, baseIconSz)
             val tx = NavDrawUtil.lerpF(centerCollapsedX, 32.0f * d, eT)
             val ty = cy + (togH * 0.5f)
+            if ripple.active && rippleZone == -2:
+                val rr = 20.0f * d
+                val rSz = 40.0f * d
+                val rSave = canvas.save()
+                canvas.translate(tx - rr, ty - rr)
+                clipPath.reset()
+                clipPath.addCircle(rr, rr, rr, Path.Direction.CW)
+                ripple.draw(canvas, rSz, rSz, d, cs.onSurfaceVariant, clipPath)
+                canvas.restoreToCount(rSave)
             val toggleSym = expanded ? Symbol.MENU_OPEN : Symbol.MENU
             KoraIcons.draw(canvas, toggleSym, false, tx, ty, togIconSz, cs.onSurfaceVariant)
             cy = cy + toggleStepPx(h, d)
@@ -957,6 +988,13 @@ class NavRailDelegate implements NodeDelegate:
             NavDrawUtil.drawShadowRoundRect(canvas, rect, fabR, ElevationTokenVals.Level1, d, cs.scrim, paint)
             paint.setColor(cs.tertiaryContainer)
             canvas.drawRoundRect(rect, fabR, fabR, paint)
+            if ripple.active && rippleZone == -3 && fabW > 0.0f && fabH > 0.0f:
+                val rSave = canvas.save()
+                canvas.translate(fabLeft, cy)
+                clipPath.reset()
+                clipPath.addRoundRect(0.0f, 0.0f, fabW, fabH, fabR, fabR, Path.Direction.CW)
+                ripple.draw(canvas, fabW, fabH, d, cs.onTertiaryContainer, clipPath)
+                canvas.restoreToCount(rSave)
             val ficx = NavDrawUtil.lerpF(fabLeft + (fabW * 0.5f), fabLeft + (fabH * 0.5f), eT)
             val ficy = cy + (fabH * 0.5f)
             KoraIcons.draw(canvas, headerFabIcon, true, ficx, ficy, fabIconSz, cs.onTertiaryContainer)
@@ -984,10 +1022,19 @@ class NavRailDelegate implements NodeDelegate:
             paint.setColor(cs.secondaryContainer)
             canvas.drawRoundRect(rect, indH * 0.5f, indH * 0.5f, paint)
 
-        if ripple.active:
-            clipPath.reset()
-            clipPath.addRect(0.0f, 0.0f, w, h, Path.Direction.CW)
-            ripple.draw(canvas, w, h, d, cs.onSecondaryContainer, clipPath)
+        if n > 0 && ripple.active && rippleZone >= 0 && rippleZone < n:
+            val rRowTop = cy + ((rippleZone as f32) * (rh + gap))
+            val rIndCY = NavDrawUtil.lerpF(rRowTop + (indHCollapsed * 0.5f), rRowTop + (rh * 0.5f), eT)
+            val rLeft = NavDrawUtil.lerpF(centerCollapsedX - (28.0f * d), 12.0f * d, eT)
+            val rRight = NavDrawUtil.lerpF(centerCollapsedX + (28.0f * d), w - (12.0f * d), eT)
+            val rW = rRight - rLeft
+            if rW > 0.0f && indH > 0.0f:
+                val rSave = canvas.save()
+                canvas.translate(rLeft, rIndCY - (indH * 0.5f))
+                clipPath.reset()
+                clipPath.addRoundRect(0.0f, 0.0f, rW, indH, indH * 0.5f, indH * 0.5f, Path.Direction.CW)
+                ripple.draw(canvas, rW, indH, d, cs.onSecondaryContainer, clipPath)
+                canvas.restoreToCount(rSave)
 
         # Destinations
         val itemIconSz = rh < (48.0f * d) ? NavDrawUtil.clampF(indHCollapsed * 0.72f, 16.0f * d, baseIconSz) : baseIconSz
@@ -1030,9 +1077,43 @@ class NavRailDelegate implements NodeDelegate:
             downX = x
             downY = y
             moved = false
-            lastHitZone = hitZone(y, d, hPx)
-            ripple.press(x, y)
-            ctx.requestTick(nodeId)
+            val z = hitZone(y, d, hPx)
+            lastHitZone = z
+            var canPress = (z == -2 && showExpandToggle) || (z == -3 && headerFabIcon >= 0)
+            if z >= 0 && z < items.size():
+                val itemDown = items.get(z) as NavDestination
+                canPress = itemDown != null && itemDown.enabled
+            if !canPress:
+                lastHitZone = -1
+            else:
+                val eT = NavDrawUtil.clamp01(ctx.springs.getValue(expandHandle, expanded ? 1.0f : 0.0f))
+                val centerCollapsedX = (collapsedWidthDp() * d) * 0.5f
+                var zx = 0.0f
+                var zy = 0.0f
+                if z == -2:
+                    val togH = toggleBoxHPx(hPx, d)
+                    val tx = NavDrawUtil.lerpF(centerCollapsedX, 32.0f * d, eT)
+                    val ty = topPadPx(hPx, d) + (togH * 0.5f)
+                    val rr = 20.0f * d
+                    zx = tx - rr
+                    zy = ty - rr
+                elif z == -3:
+                    val fabH = fabSizePx(hPx, d)
+                    zx = NavDrawUtil.lerpF(centerCollapsedX - (fabH * 0.5f), 16.0f * d, eT)
+                    zy = topPadPx(hPx, d) + toggleStepPx(hPx, d)
+                else:
+                    val rh = itemRowHeightForH(hPx, d)
+                    val gap = itemGapForH(hPx, d)
+                    val indHCollapsed = rh < (48.0f * d) ? NavDrawUtil.clampF(rh * 0.60f, 20.0f * d, 32.0f * d) : (32.0f * d)
+                    val indHExpanded = NavDrawUtil.clampF(rh - (4.0f * d), 24.0f * d, 52.0f * d)
+                    val indH = NavDrawUtil.lerpF(indHCollapsed, indHExpanded, eT)
+                    val rowTop = itemStartYForH(hPx, d) + ((z as f32) * (rh + gap))
+                    val indCY = NavDrawUtil.lerpF(rowTop + (indHCollapsed * 0.5f), rowTop + (rh * 0.5f), eT)
+                    zx = NavDrawUtil.lerpF(centerCollapsedX - (28.0f * d), 12.0f * d, eT)
+                    zy = indCY - (indH * 0.5f)
+                rippleZone = z
+                ripple.press(x - zx, y - zy)
+                ctx.requestTick(nodeId)
             return true
         elif action == MotionEvent.ACTION_MOVE:
             val dx = x - downX
@@ -1069,6 +1150,8 @@ class NavRailDelegate implements NodeDelegate:
     @kora_frame_hot
     override fn onTick(ctx: KoraContext, nodeId: i32, dtSec: f32) -> bool:
         val rA = ripple.step(dtSec)
+        if !rA:
+            rippleZone = -1
         val sp = ctx.springs
         val sA = !sp.isSettled(widthHandle) || !sp.isSettled(expandHandle) || !sp.isSettled(indYHandle)
         if sA:
@@ -1077,6 +1160,7 @@ class NavRailDelegate implements NodeDelegate:
 
     override fn onDetach(ctx: KoraContext, nodeId: i32) -> void:
         ripple.cancel()
+        rippleZone = -1
         ctx.springs.cancelNode(nodeId)
 
 object NavigationRail:
@@ -1324,6 +1408,7 @@ class TabRowDelegate implements NodeDelegate:
     var vcInit: bool = false
     var axisLocked: i32 = 0
     var moved: bool = false
+    var rippleTabIdx: i32 = -1
     var ripple: RippleState = RippleState(true)
 
     var paint: Paint = Paint(Paint.ANTI_ALIAS_FLAG)
@@ -1489,10 +1574,16 @@ class TabRowDelegate implements NodeDelegate:
         if scrollable && scrollX > 0.0f:
             canvas.translate(-scrollX, 0.0f)
 
-        if ripple.active:
-            clipPath.reset()
-            clipPath.addRect(0.0f, 0.0f, w + maxScrollX, h, Path.Direction.CW)
-            ripple.draw(canvas, w + maxScrollX, h, d, cs.primary, clipPath)
+        if ripple.active && rippleTabIdx >= 0 && rippleTabIdx < n && rippleTabIdx < tabLefts.length:
+            val rLeft = tabLefts[rippleTabIdx]
+            val rW = tabWidths[rippleTabIdx]
+            if rW > 0.0f:
+                val rSave = canvas.save()
+                canvas.translate(rLeft, 0.0f)
+                clipPath.reset()
+                clipPath.addRect(0.0f, 0.0f, rW, h, Path.Direction.CW)
+                ripple.draw(canvas, rW, h, d, cs.primary, clipPath)
+                canvas.restoreToCount(rSave)
 
         val iconSz = TabTokenVals.PrimaryIconSize * d
         val withIcons = hasAnyIcon()
@@ -1567,10 +1658,11 @@ class TabRowDelegate implements NodeDelegate:
             else:
                 val w = ctx.pool.w[nodeId]
                 downIdx = ((x / (w > 1.0f ? w : 1.0f)) * (n as f32)) as i32
-            if downIdx >= 0 && downIdx < n:
+            if downIdx >= 0 && downIdx < n && downIdx < tabLefts.length:
                 val downItem = tabs.get(downIdx) as NavDestination
                 if downItem != null && downItem.enabled:
-                    ripple.press(localX, y)
+                    rippleTabIdx = downIdx
+                    ripple.press(localX - tabLefts[downIdx], y)
                     ctx.requestTick(nodeId)
             return true
         elif action == MotionEvent.ACTION_MOVE:
@@ -1644,11 +1736,14 @@ class TabRowDelegate implements NodeDelegate:
     @kora_frame_hot
     override fn onTick(ctx: KoraContext, nodeId: i32, dtSec: f32) -> bool:
         val rA = ripple.step(dtSec)
+        if !rA:
+            rippleTabIdx = -1
         val sp = ctx.springs
         return rA || !sp.isSettled(indXHandle) || !sp.isSettled(indWHandle)
 
     override fn onDetach(ctx: KoraContext, nodeId: i32) -> void:
         ripple.cancel()
+        rippleTabIdx = -1
         ctx.springs.cancelNode(nodeId)
 
 object TabRow:
@@ -1734,6 +1829,7 @@ class FloatingToolbarDelegate implements NodeDelegate:
     var downY: f32 = 0.0f
     var moved: bool = false
     var pressedZone: i32 = -1
+    var rippleZone: i32 = -1
     var ripple: RippleState = RippleState(true)
     var fabRipple: RippleState = RippleState(true)
 
@@ -1864,11 +1960,6 @@ class FloatingToolbarDelegate implements NodeDelegate:
         paint.setColor(containerCol)
         canvas.drawRoundRect(rect, pr, pr, paint)
 
-        if ripple.active:
-            clipPath.reset()
-            clipPath.addRoundRect(rect, pr, pr, Path.Direction.CW)
-            ripple.draw(canvas, pw, ph, d, iconCol, clipPath)
-
         val bSz = btnSizePx(d)
         val bGap = btnGapPx(d)
         val pad = padPx(d)
@@ -1883,6 +1974,15 @@ class FloatingToolbarDelegate implements NodeDelegate:
                 if act.selected:
                     paint.setColor(selContainerCol)
                     canvas.drawCircle(cx, cy, 20.0f * d, paint)
+                if ripple.active && rippleZone == i:
+                    val rRad = 20.0f * d
+                    val rSz = 40.0f * d
+                    val rSave = canvas.save()
+                    canvas.translate(cx - rRad, cy - rRad)
+                    clipPath.reset()
+                    clipPath.addCircle(rRad, rRad, rRad, Path.Direction.CW)
+                    ripple.draw(canvas, rSz, rSz, d, act.selected ? selIconCol : iconCol, clipPath)
+                    canvas.restoreToCount(rSave)
                 val col = ColorArgb.withAlpha(act.selected ? selIconCol : iconCol, act.enabled ? 1.0f : 0.38f)
                 KoraIcons.draw(canvas, act.icon, act.selected, cx, cy, iconSz, col)
 
@@ -1930,7 +2030,16 @@ class FloatingToolbarDelegate implements NodeDelegate:
             elif pressedZone >= 0 && pressedZone < actions.size():
                 val actDown = actions.get(pressedZone) as ToolbarAction
                 if actDown != null && actDown.enabled:
-                    ripple.press(x, y)
+                    val cross = ToolbarTokenVals.FloatingHorizontalContainerHeight * d
+                    val bSz = btnSizePx(d)
+                    val bGap = btnGapPx(d)
+                    val pad = padPx(d)
+                    val pos = pad + ((pressedZone as f32) * (bSz + bGap)) + (bSz * 0.5f)
+                    val cx = vertical ? (cross * 0.5f) : pos
+                    val cy = vertical ? pos : (cross * 0.5f)
+                    val rRad = 20.0f * d
+                    rippleZone = pressedZone
+                    ripple.press(x - (cx - rRad), y - (cy - rRad))
                     ctx.requestTick(nodeId)
                     return true
                 pressedZone = -1
@@ -1976,11 +2085,14 @@ class FloatingToolbarDelegate implements NodeDelegate:
     @kora_frame_hot
     override fn onTick(ctx: KoraContext, nodeId: i32, dtSec: f32) -> bool:
         val rA = ripple.step(dtSec)
+        if !rA:
+            rippleZone = -1
         val fA = fabRipple.step(dtSec)
         return rA || fA || !ctx.springs.isSettled(hideHandle)
 
     override fn onDetach(ctx: KoraContext, nodeId: i32) -> void:
         ripple.cancel()
+        rippleZone = -1
         fabRipple.cancel()
         ctx.springs.cancelNode(nodeId)
 
@@ -2025,6 +2137,7 @@ class DockedToolbarDelegate implements NodeDelegate:
     var downX: f32 = 0.0f
     var downY: f32 = 0.0f
     var moved: bool = false
+    var rippleZone: i32 = -1
     var ripple: RippleState = RippleState(true)
 
     var paint: Paint = Paint(Paint.ANTI_ALIAS_FLAG)
@@ -2113,16 +2226,10 @@ class DockedToolbarDelegate implements NodeDelegate:
         val cs = ctx.colors
         val bg = ctx.pool.bgColor[nodeId] != 0 ? ctx.pool.bgColor[nodeId] : cs.surfaceContainer
 
-        barPath.reset()
-        barPath.addRect(0.0f, 0.0f, w, h, Path.Direction.CW)
-
         paint.setColor(bg)
         canvas.drawRect(0.0f, 0.0f, w, h, paint)
         paint.setColor(ColorArgb.withAlpha(cs.outlineVariant, 0.35f))
         canvas.drawRect(0.0f, 0.0f, w, 1.0f * d > 1.0f ? 1.0f : d, paint)
-
-        if ripple.active:
-            ripple.draw(canvas, w, h, d, cs.onSurfaceVariant, barPath)
 
         val midY = h * 0.5f
         val iconSz = 24.0f * d
@@ -2134,6 +2241,15 @@ class DockedToolbarDelegate implements NodeDelegate:
                 if act.selected:
                     paint.setColor(cs.secondaryContainer)
                     canvas.drawCircle(cx, midY, 20.0f * d, paint)
+                if ripple.active && rippleZone == i:
+                    val rRad = 20.0f * d
+                    val rSz = 40.0f * d
+                    val rSave = canvas.save()
+                    canvas.translate(cx - rRad, midY - rRad)
+                    barPath.reset()
+                    barPath.addCircle(rRad, rRad, rRad, Path.Direction.CW)
+                    ripple.draw(canvas, rSz, rSz, d, act.selected ? cs.onSecondaryContainer : cs.onSurfaceVariant, barPath)
+                    canvas.restoreToCount(rSave)
                 val col = act.selected ? cs.onSecondaryContainer : cs.onSurfaceVariant
                 KoraIcons.draw(canvas, act.icon, act.selected, cx, midY, iconSz, ColorArgb.withAlpha(col, act.enabled ? 1.0f : 0.38f))
 
@@ -2141,9 +2257,18 @@ class DockedToolbarDelegate implements NodeDelegate:
             val fSz = fabSizePx(d)
             val fR = 16.0f * d
             val fx = fabCenterX(w, d)
-            rect.set(fx - (fSz * 0.5f), midY - (fSz * 0.5f), fx + (fSz * 0.5f), midY + (fSz * 0.5f))
+            val fLeft = fx - (fSz * 0.5f)
+            val fTop = midY - (fSz * 0.5f)
+            rect.set(fLeft, fTop, fLeft + fSz, fTop + fSz)
             paint.setColor(cs.primaryContainer)
             canvas.drawRoundRect(rect, fR, fR, paint)
+            if ripple.active && rippleZone == -2:
+                val fSave = canvas.save()
+                canvas.translate(fLeft, fTop)
+                barPath.reset()
+                barPath.addRoundRect(0.0f, 0.0f, fSz, fSz, fR, fR, Path.Direction.CW)
+                ripple.draw(canvas, fSz, fSz, d, cs.onPrimaryContainer, barPath)
+                canvas.restoreToCount(fSave)
             KoraIcons.draw(canvas, fabIcon, true, fx, midY, 24.0f * d, cs.onPrimaryContainer)
 
     override fn onTouch(ctx: KoraContext, nodeId: i32, action: i32, x: f32, y: f32, rawX: f32, rawY: f32) -> bool:
@@ -2151,13 +2276,28 @@ class DockedToolbarDelegate implements NodeDelegate:
             downX = x
             downY = y
             moved = false
-            val zDown = hitZone(x, y, ctx.pool.w[nodeId], ctx.density, ctx.pool.h[nodeId])
+            val w = ctx.pool.w[nodeId]
+            val h = ctx.pool.h[nodeId]
+            val d = ctx.density
+            val zDown = hitZone(x, y, w, d, h)
             var canPress = zDown == -2
             if zDown >= 0 && zDown < actions.size():
                 val actDown = actions.get(zDown) as ToolbarAction
                 canPress = actDown != null && actDown.enabled
             if canPress:
-                ripple.press(x, y)
+                val midY = h > 1.0f ? (h * 0.5f) : (ToolbarTokenVals.DockedContainerHeight * 0.5f * d)
+                var zx = 0.0f
+                var zy = 0.0f
+                if zDown == -2:
+                    val fSz = fabSizePx(d)
+                    zx = fabCenterX(w, d) - (fSz * 0.5f)
+                    zy = midY - (fSz * 0.5f)
+                else:
+                    val rRad = 20.0f * d
+                    zx = actionCenterX(zDown, w, d) - rRad
+                    zy = midY - rRad
+                rippleZone = zDown
+                ripple.press(x - zx, y - zy)
                 ctx.requestTick(nodeId)
             return true
         elif action == MotionEvent.ACTION_MOVE:
@@ -2194,10 +2334,14 @@ class DockedToolbarDelegate implements NodeDelegate:
 
     @kora_frame_hot
     override fn onTick(ctx: KoraContext, nodeId: i32, dtSec: f32) -> bool:
-        return ripple.step(dtSec)
+        val rA = ripple.step(dtSec)
+        if !rA:
+            rippleZone = -1
+        return rA
 
     override fn onDetach(ctx: KoraContext, nodeId: i32) -> void:
         ripple.cancel()
+        rippleZone = -1
 
 object DockedToolbar:
     const FAB_NONE: i32 = 0
@@ -2239,6 +2383,7 @@ class AppBarDelegate implements NodeDelegate:
     var downY: f32 = 0.0f
     var moved: bool = false
     var pressedZone: i32 = -1
+    var rippleZone: i32 = -1
     var ripple: RippleState = RippleState(true)
 
     var paint: Paint = Paint(Paint.ANTI_ALIAS_FLAG)
@@ -2328,11 +2473,16 @@ class AppBarDelegate implements NodeDelegate:
         val n = actionIcons.size()
 
         # Icon-centered 44dp circular ripple (never full-bar rectangle)
-        if ripple.active && (pressedZone == -2 || (pressedZone >= 0 && pressedZone < n)):
-            val rCx = pressedZone == -2 ? (28.0f * d) : (w - (28.0f * d) - (((n - 1 - pressedZone) as f32) * (48.0f * d)))
+        if ripple.active && ((rippleZone == -2 && navIcon >= 0) || (rippleZone >= 0 && rippleZone < n)):
+            val rCx = rippleZone == -2 ? (28.0f * d) : (w - (28.0f * d) - (((n - 1 - rippleZone) as f32) * (48.0f * d)))
+            val rRad = 22.0f * d
+            val rSz = 44.0f * d
+            val rSave = canvas.save()
+            canvas.translate(rCx - rRad, topMidY - rRad)
             clipPath.reset()
-            clipPath.addCircle(rCx, topMidY, 22.0f * d, Path.Direction.CW)
-            ripple.draw(canvas, w, topBarH, d, cs.onSurfaceVariant, clipPath)
+            clipPath.addCircle(rRad, rRad, rRad, Path.Direction.CW)
+            ripple.draw(canvas, rSz, rSz, d, cs.onSurfaceVariant, clipPath)
+            canvas.restoreToCount(rSave)
 
         # Leading navigation icon
         if navIcon >= 0:
@@ -2412,7 +2562,9 @@ class AppBarDelegate implements NodeDelegate:
                 val topMidY = (collapsedHeightDp() * d) * 0.5f
                 val n = actionIcons.size()
                 val rCx = pressedZone == -2 ? (28.0f * d) : (w - (28.0f * d) - (((n - 1 - pressedZone) as f32) * (48.0f * d)))
-                ripple.press(rCx, topMidY)
+                val rRad = 22.0f * d
+                rippleZone = pressedZone
+                ripple.press(x - (rCx - rRad), y - (topMidY - rRad))
                 ctx.requestTick(nodeId)
             return true
         elif action == MotionEvent.ACTION_MOVE:
@@ -2452,11 +2604,13 @@ class AppBarDelegate implements NodeDelegate:
         val alive = ripple.step(dtSec)
         if !alive:
             pressedZone = -1
+            rippleZone = -1
         return alive
 
     override fn onDetach(ctx: KoraContext, nodeId: i32) -> void:
         ripple.cancel()
         pressedZone = -1
+        rippleZone = -1
 
 object AppBar:
     const SMALL: i32 = 0

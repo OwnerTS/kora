@@ -562,10 +562,9 @@ object ComponentDetailPage:
                 ctx.popParent()
 
             ComponentId.CAROUSEL ->
-                val cTitle = KoraLayout.column(ctx, gapDp = 8.0f, padDp = 0.0f)
+                val cTitle = KoraLayout.column(ctx, gapDp = 12.0f, padDp = 0.0f)
                 ctx.pool.setSize(cTitle, -2.0f, -1.0f)
                 ctx.pushParent(cTitle)
-                Text.create(ctx, "Multi-browse carousel", typeRole = Md3eStyle.TYPE_TITLE_SMALL, colorRole = Md3eStyle.ROLE_PRIMARY)
                 val cItems: [CarouselItemData] = [
                     CarouselItemData("Expressive", "Lively spring motion", 0, 0, Symbol.ANIMATION, "NEW", MaterialShapesLib.SHAPE_FLOWER),
                     CarouselItemData("35 Shapes", "Organic contours", 0, 0, Symbol.WAND_STARS, "", MaterialShapesLib.SHAPE_COOKIE_7_SIDED),
@@ -573,8 +572,12 @@ object ComponentDetailPage:
                     CarouselItemData("Dynamic Color", "Light & dark palettes", 0, 0, Symbol.PALETTE, "", MaterialShapesLib.SHAPE_ARCH),
                     CarouselItemData("Adaptive", "Phones & tablets", 0, 0, Symbol.TABLET, "", MaterialShapesLib.SHAPE_CLOVER_4_LEAF)
                 ]
-                val cState = CarouselState(cItems, 0)
-                Carousel.create(ctx, cState, 200.0f, 240.0f, 8.0f, 28.0f, true)
+                Text.create(ctx, "Centered hero carousel", typeRole = Md3eStyle.TYPE_TITLE_SMALL, colorRole = Md3eStyle.ROLE_PRIMARY)
+                val heroState = CarouselState(cItems, 2)
+                Carousel.centeredHero(ctx, heroState, 210.0f, 236.0f, 8.0f, 28.0f, true, 0.0f)
+                Text.create(ctx, "Multi-browse carousel", typeRole = Md3eStyle.TYPE_TITLE_SMALL, colorRole = Md3eStyle.ROLE_PRIMARY)
+                val mbState = CarouselState(cItems, 0)
+                Carousel.create(ctx, mbState, 190.0f, 220.0f, 8.0f, 28.0f, true, 0.0f, Carousel.MODE_MULTI_BROWSE)
                 ctx.popParent()
 
             ComponentId.CHECKBOXES ->
@@ -611,7 +614,7 @@ object ComponentDetailPage:
             ComponentId.DATE_PICKERS ->
                 sectionCard(ctx, "Inline calendar & input")
                 val dLbl = Text.create(ctx, "Choose a date below", typeRole = Md3eStyle.TYPE_BODY_SMALL, colorRole = Md3eStyle.ROLE_PRIMARY)
-                DatePicker.create(ctx, DetailDateListener(ctx, dLbl))
+                DatePicker.createEmbedded(ctx, DetailDateListener(ctx, dLbl))
                 Divider.horizontal(ctx)
                 DateInput.create(ctx, "Event date", 1900, 2100, DetailDateListener(ctx, dLbl))
                 Button.create(ctx, "Open date dialog", Button.VARIANT_TONAL, Md3eStyle.SIZE_S, Symbol.CALENDAR_MONTH, -1, Button.SHAPE_ROUND, true, DetailOpenDialogRunnable(ctx, 0, dateDialogId, timeDialogId))
@@ -709,7 +712,7 @@ object ComponentDetailPage:
                 mItems.add(KoraMenuItem.of(0, "Rename", Symbol.EDIT, 0))
                 mItems.add(KoraMenuItem.of(1, "Share", Symbol.SHARE, 0))
                 mItems.add(KoraMenuItem.of(2, "Delete", Symbol.DELETE, 1))
-                val menuId = KoraMenu.create(ctx, mItems, KoraMenu.STANDARD, false, null)
+                val menuId = KoraMenu.create(ctx, mItems, KoraMenu.SEGMENTED, false, null)
                 ctx.pool.removeChild(menuId)
                 Button.create(ctx, "Show menu", Button.VARIANT_TONAL, Md3eStyle.SIZE_S, Symbol.MORE_VERT, -1, Button.SHAPE_ROUND, true, DetailToggleMenuRunnable(ctx, menuId))
                 ctx.attachToParent(menuId)
