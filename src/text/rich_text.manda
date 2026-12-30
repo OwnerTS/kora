@@ -177,7 +177,7 @@ class RichTextBuilder:
             return self
         val spanFlags = Spanned.SPAN_EXCLUSIVE_EXCLUSIVE
         if spec.hasPillBg():
-            val fg = spec.hasColor() ? spec.color : 0xFF1D1B20
+            val fg: i32 = spec.hasColor() ? spec.color : (0xFF1D1B20 as i32)
             val radPx = spec.pillRadiusDp * density
             val padHPx = spec.pillPadHDp * density
             val padVPx = 2.0f * density
@@ -203,7 +203,7 @@ class RichTextBuilder:
         if spec.needsMetricSpan():
             builder.setSpan(KoraMetricSpan(spec), start, end, spanFlags)
         if spec.hasLink():
-            val linkColor = spec.hasColor() ? spec.color : 0xFF6750A4
+            val linkColor: i32 = spec.hasColor() ? spec.color : (0xFF6750A4 as i32)
             builder.setSpan(KoraLinkSpan(spec.linkId, linkColor, spec.isUnderline(), null), start, end, spanFlags)
         return self
 

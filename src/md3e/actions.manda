@@ -2405,6 +2405,7 @@ object FabMenu:
         ctx.pool.setDelegate(id, del)
         ctx.attachToParent(id)
         ctx.pushParent(id)
+        defer ctx.popParent()
         if body != null:
             body.run()
         val ctxRef = ctx
@@ -2423,7 +2424,6 @@ object FabMenu:
         if expanded:
             del.installBackHandler(ctx, id)
         del.refreshChildren(ctx, id)
-        ctx.popParent()
         return id
 
     static fn item(

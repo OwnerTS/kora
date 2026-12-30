@@ -1743,6 +1743,7 @@ object BadgedBox:
         ctx.pool.setDelegate(id, del)
         ctx.attachToParent(id)
         ctx.pushParent(id)
+        defer ctx.popParent()
         if anchor != null:
             anchor.run()
             del.anchorId = ctx.pool.lastChild[id]
@@ -1751,7 +1752,6 @@ object BadgedBox:
             val last = ctx.pool.lastChild[id]
             if last != del.anchorId:
                 del.badgeId = last
-        ctx.popParent()
         return id
 
 # ---------- Scrim ----------

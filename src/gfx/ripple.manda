@@ -172,6 +172,21 @@ class RippleState:
     fn cancel() -> void:
         release()
 
+    fn reset() -> void:
+        active = false
+        releasing = false
+        elapsedMs = 0.0f
+        releaseElapsedMs = 0.0f
+        alpha = 0.0f
+        radiusPercent = 0.0f
+        centerPercent = 0.0f
+        hovered = false
+        focused = false
+        dragged = false
+        hoverAmount = 0.0f
+        focusAmount = 0.0f
+        dragAmount = 0.0f
+
     fn step(dtSec: f32) -> bool:
         val targetH = hovered ? 1.0f : 0.0f
         val targetF = focused ? 1.0f : 0.0f

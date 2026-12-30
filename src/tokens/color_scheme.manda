@@ -245,7 +245,7 @@ class ColorScheme:
 
         c.primary = newPrimary
         c.surfaceTint = newPrimary
-        c.onPrimary = HctColor.argbToTone(newPrimary) < 50.0f ? 0xFFFFFFFF : HctColor.hctToArgb(pHue, pChroma, 15.0f)
+        c.onPrimary = HctColor.argbToTone(newPrimary) < 50.0f ? (0xFFFFFFFF as i32) : HctColor.hctToArgb(pHue, pChroma, 15.0f)
         c.primaryContainer = HctColor.hctToArgb(pHue, pChroma, dark ? 30.0f : 90.0f)
         c.onPrimaryContainer = HctColor.hctToArgb(pHue, pChroma, dark ? 90.0f : 10.0f)
         c.inversePrimary = HctColor.hctToArgb(pHue, pChroma, dark ? 40.0f : 80.0f)
@@ -255,7 +255,7 @@ class ColorScheme:
         c.onPrimaryFixedVariant = HctColor.hctToArgb(pHue, pChroma, 30.0f)
 
         c.secondary = newSecondary
-        c.onSecondary = HctColor.argbToTone(newSecondary) < 50.0f ? 0xFFFFFFFF : HctColor.hctToArgb(sHue, sChroma, 15.0f)
+        c.onSecondary = HctColor.argbToTone(newSecondary) < 50.0f ? (0xFFFFFFFF as i32) : HctColor.hctToArgb(sHue, sChroma, 15.0f)
         c.secondaryContainer = HctColor.hctToArgb(sHue, sChroma, dark ? 30.0f : 90.0f)
         c.onSecondaryContainer = HctColor.hctToArgb(sHue, sChroma, dark ? 90.0f : 10.0f)
         c.secondaryFixed = HctColor.hctToArgb(sHue, sChroma, 90.0f)
@@ -264,7 +264,7 @@ class ColorScheme:
         c.onSecondaryFixedVariant = HctColor.hctToArgb(sHue, sChroma, 30.0f)
 
         c.tertiary = newTertiary
-        c.onTertiary = HctColor.argbToTone(newTertiary) < 50.0f ? 0xFFFFFFFF : HctColor.hctToArgb(tHue, tChroma, 15.0f)
+        c.onTertiary = HctColor.argbToTone(newTertiary) < 50.0f ? (0xFFFFFFFF as i32) : HctColor.hctToArgb(tHue, tChroma, 15.0f)
         c.tertiaryContainer = HctColor.hctToArgb(tHue, tChroma, dark ? 30.0f : 90.0f)
         c.onTertiaryContainer = HctColor.hctToArgb(tHue, tChroma, dark ? 90.0f : 10.0f)
         c.tertiaryFixed = HctColor.hctToArgb(tHue, tChroma, 90.0f)

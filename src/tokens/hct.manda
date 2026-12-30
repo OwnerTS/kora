@@ -481,16 +481,16 @@ object HctColor:
             s.primary = hctToArgb(hue, pChroma, pTone)
             s.onPrimary = 0xFFFFFFFF
             s.primaryContainer = hctToArgb(hue, pChroma, pcTone)
-            s.onPrimaryContainer = c >= 0.5f ? 0xFFFFFFFF : hctToArgb(hue, pChroma, onPcTone)
+            s.onPrimaryContainer = c >= 0.5f ? (0xFFFFFFFF as i32) : hctToArgb(hue, pChroma, onPcTone)
             s.inversePrimary = hctToArgb(hue, pChroma, 80.0f)
             s.secondary = hctToArgb(hue, sChroma, pTone)
             s.onSecondary = 0xFFFFFFFF
             s.secondaryContainer = hctToArgb(hue, sChroma, pcTone)
-            s.onSecondaryContainer = c >= 0.5f ? 0xFFFFFFFF : hctToArgb(hue, sChroma, onPcTone)
+            s.onSecondaryContainer = c >= 0.5f ? (0xFFFFFFFF as i32) : hctToArgb(hue, sChroma, onPcTone)
             s.tertiary = hctToArgb(tHue, tChroma, pTone)
             s.onTertiary = 0xFFFFFFFF
             s.tertiaryContainer = hctToArgb(tHue, tChroma, pcTone)
-            s.onTertiaryContainer = c >= 0.5f ? 0xFFFFFFFF : hctToArgb(tHue, tChroma, onPcTone)
+            s.onTertiaryContainer = c >= 0.5f ? (0xFFFFFFFF as i32) : hctToArgb(tHue, tChroma, onPcTone)
             s.background = hctToArgb(hue, nChroma, 98.0f)
             s.onBackground = hctToArgb(hue, nChroma, onSurfTone)
             s.surface = hctToArgb(hue, nChroma, 98.0f)
@@ -503,7 +503,7 @@ object HctColor:
             s.error = hctToArgb(errHue, errChroma, pTone)
             s.onError = 0xFFFFFFFF
             s.errorContainer = hctToArgb(errHue, errChroma, pcTone)
-            s.onErrorContainer = c >= 0.5f ? 0xFFFFFFFF : hctToArgb(errHue, errChroma, onPcTone)
+            s.onErrorContainer = c >= 0.5f ? (0xFFFFFFFF as i32) : hctToArgb(errHue, errChroma, onPcTone)
             s.outline = hctToArgb(hue, nvChroma, outTone)
             s.outlineVariant = hctToArgb(hue, nvChroma, outVarTone)
             s.scrim = 0xFF000000

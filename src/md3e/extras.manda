@@ -2703,13 +2703,13 @@ object AppBarRow:
         pool.setDelegate(id, del)
         pool.setFlag(id, (NodePool.NF_INTERACTIVE | NodePool.NF_CLICKABLE), true)
         pool.setA11y(id, "toolbar", "App bar row")
+        ctx.attachToParent(id)
         ctx.pushParent(id)
+        defer ctx.popParent()
         del.menuId = KoraMenu.create(ctx, ArrayList(), KoraMenu.STANDARD, false, AppBarOverflowMenuListener(del, ctx))
-        ctx.popParent()
         val mdRow = pool.getDelegate(del.menuId) as? KoraMenuDelegate
         if mdRow != null:
             mdRow.onDismiss = AppBarOverflowDismissListener(del, ctx)
-        ctx.attachToParent(id)
         return id
 
     static fn visibleItemCount(ctx: KoraContext, nodeId: i32) -> i32:
@@ -2736,13 +2736,13 @@ object AppBarColumn:
         pool.setDelegate(id, del)
         pool.setFlag(id, (NodePool.NF_INTERACTIVE | NodePool.NF_CLICKABLE), true)
         pool.setA11y(id, "toolbar", "App bar column")
+        ctx.attachToParent(id)
         ctx.pushParent(id)
+        defer ctx.popParent()
         del.menuId = KoraMenu.create(ctx, ArrayList(), KoraMenu.STANDARD, false, AppBarOverflowMenuListener(del, ctx))
-        ctx.popParent()
         val mdCol = pool.getDelegate(del.menuId) as? KoraMenuDelegate
         if mdCol != null:
             mdCol.onDismiss = AppBarOverflowDismissListener(del, ctx)
-        ctx.attachToParent(id)
         return id
 
     static fn visibleItemCount(ctx: KoraContext, nodeId: i32) -> i32:
@@ -2856,10 +2856,7 @@ class DateInputDelegate implements NodeDelegate:
         if !stylesInit || lastEditPx != px:
             editText.setTextSize(TypedValue.COMPLEX_UNIT_PX, px)
             lastEditPx = px
-        val wantHint = (focused || text.length() > 0) ? placeholder : ""
-        val curHint = editText.getHint()
-        if curHint == null || !curHint.toString().equals(wantHint):
-            editText.setHint(wantHint)
+        # Placeholder is drawn on Canvas so EditText.setHint never triggers mid-IME relayout.
         stylesInit = true
 
     fn onNativeFocusChanged(ctx: KoraContext, hasFocus: bool):
@@ -2867,6 +2864,10 @@ class DateInputDelegate implements NodeDelegate:
             return
         focused = hasFocus
         syncEditStyle(ctx)
+        if hasFocus && editText != null && ctx != null:
+            val hv = ctx.hostView as? KoraHostView
+            if hv != null && !hv.isImeVisible(editText):
+                hv.requestImeForView(editText, 4)
         if ctx != null && nodeRef >= 0:
             ctx.markDirty(nodeRef, NodePool.DF_DRAW)
 
@@ -2897,7 +2898,7 @@ class DateInputDelegate implements NodeDelegate:
         val et = EditText(ctx.androidContext)
         et.setSingleLine(true)
         et.setBackground(null)
-        et.setHint(focused ? placeholder : "")
+        et.setHint("")
         et.setHintTextColor(ctx.colors.onSurfaceVariant)
         et.setTextColor(ctx.colors.onSurface)
         val initPx = 16.0f * ctx.density * ctx.fontScale
@@ -3072,7 +3073,7 @@ class DateInputDelegate implements NodeDelegate:
         # Calendar icon trailing (24dp)
         KoraIcons.draw(canvas, Symbol.CALENDAR_TODAY, false, w - (28.0f * d), (boxTop + boxBot) * 0.5f, 24.0f * d, hasErr ? cs.error : cs.onSurfaceVariant)
 
-        # Fallback text rendering when EditText isn't mounted (headless/preview)
+        # Draw placeholder on Canvas (never mutating EditText hint mid-IME); draw text fallback only when headless.
         if editText == null:
             if floatLabel:
                 ctx.typeScale.applyToPaint(textPaint, ctx.typeScale.bodyLarge, d, ctx.fontScale)
@@ -3081,6 +3082,10 @@ class DateInputDelegate implements NodeDelegate:
                 NavDrawUtil.drawStartText(canvas, shown, 16.0f * d, (boxTop + boxBot) * 0.5f, textPaint)
         else:
             syncEditStyle(ctx)
+            if floatLabel && text.length() == 0:
+                ctx.typeScale.applyToPaint(textPaint, ctx.typeScale.bodyLarge, d, ctx.fontScale)
+                textPaint.setColor(cs.onSurfaceVariant)
+                NavDrawUtil.drawStartText(canvas, placeholder, 16.0f * d, (boxTop + boxBot) * 0.5f, textPaint)
 
         # Reserve 16dp supporting line blank unless showing validation error
         if hasErr:
@@ -3266,7 +3271,7 @@ class DateRangeInputDelegate implements NodeDelegate:
         val updText = !stylesInit || lastTextCol != cs.onSurface
         val updHint = !stylesInit || lastHintCol != cs.onSurfaceVariant
         val updPx = !stylesInit || lastEditPx != px
-        val hintStr = CalendarLocale.numericPlaceholder()
+        # Placeholders are drawn on Canvas so EditText.setHint never triggers mid-IME relayout.
         if startEdit != null:
             if updText:
                 startEdit.setTextColor(cs.onSurface)
@@ -3274,10 +3279,6 @@ class DateRangeInputDelegate implements NodeDelegate:
                 startEdit.setHintTextColor(cs.onSurfaceVariant)
             if updPx:
                 startEdit.setTextSize(TypedValue.COMPLEX_UNIT_PX, px)
-            val sh = (startFocused || startText.length() > 0) ? hintStr : ""
-            val curSh = startEdit.getHint()
-            if curSh == null || !curSh.toString().equals(sh):
-                startEdit.setHint(sh)
         if endEdit != null:
             if updText:
                 endEdit.setTextColor(cs.onSurface)
@@ -3285,10 +3286,6 @@ class DateRangeInputDelegate implements NodeDelegate:
                 endEdit.setHintTextColor(cs.onSurfaceVariant)
             if updPx:
                 endEdit.setTextSize(TypedValue.COMPLEX_UNIT_PX, px)
-            val eh = (endFocused || endText.length() > 0) ? hintStr : ""
-            val curEh = endEdit.getHint()
-            if curEh == null || !curEh.toString().equals(eh):
-                endEdit.setHint(eh)
         lastTextCol = cs.onSurface
         lastHintCol = cs.onSurfaceVariant
         lastEditPx = px
@@ -3304,6 +3301,11 @@ class DateRangeInputDelegate implements NodeDelegate:
                 return
             endFocused = hasFocus
         syncEditStyles(ctx)
+        if hasFocus && ctx != null:
+            val targetEd = isStart ? startEdit : endEdit
+            val hv = ctx.hostView as? KoraHostView
+            if targetEd != null && hv != null && !hv.isImeVisible(targetEd):
+                hv.requestImeForView(targetEd, 4)
         if ctx != null && nodeRef >= 0:
             ctx.markDirty(nodeRef, NodePool.DF_DRAW)
 
@@ -3574,7 +3576,7 @@ class DateRangeInputDelegate implements NodeDelegate:
             ctx.typeScale.applyToPaint(textPaint, ctx.typeScale.bodyLarge, d, ctx.fontScale)
             textPaint.setColor(hasErr ? cs.error : cs.onSurfaceVariant)
             NavDrawUtil.drawStartText(canvas, lbl, l + (12.0f * d), (boxTop + boxBot) * 0.5f, textPaint)
-        if showFallback && floatLabel:
+        if floatLabel && (raw.length() == 0 || showFallback):
             ctx.typeScale.applyToPaint(textPaint, ctx.typeScale.bodyMedium, d, ctx.fontScale)
             textPaint.setColor(raw.length() > 0 ? cs.onSurface : cs.onSurfaceVariant)
             NavDrawUtil.drawStartText(canvas, raw.length() > 0 ? raw : CalendarLocale.numericPlaceholder(), l + (12.0f * d), (boxTop + boxBot) * 0.5f, textPaint)
@@ -4215,16 +4217,16 @@ object DatePickerDialog:
         pool.setFlag(id, (NodePool.NF_INTERACTIVE | NodePool.NF_CLICKABLE | NodePool.NF_ENABLED), true)
         pool.alpha[id] = 0.0f
         pool.setA11y(id, "dialog", title)
+        ctx.attachToParent(id)
         ctx.pushParent(id)
+        defer ctx.popParent()
         del.pickerId = rangeMode ? DatePicker.createRangeEmbedded(ctx, null) : DatePicker.createEmbedded(ctx, null)
         val dp = pool.getDelegate(del.pickerId) as? DatePickerDelegate
         if dp != null:
             val notifyCb: Runnable = || => ctx.markDirty(id, NodePool.DF_DRAW)
             dp.onChangedNotify = notifyCb
         del.inputId = rangeMode ? DateRangeInput.create(ctx, 1900, 2100, null) : DateInput.create(ctx, "Date", 1900, 2100, null)
-        ctx.popParent()
         del.syncChildVisibility(ctx)
-        ctx.attachToParent(id)
         return id
 
     static fn show(ctx: KoraContext, dialogId: i32):
@@ -5467,12 +5469,12 @@ object TimePickerDialog:
         pool.setFlag(id, (NodePool.NF_INTERACTIVE | NodePool.NF_CLICKABLE | NodePool.NF_ENABLED), true)
         pool.alpha[id] = 0.0f
         pool.setA11y(id, "dialog", title)
+        ctx.attachToParent(id)
         ctx.pushParent(id)
+        defer ctx.popParent()
         del.pickerId = TimePicker.create(ctx, mode, hour24, minute, is24Hour, null)
         pool.setFlag(del.pickerId, NodePool.NF_VISIBLE, false)
         pool.alpha[del.pickerId] = 0.0f
-        ctx.popParent()
-        ctx.attachToParent(id)
         return id
 
     static fn show(ctx: KoraContext, dialogId: i32):

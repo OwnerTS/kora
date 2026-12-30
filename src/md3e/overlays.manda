@@ -2591,13 +2591,13 @@ object ExposedDropdownMenu:
             for i in 0..n:
                 val opt = options.get(i) as String
                 menuItems.add(KoraMenuItem.of(i, opt != null ? opt : "", -1, 0))
+        ctx.attachToParent(id)
         ctx.pushParent(id)
+        defer ctx.popParent()
         del.menuId = KoraMenu.create(ctx, menuItems, KoraMenu.STANDARD, false, ExposedDropdownMenuListener(del, ctx))
-        ctx.popParent()
         val md = pool.getDelegate(del.menuId) as? KoraMenuDelegate
         if md != null:
             md.onDismiss = ExposedDropdownDismissListener(del, ctx)
-        ctx.attachToParent(id)
         return id
 
 # ============================================================================

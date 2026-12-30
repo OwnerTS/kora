@@ -1635,10 +1635,11 @@ object ModalWideNavigationRail:
     ) -> i32:
         val pool = ctx.pool
         val id = pool.alloc(NodePool.NK_OVERLAY)
+        ctx.attachToParent(id)
         ctx.pushParent(id)
+        defer ctx.popParent()
         val railId = WideNavigationRail.create(ctx, items, selectedIndex, expanded, headerFabIcon, headerFabLabel, onSelect, onFabClick)
         pool.setFlag(railId, NodePool.NF_VISIBLE, false)
-        ctx.popParent()
         val del = ModalWideNavigationRailDelegate(railId, onDismiss)
         del.nodeRef = id
         val railDel = pool.getDelegate(railId) as? NavRailDelegate
@@ -1650,7 +1651,6 @@ object ModalWideNavigationRail:
         pool.setFlag(id, (NodePool.NF_INTERACTIVE | NodePool.NF_CLICKABLE | NodePool.NF_ENABLED | NodePool.NF_SCROLLABLE), true)
         pool.alpha[id] = 0.0f
         pool.setA11y(id, "navigation", "Modal wide navigation rail")
-        ctx.attachToParent(id)
         return id
 
     static fn open(ctx: KoraContext, nodeId: i32):

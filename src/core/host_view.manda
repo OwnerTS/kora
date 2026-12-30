@@ -854,20 +854,28 @@ class KoraHostView extends ViewGroup:
             val ix = absX as i32
             val iy = absY as i32
             val occluded = !outOfClip && isOccludedByLaterSibling(pool, nid, ix, iy, ix + cw, iy + ch)
+            val vertClipped = !outOfClip && (absY < clipT || (absY + (ch as f32)) > clipB)
+            if !occluded && childView.hasFocus() && (outOfClip || vertClipped) && !pendingBringIntoView && !smoothScrollActive && isImeVisible(childView):
+                val curImeB = imeInsetBottomPx
+                val curClipB = clipB as i32
+                if lastBringIntoViewNid != nid || lastBringIntoViewImeB != curImeB || lastBringIntoViewClipB != curClipB:
+                    pendingBringIntoView = true
+                    val selfRef = self
+                    val targetView = childView
+                    self.postOnAnimation(|| => {
+                        selfRef.pendingBringIntoView = false
+                        selfRef.bringFocusedIslandIntoView(targetView)
+                    })
             if outOfClip || occluded:
-                # Preserve focus during temporary clip/scroll/IME animation; hide visually only!
-                if childView.hasFocus() && outOfClip && !occluded && !pendingBringIntoView && !smoothScrollActive && isImeVisible(childView):
-                    val curImeB = imeInsetBottomPx
-                    val curClipB = clipB as i32
-                    if lastBringIntoViewNid != nid || lastBringIntoViewImeB != curImeB || lastBringIntoViewClipB != curClipB:
-                        pendingBringIntoView = true
-                        val selfRef = self
-                        val targetView = childView
-                        self.postOnAnimation(|| => {
-                            selfRef.pendingBringIntoView = false
-                            selfRef.bringFocusedIslandIntoView(targetView)
-                        })
-                if childView.getVisibility() != View.INVISIBLE:
+                # Keep focused IME targets VISIBLE with empty clipBounds during transient scroll/IME animation
+                # because View.INVISIBLE drops Android focus mid-typing!
+                if !occluded && childView.hasFocus() && isImeVisible(childView):
+                    islandClipRect.set(0, 0, 0, 0)
+                    if !childView.getClipBounds(islandClipCheckRect) || !islandClipCheckRect.isEmpty():
+                        childView.setClipBounds(islandClipRect)
+                    if childView.getVisibility() != View.VISIBLE:
+                        childView.setVisibility(View.VISIBLE)
+                elif childView.getVisibility() != View.INVISIBLE:
                     childView.setVisibility(View.INVISIBLE)
             else:
                 if childView.getVisibility() != View.VISIBLE:

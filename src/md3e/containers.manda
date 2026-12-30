@@ -425,8 +425,8 @@ object Card:
         ctx.attachToParent(id)
         if body != null:
             ctx.beginMount(id)
+            defer ctx.endMount()
             ErrorBoundary.runSafe(ctx, "card_body", body)
-            ctx.endMount()
         return id
 
     static fn filled(ctx: KoraContext, padDp: f32 = 16.0f, onClick: Runnable = null, body: Runnable = null) -> i32:
@@ -2463,8 +2463,8 @@ object PullToRefresh:
         ctx.attachToParent(id)
         if body != null:
             ctx.beginMount(id)
+            defer ctx.endMount()
             ErrorBoundary.runSafe(ctx, "pull_refresh_body", body)
-            ctx.endMount()
         # Append indicator overlay LAST so it draws crisp and unobstructed above content!
         val indId = pool.alloc(NodePool.NK_CUSTOM)
         pool.setFlag(indId, (NodePool.NF_INTERACTIVE | NodePool.NF_CLICKABLE | NodePool.NF_SCROLLABLE), false)
@@ -2878,6 +2878,6 @@ object SwipeToDismissBox:
         ctx.attachToParent(id)
         if body != null:
             ctx.beginMount(id)
+            defer ctx.endMount()
             ErrorBoundary.runSafe(ctx, "swipe_dismiss_body", body)
-            ctx.endMount()
         return id

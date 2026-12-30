@@ -1528,6 +1528,7 @@ manda-stub version=3 package="kora/framework" {
         method "press" "(FF)V"
         method "pressIn" "(FFFF)V"
         method "release" "()V"
+        method "reset" "()V"
         method "resolveEndRadius" "(FFZFF)F" static=#true
         method "setDragged" "(Z)V"
         method "setFocused" "(Z)V"

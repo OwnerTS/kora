@@ -80,7 +80,7 @@ object KoraExteraAdapter:
     static fn syncFromColors(koraCtx: KoraContext, primaryArgb: i32, surfaceArgb: i32, dark: bool):
         if koraCtx == null || koraCtx.isDisposed:
             return
-        val seed = primaryArgb != 0 ? primaryArgb : 0xFF6750A4
+        val seed: i32 = primaryArgb != 0 ? primaryArgb : (0xFF6750A4 as i32)
         val scheme = DynamicColor.fromSeed(seed, dark)
         if surfaceArgb != 0:
             val surfHue = HctColor.argbToHue(surfaceArgb)

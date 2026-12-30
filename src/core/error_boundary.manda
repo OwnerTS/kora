@@ -46,10 +46,14 @@ object ErrorBoundary:
     static fn runSafe(ctx: KoraContext, label: String, action: Runnable) -> bool:
         if action == null:
             return true
+        val savedDepth = (ctx != null && !ctx.isDisposed) ? ctx.cursorStack.len() : -1
         try:
             action.run()
             return true
         catch e:
+            if savedDepth >= 0 && ctx != null && !ctx.isDisposed:
+                while ctx.cursorStack.len() > savedDepth:
+                    ctx.popParent()
             val msg = e != null ? e.toString() : "unknown error"
             recordError(ctx, label, msg)
             return false

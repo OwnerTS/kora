@@ -392,6 +392,7 @@ class HomeComponentCardDelegate implements NodeDelegate:
         return false
 
     override fn onClick(ctx: KoraContext, nodeId: i32) -> void:
+        ripple.reset()
         if onOpen != null:
             onOpen.onOpenComponent(item.id)
 
@@ -400,7 +401,7 @@ class HomeComponentCardDelegate implements NodeDelegate:
         return ripple.step(dtSec)
 
     override fn onDetach(ctx: KoraContext, nodeId: i32) -> void:
-        ripple.cancel()
+        ripple.reset()
 
 object HomePage:
     @kora_component
