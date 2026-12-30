@@ -4,11 +4,44 @@ import:
     android:
         graphics: Canvas, Paint, RectF
         util.Log
+    java.util.WeakHashMap
 
 # Isolates widget errors so plugin bugs never crash host apps (e.g. exteraGram).
 
 object ErrorBoundary:
     static volatile var lastErrorMessage: String = ""
+    static val errorLock: Object = Object()
+    static val contextErrors: WeakHashMap = WeakHashMap()
+    static val cardRect: RectF = RectF()
+    static val bgPaint: Paint = Paint(Paint.ANTI_ALIAS_FLAG)
+    static val borderPaint: Paint = Paint(Paint.ANTI_ALIAS_FLAG)
+    static val textPaint: Paint = Paint(Paint.ANTI_ALIAS_FLAG)
+    static val drawLock: Object = Object()
+    static val ellipBuf: [f32] = [f32; 1]
+
+    static fn recordError(ctx: KoraContext, label: String, msg: String):
+        val safeMsg = msg != null ? msg : "unknown error"
+        lastErrorMessage = safeMsg
+        lock errorLock:
+            if ctx != null:
+                ctx.errorCount = ctx.errorCount + 1
+                contextErrors.put(ctx, safeMsg)
+        val tagLabel = label != null ? label : "op"
+        Log.e("Kora", f"ErrorBoundary caught in {tagLabel}: {safeMsg}")
+
+    static fn getLastError(ctx: KoraContext) -> String:
+        if ctx == null:
+            return lastErrorMessage
+        lock errorLock:
+            val entry = contextErrors.get(ctx) as? String
+            return entry != null ? entry : ""
+
+    static fn clearError(ctx: KoraContext):
+        lock errorLock:
+            if ctx != null:
+                contextErrors.remove(ctx)
+            else:
+                lastErrorMessage = ""
 
     static fn runSafe(ctx: KoraContext, label: String, action: Runnable) -> bool:
         if action == null:
@@ -17,37 +50,78 @@ object ErrorBoundary:
             action.run()
             return true
         catch e:
-            if ctx != null:
-                ctx.errorCount = ctx.errorCount + 1
             val msg = e != null ? e.toString() : "unknown error"
-            lastErrorMessage = msg
-            val tagLabel = label != null ? label : "op"
-            Log.e("Kora", f"ErrorBoundary caught in {tagLabel}: {msg}")
+            recordError(ctx, label, msg)
             return false
 
     static fn drawFallbackCard(canvas: Canvas, w: f32, h: f32, msg: String, density: f32):
-        if canvas == null || w <= 0.0f || h <= 0.0f:
-            return
-        val d = density > 0.0f ? density : 1.0f
+        drawFallbackCardThemed(canvas, w, h, msg, density, KoraContext.active())
+
+    static fn ellipsizeMsgLocked(raw: String, availW: f32) -> String:
+        val measured = textPaint.measureText(raw)
+        if measured <= availW:
+            return raw
+        val ellipsis = "..."
+        val ellW = textPaint.measureText(ellipsis)
+        val targetW = availW - ellW
+        if targetW <= 0.0f:
+            return ellipsis
+        val fit = textPaint.breakText(raw, true, targetW, ellipBuf)
+        if fit <= 0:
+            return ellipsis
+        return raw.substring(0, fit) + ellipsis
+
+    static fn drawFallbackCardLocked(canvas: Canvas, w: f32, h: f32, d: f32, msg: String, ctx: KoraContext):
+        var bgColor: i32 = 0xFFFFDAD6 as i32
+        var borderColor: i32 = 0xFFBA1A1A as i32
+        var textColor: i32 = 0xFF410002 as i32
+        if ctx != null && ctx.colors != null:
+            bgColor = ctx.colors.errorContainer
+            borderColor = ctx.colors.error
+            textColor = ctx.colors.onErrorContainer
+
+        var raw = "Kora widget error"
+        if msg != null && msg.length() > 0:
+            raw = f"Kora error: {msg}"
+
         val pad = 8.0f * d
         val radius = 12.0f * d
         val strokeW = 1.0f * d
+        val halfStroke = strokeW * 0.5f
 
-        val rect = RectF(strokeW * 0.5f, strokeW * 0.5f, w - strokeW * 0.5f, h - strokeW * 0.5f)
-        val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+        cardRect.left = halfStroke
+        cardRect.top = halfStroke
+        cardRect.right = w - halfStroke
+        cardRect.bottom = h - halfStroke
+
         bgPaint.setStyle(Paint.Style.FILL)
-        bgPaint.setColor(0xFFFFDAD6)
-        canvas.drawRoundRect(rect, radius, radius, bgPaint)
+        bgPaint.setColor(bgColor)
+        canvas.drawRoundRect(cardRect, radius, radius, bgPaint)
 
-        val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG)
         borderPaint.setStyle(Paint.Style.STROKE)
         borderPaint.setStrokeWidth(strokeW)
-        borderPaint.setColor(0xFFBA1A1A)
-        canvas.drawRoundRect(rect, radius, radius, borderPaint)
+        borderPaint.setColor(borderColor)
+        canvas.drawRoundRect(cardRect, radius, radius, borderPaint)
 
-        val textPaint = Paint(Paint.ANTI_ALIAS_FLAG)
-        textPaint.setColor(0xFF410002)
+        val availW = w - (pad * 2.0f)
+        if availW <= 0.0f:
+            return
+        textPaint.setStyle(Paint.Style.FILL)
+        textPaint.setColor(textColor)
         textPaint.setTextSize(12.0f * d)
-        val display = (msg != null && msg.length() > 0) ? f"Kora error: {msg}" : "Kora widget error"
+        val display = ellipsizeMsgLocked(raw, availW)
         val baseline = pad + textPaint.getTextSize()
-        canvas.drawText(display, pad, baseline < h - pad ? baseline : h * 0.5f, textPaint)
+        var textY = baseline
+        if textY >= (h - pad):
+            textY = h * 0.5f
+        canvas.save()
+        canvas.clipRect(pad, 0.0f, w - pad, h)
+        canvas.drawText(display, pad, textY, textPaint)
+        canvas.restore()
+
+    static fn drawFallbackCardThemed(canvas: Canvas, w: f32, h: f32, msg: String, density: f32, ctx: KoraContext):
+        if canvas == null || w <= 0.0f || h <= 0.0f:
+            return
+        val d = density > 0.0f ? density : 1.0f
+        lock drawLock:
+            drawFallbackCardLocked(canvas, w, h, d, msg, ctx)

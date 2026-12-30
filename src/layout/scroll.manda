@@ -3,12 +3,11 @@ package kora.layout
 import:
     android:
         graphics.Canvas
-        os.SystemClock
         view: MotionEvent, ViewConfiguration
         widget.EdgeEffect
     kora:
-        core: BoundsConst, ErrorBoundary, HeightBounds, KoraContext, KoraHostView, NodeDelegate, NodePool, Size2i, WidthBounds
-        motion: DecayMath, SpringMath
+        core: BoundsConst, ErrorBoundary, FrameClock, HeightBounds, KoraContext, KoraHostView, NodeDelegate, NodePool, Size2i, WidthBounds
+        motion: FlingController, SpringMath
 
 # Zero-alloc 100ms ring-buffer OLS velocity estimator (immune to 1ms/0ms MotionEvent timestamp collisions).
 class VelocityEstimator:
@@ -97,10 +96,11 @@ class VelocityEstimator:
             vel = -capV
         return vel
 
-# Shared API 31+ EdgeEffect stretch + DecayMath fling state helper.
+# Shared real EdgeEffect + unified FlingController helper (no uniform canvas warp!).
 @kora_state
 class ScrollPhysics:
     var vertical: bool = true
+    var userScrollEnabled: bool = true
     var scrollPos: f32 = 0.0f
     var maxScroll: f32 = 0.0f
     var viewportSize: f32 = 0.0f
@@ -116,21 +116,22 @@ class ScrollPhysics:
     var downRawY: f32 = 0.0f
     var lastRawX: f32 = 0.0f
     var lastRawY: f32 = 0.0f
+    var rejectedRawX: f32 = 0.0f
+    var rejectedRawY: f32 = 0.0f
     var touchSlopPx: f32 = 0.0f
     var maxFlingVelPx: f32 = 0.0f
     var velEst: VelocityEstimator = VelocityEstimator()
 
+    var flingCtrl: FlingController = FlingController()
     var flinging: bool = false
-    var flingStartMs: i64 = 0
-    var flingStartPos: f32 = 0.0f
-    var flingVel: f32 = 0.0f
-    var flingTotalDist: f32 = 0.0f
-    var flingDurMs: i64 = 0
+    var flingPendingStart: bool = false
+    var pendingFlingVel: f32 = 0.0f
+    var flingBaseShift: f32 = 0.0f
 
-    var stretchStart: f32 = 0.0f
-    var stretchEnd: f32 = 0.0f
-    var stretchVelStart: f32 = 0.0f
-    var stretchVelEnd: f32 = 0.0f
+    var smoothScrollActive: bool = false
+    var smoothTargetPos: f32 = 0.0f
+    var smoothVel: f32 = 0.0f
+
     var pullStartPx: f32 = 0.0f
     var pullEndPx: f32 = 0.0f
     var edgeStart: EdgeEffect = null
@@ -138,14 +139,15 @@ class ScrollPhysics:
 
     var onScrollChanged: Runnable = null
 
-    # Android 12+ / MD3 EdgeEffect subtle 1-axis stretch (max 2.8%, omega_n ~= 24.66 => k ~= 608, damping = 1.0).
-    static const MAX_STRETCH_SCALE: f32 = 0.028f
-    static const STRETCH_SETTLE_STIFFNESS: f32 = 608.0f
-    static const STRETCH_NATURAL_FREQ: f32 = 24.657f
-    static const STRETCH_EPS: f32 = 0.0003f
-
     init(isVertical: bool):
         vertical = isVertical
+
+    static fn clockNanos(ctx: KoraContext) -> i64:
+        if ctx != null && ctx.frameClock != null && ctx.frameClock.lastFrameTimeNanos > 0:
+            return ctx.frameClock.lastFrameTimeNanos
+        return System.nanoTime()
+
+    fn isFlinging() -> bool = flinging || flingPendingStart
 
     fn ensureEdges(ctx: KoraContext):
         if ctx == null || ctx.androidContext == null:
@@ -154,6 +156,9 @@ class ScrollPhysics:
             edgeStart = EdgeEffect(ctx.androidContext)
         if edgeEnd == null:
             edgeEnd = EdgeEffect(ctx.androidContext)
+        if ctx.colors != null:
+            edgeStart.setColor(ctx.colors.primary)
+            edgeEnd.setColor(ctx.colors.primary)
         val w = vertical ? (crossSize as i32) : (viewportSize as i32)
         val h = vertical ? (viewportSize as i32) : (crossSize as i32)
         if w > 0 && h > 0:
@@ -180,28 +185,41 @@ class ScrollPhysics:
         val hv = ctx.hostView as? KoraHostView
         return hv != null && hv.arena != null && hv.arena.isDragging
 
+    fn consumeArenaChildClick(ctx: KoraContext, nodeId: i32):
+        if ctx == null:
+            return
+        val hv = ctx.hostView as? KoraHostView
+        if hv == null || hv.arena == null:
+            return
+        hv.arena.cancelLongPress()
+        val tid = hv.arena.targetNodeId
+        if tid >= 0 && tid != nodeId:
+            hv.arena.setPressed(ctx, tid, false)
+            hv.arena.targetNodeId = -1
+
     fn stopFling():
         flinging = false
-        flingVel = 0.0f
-        flingTotalDist = 0.0f
-        flingDurMs = 0
+        flingPendingStart = false
+        pendingFlingVel = 0.0f
+        flingBaseShift = 0.0f
+        smoothScrollActive = false
+        smoothVel = 0.0f
+        flingCtrl.stop()
 
-    fn pullToStretch(pullPx: f32) -> f32:
-        if pullPx <= 0.0f || viewportSize <= 1.0f:
-            return 0.0f
-        val denom = (viewportSize * 0.6f) as f64
-        val frac = 1.0 - Math.exp(-(pullPx as f64) / denom)
-        return LayoutHelper.clampF(MAX_STRETCH_SCALE * (frac as f32), 0.0f, MAX_STRETCH_SCALE)
+    fn shiftBy(delta: f32):
+        if delta == 0.0f:
+            return
+        scrollPos = scrollPos + delta
+        if flinging:
+            flingBaseShift = flingBaseShift + delta
+        if smoothScrollActive:
+            smoothTargetPos = smoothTargetPos + delta
 
-    fn stretchToPull(stretch: f32) -> f32:
-        if stretch <= STRETCH_EPS || viewportSize <= 1.0f:
-            return 0.0f
-        val ratio = LayoutHelper.clampF(stretch / MAX_STRETCH_SCALE, 0.0f, 0.995f) as f64
-        return (-(viewportSize * 0.6f) as f64 * Math.log(1.0 - ratio)) as f32
-
-    fn beginDrag(rawX: f32, rawY: f32):
-        wasFlingingOnDown = flinging
+    fn beginDrag(ctx: KoraContext, nodeId: i32, rawX: f32, rawY: f32):
+        wasFlingingOnDown = isFlinging()
         stopFling()
+        if wasFlingingOnDown:
+            consumeArenaChildClick(ctx, nodeId)
         hasDown = true
         hasLastRaw = true
         axisClaimed = false
@@ -210,10 +228,8 @@ class ScrollPhysics:
         downRawY = rawY
         lastRawX = rawX
         lastRawY = rawY
-        pullStartPx = stretchToPull(stretchStart)
-        pullEndPx = stretchToPull(stretchEnd)
-        stretchVelStart = 0.0f
-        stretchVelEnd = 0.0f
+        rejectedRawX = rawX
+        rejectedRawY = rawY
         velEst.reset()
         velEst.add(rawX, rawY, System.nanoTime())
 
@@ -221,38 +237,32 @@ class ScrollPhysics:
         ensureEdges(ctx)
         val oldPos = scrollPos
         var remDelta = delta
-        var stretchDirty = false
+        var edgeDirty = false
 
-        # Consume active overscroll stretch before scrolling content away from the edge.
+        # Consume active overscroll pull before scrolling content away from the edge.
         if pullStartPx > 0.0f && remDelta > 0.0f:
             val consumed = LayoutHelper.minF(pullStartPx, remDelta)
             pullStartPx = pullStartPx - consumed
             remDelta = remDelta - consumed
-            stretchStart = pullToStretch(pullStartPx)
             if edgeStart != null && viewportSize > 1.0f:
                 edgeStart.onPullDistance(-(consumed / viewportSize), LayoutHelper.clampF(crossFrac, 0.0f, 1.0f))
             if pullStartPx <= 0.001f:
                 pullStartPx = 0.0f
-                stretchStart = 0.0f
                 if edgeStart != null:
                     edgeStart.finish()
-            stretchVelStart = 0.0f
-            stretchDirty = true
+            edgeDirty = true
             ctx.requestTick(nodeId)
         elif pullEndPx > 0.0f && remDelta < 0.0f:
             val consumed = LayoutHelper.minF(pullEndPx, -remDelta)
             pullEndPx = pullEndPx - consumed
             remDelta = remDelta + consumed
-            stretchEnd = pullToStretch(pullEndPx)
             if edgeEnd != null && viewportSize > 1.0f:
                 edgeEnd.onPullDistance(-(consumed / viewportSize), LayoutHelper.clampF(1.0f - crossFrac, 0.0f, 1.0f))
             if pullEndPx <= 0.001f:
                 pullEndPx = 0.0f
-                stretchEnd = 0.0f
                 if edgeEnd != null:
                     edgeEnd.finish()
-            stretchVelEnd = 0.0f
-            stretchDirty = true
+            edgeDirty = true
             ctx.requestTick(nodeId)
 
         val candidate = scrollPos + remDelta
@@ -262,13 +272,9 @@ class ScrollPhysics:
             if viewportSize > 1.0f:
                 pullStartPx = pullStartPx + over
                 pullEndPx = 0.0f
-                stretchStart = pullToStretch(pullStartPx)
-                stretchEnd = 0.0f
-                stretchVelStart = 0.0f
-                stretchVelEnd = 0.0f
                 if edgeStart != null:
                     edgeStart.onPullDistance(over / viewportSize, LayoutHelper.clampF(crossFrac, 0.0f, 1.0f))
-                stretchDirty = true
+                edgeDirty = true
                 ctx.requestTick(nodeId)
         elif candidate > maxScroll:
             scrollPos = maxScroll
@@ -276,19 +282,15 @@ class ScrollPhysics:
             if viewportSize > 1.0f:
                 pullEndPx = pullEndPx + over
                 pullStartPx = 0.0f
-                stretchEnd = pullToStretch(pullEndPx)
-                stretchStart = 0.0f
-                stretchVelEnd = 0.0f
-                stretchVelStart = 0.0f
                 if edgeEnd != null:
                     edgeEnd.onPullDistance(over / viewportSize, LayoutHelper.clampF(1.0f - crossFrac, 0.0f, 1.0f))
-                stretchDirty = true
+                edgeDirty = true
                 ctx.requestTick(nodeId)
         else:
             scrollPos = candidate
 
         val moved = scrollPos - oldPos
-        if moved != 0.0f || stretchDirty:
+        if moved != 0.0f || edgeDirty:
             syncPoolScroll(ctx, nodeId)
         if moved != 0.0f && onScrollChanged != null:
             ErrorBoundary.runSafe(ctx, "scroll_listener", onScrollChanged)
@@ -303,28 +305,26 @@ class ScrollPhysics:
             edgeEnd.onRelease()
 
     fn startFlingFromVelocity(ctx: KoraContext, nodeId: i32, fingerVel: f32):
-        # Scroll velocity is opposite of finger velocity (px/sec).
         val vel = -fingerVel
         val minVel = 50.0f * ctx.density
-        if LayoutHelper.absF(vel) < minVel || maxScroll <= 0.0f:
+        if LayoutHelper.absF(vel) < minVel || maxScroll <= 0.0f || !FrameClock.areAnimatorsEnabled() || FrameClock.getDurationScale() <= 0.0f:
             stopFling()
-            if stretchStart > STRETCH_EPS || stretchEnd > STRETCH_EPS:
+            if (edgeStart != null && !edgeStart.isFinished()) || (edgeEnd != null && !edgeEnd.isFinished()):
                 ctx.requestTick(nodeId)
             return
-        flingVel = vel
-        flingStartPos = scrollPos
-        flingStartMs = SystemClock.uptimeMillis()
-        flingDurMs = DecayMath.flingDurationMs(vel, DecayMath.DEFAULT_SCROLL_FRICTION, ctx.density)
-        flingTotalDist = DecayMath.flingDistance(vel, DecayMath.DEFAULT_SCROLL_FRICTION, ctx.density)
-        flinging = flingDurMs > 0
+        flingBaseShift = 0.0f
+        flingCtrl.setDurationScale(FrameClock.getDurationScale())
+        if ctx != null && ctx.frameClock != null && ctx.frameClock.lastFrameTimeNanos > 0:
+            flingCtrl.start(scrollPos, vel, ctx.density, ctx.frameClock.lastFrameTimeNanos)
+            flingPendingStart = false
+            pendingFlingVel = 0.0f
+            flinging = !flingCtrl.isFinished(ctx.frameClock.lastFrameTimeNanos)
+        else:
+            pendingFlingVel = vel
+            flingPendingStart = true
+            flinging = true
         if flinging:
             ctx.requestTick(nodeId)
-
-    fn absorbVelocityImpulse(speedPxPerSec: f32) -> f32:
-        val spd = LayoutHelper.clampF(speedPxPerSec, 0.0f, 12000.0f)
-        val frac = 1.0 - Math.exp(-(spd as f64) / 7000.0)
-        val targetPeak = MAX_STRETCH_SCALE * 0.85f * (frac as f32)
-        return targetPeak * 2.7182818f * STRETCH_NATURAL_FREQ
 
     fn absorbStart(ctx: KoraContext, nodeId: i32, speedPxPerSec: f32):
         ensureEdges(ctx)
@@ -333,7 +333,6 @@ class ScrollPhysics:
             edgeStart.onAbsorb(spd)
         pullStartPx = 0.0f
         pullEndPx = 0.0f
-        stretchVelStart = absorbVelocityImpulse(spd as f32)
         ctx.requestTick(nodeId)
 
     fn absorbEnd(ctx: KoraContext, nodeId: i32, speedPxPerSec: f32):
@@ -343,7 +342,6 @@ class ScrollPhysics:
             edgeEnd.onAbsorb(spd)
         pullStartPx = 0.0f
         pullEndPx = 0.0f
-        stretchVelEnd = absorbVelocityImpulse(spd as f32)
         ctx.requestTick(nodeId)
 
     fn syncPoolScroll(ctx: KoraContext, nodeId: i32):
@@ -354,34 +352,61 @@ class ScrollPhysics:
             pool.scrollY[nodeId] = scrollPos
             pool.scrollX[nodeId] = 0.0f
         else:
-            pool.scrollX[nodeId] = scrollPos
+            pool.scrollX[nodeId] = LayoutHelper.isRtl(ctx) ? (maxScroll - scrollPos) : scrollPos
             pool.scrollY[nodeId] = 0.0f
         pool.markDirty(nodeId, (NodePool.DF_DRAW | NodePool.DF_LAYER))
 
     fn tick(ctx: KoraContext, nodeId: i32, dtSec: f32) -> bool:
         val clampedDt = dtSec <= 0.0f ? 0.0f : (dtSec > 0.05f ? 0.05f : dtSec)
+        val nowNs = ScrollPhysics.clockNanos(ctx)
         var alive = false
-        if flinging:
+
+        if smoothScrollActive:
             val prevPos = scrollPos
-            val elapsed = SystemClock.uptimeMillis() - flingStartMs
-            val frac: f32 = elapsed <= 0 ? 0.0f : (elapsed >= flingDurMs ? 1.0f : (((elapsed as f64) / (flingDurMs as f64)) as f32))
-            val s = DecayMath.sampleSpline(frac)
-            val candidate = flingStartPos + (flingTotalDist * s.distanceCoef)
+            val scale = FrameClock.getDurationScale()
+            if scale <= 0.0f || !FrameClock.areAnimatorsEnabled():
+                scrollPos = LayoutHelper.clampF(smoothTargetPos, 0.0f, maxScroll)
+                smoothVel = 0.0f
+                smoothScrollActive = false
+            else:
+                val ms = ctx.motionScheme
+                val stiff = ms != null ? ms.defaultSpatialStiffness : 380.0f
+                val damp = ms != null ? ms.defaultSpatialDamping : 1.0f
+                val next = SpringMath.stepSeconds(scrollPos, smoothVel, smoothTargetPos, stiff, damp, clampedDt / scale)
+                scrollPos = LayoutHelper.clampF(next.value, 0.0f, maxScroll)
+                smoothVel = next.velocity
+                if SpringMath.isAtRest(scrollPos, smoothVel, smoothTargetPos, 0.5f, 4.0f):
+                    scrollPos = LayoutHelper.clampF(smoothTargetPos, 0.0f, maxScroll)
+                    smoothVel = 0.0f
+                    smoothScrollActive = false
+                else:
+                    alive = true
+            syncPoolScroll(ctx, nodeId)
+            if scrollPos != prevPos && onScrollChanged != null:
+                ErrorBoundary.runSafe(ctx, "scroll_listener", onScrollChanged)
+        elif flinging:
+            if flingPendingStart:
+                flingCtrl.setDurationScale(FrameClock.getDurationScale())
+                flingCtrl.start(scrollPos, pendingFlingVel, ctx.density, nowNs)
+                flingPendingStart = false
+                pendingFlingVel = 0.0f
+            val prevPos = scrollPos
+            val candidate = flingCtrl.sample(nowNs) + flingBaseShift
             if candidate < 0.0f:
-                val remVel = LayoutHelper.absF(flingDurMs > 0 ? (s.velocityCoef * (flingTotalDist / (flingDurMs as f32)) * 1000.0f) : 0.0f)
+                val remVel = LayoutHelper.absF(flingCtrl.velocity(nowNs))
                 scrollPos = 0.0f
                 stopFling()
                 absorbStart(ctx, nodeId, remVel)
                 alive = true
             elif candidate > maxScroll:
-                val remVel = LayoutHelper.absF(flingDurMs > 0 ? (s.velocityCoef * (flingTotalDist / (flingDurMs as f32)) * 1000.0f) : 0.0f)
+                val remVel = LayoutHelper.absF(flingCtrl.velocity(nowNs))
                 scrollPos = maxScroll
                 stopFling()
                 absorbEnd(ctx, nodeId, remVel)
                 alive = true
             else:
                 scrollPos = candidate
-                if elapsed >= flingDurMs:
+                if flingCtrl.isFinished(nowNs):
                     stopFling()
                 else:
                     alive = true
@@ -389,54 +414,44 @@ class ScrollPhysics:
             if scrollPos != prevPos && onScrollChanged != null:
                 ErrorBoundary.runSafe(ctx, "scroll_listener", onScrollChanged)
 
-        # Critically damped stretch settle (damping = 1.0, k ~= 608 => ~240ms settle, zero bounce).
-        var stretchChanged = false
-        if !hasDown && (stretchStart > STRETCH_EPS || LayoutHelper.absF(stretchVelStart) > 0.001f):
-            val st = SpringMath.stepSeconds(stretchStart, stretchVelStart, 0.0f, STRETCH_SETTLE_STIFFNESS, 1.0f, clampedDt)
-            stretchStart = LayoutHelper.clampF(st.value, 0.0f, MAX_STRETCH_SCALE)
-            stretchVelStart = st.velocity
-            stretchChanged = true
-            if SpringMath.isAtRest(stretchStart, stretchVelStart, 0.0f, STRETCH_EPS, 0.001f):
-                stretchStart = 0.0f
-                stretchVelStart = 0.0f
-                pullStartPx = 0.0f
-                if edgeStart != null:
-                    edgeStart.finish()
-            else:
-                alive = true
-        if !hasDown && (stretchEnd > STRETCH_EPS || LayoutHelper.absF(stretchVelEnd) > 0.001f):
-            val st = SpringMath.stepSeconds(stretchEnd, stretchVelEnd, 0.0f, STRETCH_SETTLE_STIFFNESS, 1.0f, clampedDt)
-            stretchEnd = LayoutHelper.clampF(st.value, 0.0f, MAX_STRETCH_SCALE)
-            stretchVelEnd = st.velocity
-            stretchChanged = true
-            if SpringMath.isAtRest(stretchEnd, stretchVelEnd, 0.0f, STRETCH_EPS, 0.001f):
-                stretchEnd = 0.0f
-                stretchVelEnd = 0.0f
-                pullEndPx = 0.0f
-                if edgeEnd != null:
-                    edgeEnd.finish()
-            else:
-                alive = true
-        if stretchChanged:
+        if (edgeStart != null && !edgeStart.isFinished()) || (edgeEnd != null && !edgeEnd.isFinished()):
             ctx.markDirty(nodeId, (NodePool.DF_DRAW | NodePool.DF_LAYER))
+            alive = true
         return alive
 
-    fn applyStretchCanvas(canvas: Canvas, w: f32, h: f32):
+    fn drawEdges(ctx: KoraContext, canvas: Canvas, w: f32, h: f32):
         if canvas == null || w <= 0.0f || h <= 0.0f:
             return
-        if stretchStart <= STRETCH_EPS && stretchEnd <= STRETCH_EPS:
-            return
-        canvas.clipRect(0.0f, 0.0f, w, h)
-        if stretchStart > STRETCH_EPS:
+        val wi = w as i32
+        val hi = h as i32
+        if edgeStart != null && !edgeStart.isFinished():
             if vertical:
-                canvas.scale(1.0f, 1.0f + stretchStart, 0.0f, 0.0f)
+                edgeStart.setSize(wi, hi)
+                val sc = canvas.save()
+                edgeStart.draw(canvas)
+                canvas.restoreToCount(sc)
             else:
-                canvas.scale(1.0f + stretchStart, 1.0f, 0.0f, 0.0f)
-        elif stretchEnd > STRETCH_EPS:
+                edgeStart.setSize(hi, wi)
+                val sc = canvas.save()
+                canvas.rotate(270.0f)
+                canvas.translate(-h, 0.0f)
+                edgeStart.draw(canvas)
+                canvas.restoreToCount(sc)
+        if edgeEnd != null && !edgeEnd.isFinished():
             if vertical:
-                canvas.scale(1.0f, 1.0f + stretchEnd, 0.0f, h)
+                edgeEnd.setSize(wi, hi)
+                val sc = canvas.save()
+                canvas.translate(w, h)
+                canvas.rotate(180.0f)
+                edgeEnd.draw(canvas)
+                canvas.restoreToCount(sc)
             else:
-                canvas.scale(1.0f + stretchEnd, 1.0f, w, 0.0f)
+                edgeEnd.setSize(hi, wi)
+                val sc = canvas.save()
+                canvas.rotate(90.0f)
+                canvas.translate(0.0f, -w)
+                edgeEnd.draw(canvas)
+                canvas.restoreToCount(sc)
 
     fn handleTouchWithPrev(ctx: KoraContext, nodeId: i32, action: i32, x: f32, y: f32, rawX: f32, rawY: f32, prevRawX: f32, prevRawY: f32) -> bool:
         if !hasDown && action == MotionEvent.ACTION_MOVE:
@@ -446,32 +461,52 @@ class ScrollPhysics:
         return handleTouch(ctx, nodeId, action, x, y, rawX, rawY)
 
     fn handleTouch(ctx: KoraContext, nodeId: i32, action: i32, x: f32, y: f32, rawX: f32, rawY: f32) -> bool:
+        if !userScrollEnabled:
+            return false
         ensureConfig(ctx)
         val pool = ctx.pool
         val nw = LayoutHelper.maxF(1.0f, pool.w[nodeId])
         val nh = LayoutHelper.maxF(1.0f, pool.h[nodeId])
+        val rtl = !vertical && LayoutHelper.isRtl(ctx)
         val crossFrac = vertical ? (x / nw) : (y / nh)
         val nowNs = System.nanoTime()
         if action == MotionEvent.ACTION_DOWN:
-            beginDrag(rawX, rawY)
+            beginDrag(ctx, nodeId, rawX, rawY)
             return true
         elif action == MotionEvent.ACTION_MOVE:
-            if axisRejected:
-                return false
             if !hasDown:
                 if hasLastRaw:
-                    wasFlingingOnDown = flinging
+                    wasFlingingOnDown = isFlinging()
                     stopFling()
+                    if wasFlingingOnDown:
+                        consumeArenaChildClick(ctx, nodeId)
                     hasDown = true
                     axisClaimed = false
                     axisRejected = false
                     downRawX = lastRawX
                     downRawY = lastRawY
+                    rejectedRawX = lastRawX
+                    rejectedRawY = lastRawY
                     velEst.reset()
                     velEst.add(lastRawX, lastRawY, nowNs - 8000000)
                 else:
-                    beginDrag(rawX, rawY)
+                    beginDrag(ctx, nodeId, rawX, rawY)
                     return true
+            if axisRejected:
+                val rdx = rawX - rejectedRawX
+                val rdy = rawY - rejectedRawY
+                val absRdx = LayoutHelper.absF(rdx)
+                val absRdy = LayoutHelper.absF(rdy)
+                val mainR = vertical ? absRdy : absRdx
+                val crossR = vertical ? absRdx : absRdy
+                val reversedIntoScroll = mainR > touchSlopPx && mainR > (crossR * 1.1f)
+                if !reversedIntoScroll:
+                    return false
+                axisRejected = false
+                downRawX = rejectedRawX
+                downRawY = rejectedRawY
+                lastRawX = rejectedRawX
+                lastRawY = rejectedRawY
             var delta: f32 = 0.0f
             if !axisClaimed:
                 val totalDx = rawX - downRawX
@@ -486,33 +521,43 @@ class ScrollPhysics:
                 if !vertical:
                     if absDy > absDx && (handoff || absDy > touchSlopPx):
                         axisRejected = true
+                        rejectedRawX = rawX
+                        rejectedRawY = rawY
                         return false
                     if absDx <= (absDy * 1.1f):
                         if handoff || absDy > touchSlopPx:
                             axisRejected = true
+                            rejectedRawX = rawX
+                            rejectedRawY = rawY
                         return false
                 else:
                     if absDx > (absDy * 1.1f) && (handoff || absDx > touchSlopPx):
                         axisRejected = true
+                        rejectedRawX = rawX
+                        rejectedRawY = rawY
                         return false
                     if absDy < absDx:
                         return false
                 if maxScroll <= 0.001f:
                     axisRejected = true
+                    rejectedRawX = rawX
+                    rejectedRawY = rawY
                     return false
-                val totalDelta = vertical ? (downRawY - rawY) : (downRawX - rawX)
+                val totalDelta = vertical ? (downRawY - rawY) : (rtl ? (rawX - downRawX) : (downRawX - rawX))
                 val hasParentScroller = pool.findParentWithFlag(nodeId, NodePool.NF_SCROLLABLE) >= 0
                 if hasParentScroller:
-                    val atStartEdge = totalDelta < 0.0f && scrollPos <= 0.001f && stretchStart <= STRETCH_EPS
-                    val atEndEdge = totalDelta > 0.0f && scrollPos >= (maxScroll - 0.001f) && stretchEnd <= STRETCH_EPS
+                    val atStartEdge = totalDelta < 0.0f && scrollPos <= 0.001f && pullStartPx <= 0.001f
+                    val atEndEdge = totalDelta > 0.0f && scrollPos >= (maxScroll - 0.001f) && pullEndPx <= 0.001f
                     if atStartEdge || atEndEdge:
                         axisRejected = true
+                        rejectedRawX = rawX
+                        rejectedRawY = rawY
                         return false
                 axisClaimed = true
                 if mainAbs > touchSlopPx:
                     delta = totalDelta > 0.0f ? (totalDelta - touchSlopPx) : (totalDelta + touchSlopPx)
                 else:
-                    delta = vertical ? (lastRawY - rawY) : (lastRawX - rawX)
+                    delta = vertical ? (lastRawY - rawY) : (rtl ? (rawX - lastRawX) : (lastRawX - rawX))
                 lastRawX = rawX
                 lastRawY = rawY
                 hasLastRaw = true
@@ -520,7 +565,7 @@ class ScrollPhysics:
             else:
                 if maxScroll <= 0.001f:
                     return false
-                delta = vertical ? (lastRawY - rawY) : (lastRawX - rawX)
+                delta = vertical ? (lastRawY - rawY) : (rtl ? (rawX - lastRawX) : (lastRawX - rawX))
                 lastRawX = rawX
                 lastRawY = rawY
                 hasLastRaw = true
@@ -531,10 +576,12 @@ class ScrollPhysics:
             return true
         elif action == MotionEvent.ACTION_UP:
             val wasClaimed = axisClaimed
+            val consumeFlingStop = wasFlingingOnDown
             if hasDown:
                 if wasClaimed:
                     velEst.add(rawX, rawY, nowNs)
-                    val vel = velEst.computeAxis(!vertical, nowNs, maxFlingVelPx)
+                    val rawVel = velEst.computeAxis(!vertical, nowNs, maxFlingVelPx)
+                    val vel = rtl ? -rawVel : rawVel
                     hasDown = false
                     axisClaimed = false
                     axisRejected = false
@@ -545,19 +592,19 @@ class ScrollPhysics:
                     axisClaimed = false
                     axisRejected = false
                     releaseEdges()
-                    if stretchStart > STRETCH_EPS || stretchEnd > STRETCH_EPS:
+                    if (edgeStart != null && !edgeStart.isFinished()) || (edgeEnd != null && !edgeEnd.isFinished()):
                         ctx.requestTick(nodeId)
             velEst.reset()
             wasFlingingOnDown = false
             LayoutHelper.requestParentDisallow(ctx, false)
-            return wasClaimed
+            return wasClaimed || consumeFlingStop
         elif action == MotionEvent.ACTION_CANCEL:
             if hasDown:
                 hasDown = false
                 axisClaimed = false
                 axisRejected = false
                 releaseEdges()
-                if stretchStart > STRETCH_EPS || stretchEnd > STRETCH_EPS:
+                if (edgeStart != null && !edgeStart.isFinished()) || (edgeEnd != null && !edgeEnd.isFinished()):
                     ctx.requestTick(nodeId)
             velEst.reset()
             wasFlingingOnDown = false
@@ -575,10 +622,6 @@ class ScrollPhysics:
         velEst.reset()
         pullStartPx = 0.0f
         pullEndPx = 0.0f
-        stretchStart = 0.0f
-        stretchEnd = 0.0f
-        stretchVelStart = 0.0f
-        stretchVelEnd = 0.0f
         if edgeStart != null:
             edgeStart.finish()
             edgeStart = null
@@ -592,7 +635,7 @@ class ScrollDelegate implements NodeDelegate:
     @kora_measure
     override fn onMeasure(ctx: KoraContext, nodeId: i32, wBounds: WidthBounds, hBounds: HeightBounds) -> Size2i:
         val pool = ctx.pool
-        val st = pool.getPayload(nodeId) as ScrollPhysics
+        val st = pool.getPayload(nodeId) as? ScrollPhysics
         if st == null:
             return Size2i.zero()
         val vertical = st.vertical
@@ -633,10 +676,11 @@ class ScrollDelegate implements NodeDelegate:
 
     override fn onLayout(ctx: KoraContext, nodeId: i32, w: i32, h: i32):
         val pool = ctx.pool
-        val st = pool.getPayload(nodeId) as ScrollPhysics
+        val st = pool.getPayload(nodeId) as? ScrollPhysics
         if st == null:
             return
         val vertical = st.vertical
+        val rtl = !vertical && LayoutHelper.isRtl(ctx)
         val pl = pool.padL[nodeId]
         val pt = pool.padT[nodeId]
         val pr = pool.padR[nodeId]
@@ -644,13 +688,36 @@ class ScrollDelegate implements NodeDelegate:
         val gapPx = pool.gap[nodeId] > 0.0f ? pool.gap[nodeId] : 0.0f
         val innerCross = LayoutHelper.maxF(0.0f, (vertical ? (w as f32) - pl - pr : (h as f32) - pt - pb))
 
-        var cursor = vertical ? pt : pl
+        var totalSpan: f32 = vertical ? pt : pl
+        var firstMeasure = true
+        var mc = pool.firstChild[nodeId]
+        while mc >= 0:
+            if pool.isValid(mc) && pool.hasFlag(mc, NodePool.NF_VISIBLE):
+                if !firstMeasure:
+                    totalSpan = totalSpan + gapPx
+                firstMeasure = false
+                if vertical:
+                    val fillW = pool.prefW[mc] == BoundsConst.SIZE_FILL
+                    val cw = fillW ? LayoutHelper.maxI(0, (innerCross - pool.marL[mc] - pool.marR[mc]) as i32) : pool.measuredW[mc]
+                    if fillW:
+                        LayoutHelper.remeasureIfChanged(ctx, mc, cw, pool.measuredH[mc])
+                    totalSpan = totalSpan + pool.marT[mc] + (pool.measuredH[mc] as f32) + pool.marB[mc]
+                else:
+                    val fillH = pool.prefH[mc] == BoundsConst.SIZE_FILL
+                    val ch = fillH ? LayoutHelper.maxI(0, (innerCross - pool.marT[mc] - pool.marB[mc]) as i32) : pool.measuredH[mc]
+                    if fillH:
+                        LayoutHelper.remeasureIfChanged(ctx, mc, pool.measuredW[mc], ch)
+                    totalSpan = totalSpan + pool.marL[mc] + (pool.measuredW[mc] as f32) + pool.marR[mc]
+            mc = pool.nextSibling[mc]
+
+        val contentTotal = totalSpan + (vertical ? pb : pr)
+        var cursor = vertical ? pt : (rtl ? (LayoutHelper.maxF(w as f32, contentTotal) - pr) : pl)
         var first = true
         var child = pool.firstChild[nodeId]
         while child >= 0:
             if pool.isValid(child) && pool.hasFlag(child, NodePool.NF_VISIBLE):
                 if !first:
-                    cursor = cursor + gapPx
+                    cursor = rtl ? (cursor - gapPx) : (cursor + gapPx)
                 first = false
                 if vertical:
                     val cw = pool.prefW[child] == BoundsConst.SIZE_FILL ? LayoutHelper.maxI(0, (innerCross - pool.marL[child] - pool.marR[child]) as i32) : pool.measuredW[child]
@@ -663,16 +730,23 @@ class ScrollDelegate implements NodeDelegate:
                 else:
                     val cw = pool.measuredW[child]
                     val ch = pool.prefH[child] == BoundsConst.SIZE_FILL ? LayoutHelper.maxI(0, (innerCross - pool.marT[child] - pool.marB[child]) as i32) : pool.measuredH[child]
-                    cursor = cursor + pool.marL[child]
-                    pool.x[child] = cursor
-                    pool.y[child] = pt + pool.marT[child]
-                    LayoutHelper.layoutNode(ctx, child, cw, ch)
-                    cursor = cursor + (cw as f32) + pool.marR[child]
+                    if rtl:
+                        cursor = cursor - pool.marL[child] - (cw as f32)
+                        pool.x[child] = cursor
+                        pool.y[child] = pt + pool.marT[child]
+                        LayoutHelper.layoutNode(ctx, child, cw, ch)
+                        cursor = cursor - pool.marR[child]
+                    else:
+                        cursor = cursor + pool.marL[child]
+                        pool.x[child] = cursor
+                        pool.y[child] = pt + pool.marT[child]
+                        LayoutHelper.layoutNode(ctx, child, cw, ch)
+                        cursor = cursor + (cw as f32) + pool.marR[child]
             child = pool.nextSibling[child]
 
         st.viewportSize = vertical ? (h as f32) : (w as f32)
         st.crossSize = vertical ? (w as f32) : (h as f32)
-        st.contentSize = cursor + (vertical ? pb : pr)
+        st.contentSize = contentTotal
         st.maxScroll = LayoutHelper.maxF(0.0f, st.contentSize - st.viewportSize)
         st.scrollPos = LayoutHelper.clampF(st.scrollPos, 0.0f, st.maxScroll)
         st.ensureEdges(ctx)
@@ -681,12 +755,12 @@ class ScrollDelegate implements NodeDelegate:
     @kora_draw
     override fn onDraw(ctx: KoraContext, nodeId: i32, canvas: Canvas, w: f32, h: f32):
         LayoutHelper.drawBoxDecor(ctx, nodeId, canvas, w, h)
-        val st = ctx.pool.getPayload(nodeId) as ScrollPhysics
+        val st = ctx.pool.getPayload(nodeId) as? ScrollPhysics
         if st != null:
-            st.applyStretchCanvas(canvas, w, h)
+            st.drawEdges(ctx, canvas, w, h)
 
     override fn onTouch(ctx: KoraContext, nodeId: i32, action: i32, x: f32, y: f32, rawX: f32, rawY: f32) -> bool:
-        val st = ctx.pool.getPayload(nodeId) as ScrollPhysics
+        val st = ctx.pool.getPayload(nodeId) as? ScrollPhysics
         if st == null:
             return false
         return st.handleTouch(ctx, nodeId, action, x, y, rawX, rawY)
@@ -696,13 +770,13 @@ class ScrollDelegate implements NodeDelegate:
 
     @kora_frame_hot
     override fn onTick(ctx: KoraContext, nodeId: i32, dtSec: f32) -> bool:
-        val st = ctx.pool.getPayload(nodeId) as ScrollPhysics
+        val st = ctx.pool.getPayload(nodeId) as? ScrollPhysics
         if st == null:
             return false
         return st.tick(ctx, nodeId, dtSec)
 
     override fn onDetach(ctx: KoraContext, nodeId: i32):
-        val st = ctx.pool.getPayload(nodeId) as ScrollPhysics
+        val st = ctx.pool.getPayload(nodeId) as? ScrollPhysics
         if st != null:
             st.detach()
 
@@ -719,17 +793,24 @@ object KoraScroll:
         LayoutHelper.runBody(ctx, id, vertical ? "layout_vscroll" : "layout_hscroll", body)
         return id
 
-    static fn scrollTo(ctx: KoraContext, id: i32, pos: f32):
-        val st = ctx.pool.getPayload(id) as ScrollPhysics
+    static fn scrollTo(ctx: KoraContext, id: i32, pos: f32, animate: bool = false):
+        val st = ctx.pool.getPayload(id) as? ScrollPhysics
         if st == null:
             return
+        val clamped = LayoutHelper.clampF(pos, 0.0f, st.maxScroll)
         st.stopFling()
-        st.scrollPos = LayoutHelper.clampF(pos, 0.0f, st.maxScroll)
-        st.syncPoolScroll(ctx, id)
-        ctx.requestFrame()
+        if animate && FrameClock.areAnimatorsEnabled() && FrameClock.getDurationScale() > 0.0f:
+            st.smoothScrollActive = true
+            st.smoothTargetPos = clamped
+            st.smoothVel = 0.0f
+            ctx.requestTick(id)
+        else:
+            st.scrollPos = clamped
+            st.syncPoolScroll(ctx, id)
+            ctx.requestFrame()
 
     static fn scrollBy(ctx: KoraContext, id: i32, delta: f32):
-        val st = ctx.pool.getPayload(id) as ScrollPhysics
+        val st = ctx.pool.getPayload(id) as? ScrollPhysics
         if st == null:
             return
         st.stopFling()
@@ -737,25 +818,36 @@ object KoraScroll:
         st.syncPoolScroll(ctx, id)
         ctx.requestFrame()
 
+    static fn setUserScrollEnabled(ctx: KoraContext, id: i32, enabled: bool):
+        val st = ctx.pool.getPayload(id) as? ScrollPhysics
+        if st != null:
+            st.userScrollEnabled = enabled
+            if !enabled:
+                st.stopFling()
+
+    static fn isUserScrollEnabled(ctx: KoraContext, id: i32) -> bool:
+        val st = ctx.pool.getPayload(id) as? ScrollPhysics
+        return st != null ? st.userScrollEnabled : true
+
     static fn getScrollOffset(ctx: KoraContext, id: i32) -> f32:
-        val st = ctx.pool.getPayload(id) as ScrollPhysics
+        val st = ctx.pool.getPayload(id) as? ScrollPhysics
         if st == null:
             return 0.0f
         return st.scrollPos
 
     static fn getMaxScroll(ctx: KoraContext, id: i32) -> f32:
-        val st = ctx.pool.getPayload(id) as ScrollPhysics
+        val st = ctx.pool.getPayload(id) as? ScrollPhysics
         if st == null:
             return 0.0f
         return st.maxScroll
 
     static fn getScrollProgress(ctx: KoraContext, id: i32) -> f32:
-        val st = ctx.pool.getPayload(id) as ScrollPhysics
+        val st = ctx.pool.getPayload(id) as? ScrollPhysics
         if st == null || st.maxScroll <= 0.0f:
             return 0.0f
         return LayoutHelper.clampF(st.scrollPos / st.maxScroll, 0.0f, 1.0f)
 
     static fn setOnScrollChanged(ctx: KoraContext, id: i32, listener: Runnable):
-        val st = ctx.pool.getPayload(id) as ScrollPhysics
+        val st = ctx.pool.getPayload(id) as? ScrollPhysics
         if st != null:
             st.onScrollChanged = listener

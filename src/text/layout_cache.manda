@@ -2,7 +2,7 @@ package kora.text
 
 import:
     android:
-        text: Layout, StaticLayout, TextPaint, TextUtils
+        text: Layout, StaticLayout, TextDirectionHeuristics, TextPaint, TextUtils
         util.LruCache
     java.lang: CharSequence, Math
     kora.tokens.TypeScale
@@ -23,6 +23,7 @@ class TextLayoutEntry:
     var density: f32 = 1.0f
     var fontScale: f32 = 1.0f
     var overflowMode: i32 = 0
+    var isRtl: bool = false
 
     init(layout: StaticLayout, text: String, widthPx: i32, sizeSp: f32, weight: i32, maxLines: i32, color: i32):
         self.layout = layout
@@ -48,7 +49,8 @@ class TextLayoutEntry:
         fontFeatures: String,
         density: f32,
         fontScale: f32,
-        overflowMode: i32
+        overflowMode: i32,
+        isRtl: bool = false
     ):
         self.layout = layout
         self.text = text
@@ -65,9 +67,10 @@ class TextLayoutEntry:
         self.density = density
         self.fontScale = fontScale
         self.overflowMode = overflowMode
+        self.isRtl = isRtl
 
     fn matches(t: String, w: i32, s: f32, wt: i32, ml: i32, c: i32) -> bool:
-        return widthPx == w && maxLines == ml && color == c && weight == wt && sizeSp == s && (text == t || (text != null && text.equals(t)))
+        return widthPx == w && maxLines == ml && color == c && weight == wt && sizeSp == s && !isRtl && (text == t || (text != null && text.equals(t)))
 
     fn matchesFull(
         t: String,
@@ -83,9 +86,10 @@ class TextLayoutEntry:
         feats: String,
         d: f32,
         fs: f32,
-        ovf: i32
+        ovf: i32,
+        rtl: bool = false
     ) -> bool:
-        if widthPx != w || maxLines != ml || color != c || weight != wt || overflowMode != ovf:
+        if widthPx != w || maxLines != ml || color != c || weight != wt || overflowMode != ovf || isRtl != rtl:
             return false
         if sizeSp != s || density != d || fontScale != fs || letterSpacingEm != ls || lineHeightSp != lh || roundAxis != rnd:
             return false
@@ -143,7 +147,8 @@ object TextLayoutCache:
         fontFeatures: String,
         density: f32,
         fontScale: f32,
-        overflowMode: i32
+        overflowMode: i32,
+        isRtl: bool = false
     ) -> String:
         val szBits = roundScaled(sizeSp, 100.0f)
         val lsBits = roundScaled(letterSpacingEm, 10000.0f)
@@ -153,7 +158,8 @@ object TextLayoutCache:
         val fsBits = roundScaled(fontScale, 100.0f)
         val safeFam = familyName != null ? familyName : "sans-serif"
         val safeFeats = fontFeatures != null ? fontFeatures : ""
-        return f"{widthPx}|{szBits}|{weight}|{maxLines}|{color}|{lsBits}|{lhBits}|{safeFam}|{rndBits}|{safeFeats}|{dBits}|{fsBits}|{overflowMode}|{text}"
+        val dirBit = isRtl ? 1 : 0
+        return f"{widthPx}|{szBits}|{weight}|{maxLines}|{color}|{lsBits}|{lhBits}|{safeFam}|{rndBits}|{safeFeats}|{dBits}|{fsBits}|{overflowMode}|{dirBit}|{text}"
 
     static fn getOrBuild(
         text: String,
@@ -165,7 +171,7 @@ object TextLayoutCache:
         density: f32,
         fontScale: f32
     ) -> StaticLayout:
-        return getOrBuild(text, widthPx, sizeSp, weight, maxLines, color, density, fontScale, 0.0f, 0.0f, "sans-serif", 0.0f, null, ELLIPSIS_END)
+        return getOrBuild(text, widthPx, sizeSp, weight, maxLines, color, density, fontScale, 0.0f, 0.0f, "sans-serif", 0.0f, null, ELLIPSIS_END, false)
 
     static fn getOrBuild(
         text: String,
@@ -183,18 +189,37 @@ object TextLayoutCache:
         fontFeatures: String,
         overflowMode: i32
     ) -> StaticLayout:
+        return getOrBuild(text, widthPx, sizeSp, weight, maxLines, color, density, fontScale, letterSpacingEm, lineHeightSp, familyName, roundAxis, fontFeatures, overflowMode, false)
+
+    static fn getOrBuild(
+        text: String,
+        widthPx: i32,
+        sizeSp: f32,
+        weight: i32,
+        maxLines: i32,
+        color: i32,
+        density: f32,
+        fontScale: f32,
+        letterSpacingEm: f32,
+        lineHeightSp: f32,
+        familyName: String,
+        roundAxis: f32,
+        fontFeatures: String,
+        overflowMode: i32,
+        isRtl: bool
+    ) -> StaticLayout:
         val safeText = text != null ? text : ""
         val safeW = widthPx < 1 ? 1 : widthPx
         val safeFam = (familyName != null && familyName.length() > 0) ? familyName : "sans-serif"
         val safeFeats = fontFeatures != null ? fontFeatures : ""
         val hot = hotEntry
-        if hot != null && hot.matchesFull(safeText, safeW, sizeSp, weight, maxLines, color, letterSpacingEm, lineHeightSp, safeFam, roundAxis, safeFeats, density, fontScale, overflowMode):
+        if hot != null && hot.matchesFull(safeText, safeW, sizeSp, weight, maxLines, color, letterSpacingEm, lineHeightSp, safeFam, roundAxis, safeFeats, density, fontScale, overflowMode, isRtl):
             hotHits += 1
             return hot.layout
         val lru = ensureCache()
-        val key = makeKeyFull(safeText, safeW, sizeSp, weight, maxLines, color, letterSpacingEm, lineHeightSp, safeFam, roundAxis, safeFeats, density, fontScale, overflowMode)
+        val key = makeKeyFull(safeText, safeW, sizeSp, weight, maxLines, color, letterSpacingEm, lineHeightSp, safeFam, roundAxis, safeFeats, density, fontScale, overflowMode, isRtl)
         val cached = lru.get(key) as? TextLayoutEntry
-        if cached != null && cached.matchesFull(safeText, safeW, sizeSp, weight, maxLines, color, letterSpacingEm, lineHeightSp, safeFam, roundAxis, safeFeats, density, fontScale, overflowMode):
+        if cached != null && cached.matchesFull(safeText, safeW, sizeSp, weight, maxLines, color, letterSpacingEm, lineHeightSp, safeFam, roundAxis, safeFeats, density, fontScale, overflowMode, isRtl):
             hotEntry = cached
             return cached.layout
         val paint = TextPaint(1)
@@ -222,6 +247,7 @@ object TextLayoutCache:
                 val _f = 0
         val b = StaticLayout.Builder.obtain(safeText, 0, safeText.length(), paint, safeW)
         b.setAlignment(Layout.Alignment.ALIGN_NORMAL)
+        b.setTextDirection(isRtl ? TextDirectionHeuristics.RTL : TextDirectionHeuristics.LTR)
         b.setIncludePad(false)
         if lineHeightSp > 0.0f:
             val lhPx = lineHeightSp * density * fontScale
@@ -238,7 +264,7 @@ object TextLayoutCache:
             elif overflowMode == ELLIPSIS_MIDDLE:
                 b.setEllipsize(TextUtils.TruncateAt.MIDDLE)
         val layout = b.build()
-        val entry = TextLayoutEntry(layout, safeText, safeW, sizeSp, weight, maxLines, color, letterSpacingEm, lineHeightSp, safeFam, roundAxis, safeFeats, density, fontScale, overflowMode)
+        val entry = TextLayoutEntry(layout, safeText, safeW, sizeSp, weight, maxLines, color, letterSpacingEm, lineHeightSp, safeFam, roundAxis, safeFeats, density, fontScale, overflowMode, isRtl)
         lru.put(key, entry)
         hotEntry = entry
         return layout
@@ -252,10 +278,23 @@ object TextLayoutCache:
         lineSpacingMult: f32,
         lineSpacingAdd: f32
     ) -> StaticLayout:
+        return buildStyled(cs, widthPx, paint, maxLines, align, lineSpacingMult, lineSpacingAdd, false)
+
+    static fn buildStyled(
+        cs: CharSequence,
+        widthPx: i32,
+        paint: TextPaint,
+        maxLines: i32,
+        align: Layout.Alignment,
+        lineSpacingMult: f32,
+        lineSpacingAdd: f32,
+        isRtl: bool
+    ) -> StaticLayout:
         val safeW = widthPx < 1 ? 1 : widthPx
         val safeCs: CharSequence = cs != null ? cs : ""
         val b = StaticLayout.Builder.obtain(safeCs, 0, safeCs.length(), paint, safeW)
         b.setAlignment(align != null ? align : Layout.Alignment.ALIGN_NORMAL)
+        b.setTextDirection(isRtl ? TextDirectionHeuristics.RTL : TextDirectionHeuristics.LTR)
         b.setLineSpacing(lineSpacingAdd, lineSpacingMult > 0.0f ? lineSpacingMult : 1.0f)
         b.setIncludePad(false)
         if maxLines > 0:

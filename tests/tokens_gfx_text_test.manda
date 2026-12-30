@@ -13,7 +13,7 @@ test "dp and sp unit scaling":
 
 test "color argb helpers and contrast":
     val c = ColorArgb.rgb(103, 80, 164)
-    assert c.argb == 0xFF6750A4
+    assert c.argb == (0xFF6750A4 as i32)
     assert ColorArgb.alphaOf(c.argb) == 255
     assert ColorArgb.redOf(c.argb) == 103
     assert ColorArgb.greenOf(c.argb) == 80
@@ -33,11 +33,11 @@ test "color argb helpers and contrast":
 test "color scheme baselines and tonal elevation":
     val light = ColorScheme.lightBaseline()
     val dark = ColorScheme.darkBaseline()
-    assert light.primary == 0xFF6750A4
-    assert light.surface == 0xFFFEF7FF
+    assert light.primary == (0xFF6750A4 as i32)
+    assert light.surface == (0xFFFEF7FF as i32)
     assert !light.isDark()
-    assert dark.primary == 0xFFD0BCFF
-    assert dark.surface == 0xFF141218
+    assert dark.primary == (0xFFD0BCFF as i32)
+    assert dark.surface == (0xFF141218 as i32)
     assert dark.isDark()
     assert light.surfaceColorAtElevation(0.0f) == light.surface
     val elev = light.surfaceColorAtElevation(6.0f)
@@ -47,7 +47,7 @@ test "color scheme baselines and tonal elevation":
     assert mid.primary != dark.primary
 
 test "hct round trip and seed scheme":
-    val seed = 0xFF6750A4
+    val seed: i32 = 0xFF6750A4 as i32
     val hue = HctColor.argbToHue(seed)
     val chroma = HctColor.argbToChroma(seed)
     val tone = HctColor.argbToTone(seed)
@@ -59,8 +59,8 @@ test "hct round trip and seed scheme":
     val gs = HctColor.hctToArgb(0.0f, 0.0f, 50.0f)
     assert ColorArgb.redOf(gs) == ColorArgb.greenOf(gs)
     assert ColorArgb.greenOf(gs) == ColorArgb.blueOf(gs)
-    val schemeLight = HctColor.schemeFromSeed(0xFF0061A4, false)
-    val schemeDark = HctColor.schemeFromSeed(0xFF0061A4, true)
+    val schemeLight = HctColor.schemeFromSeed(0xFF0061A4 as i32, false)
+    val schemeDark = HctColor.schemeFromSeed(0xFF0061A4 as i32, true)
     assert !schemeLight.isDark()
     assert schemeDark.isDark()
     assert ColorArgb.contrastRatio(schemeLight.primary, schemeLight.onPrimary) >= 4.5f
@@ -124,7 +124,7 @@ test "ripple state timings and bounds":
     assert !rs.active
 
 test "span spec bitflags":
-    val sp = SpanSpec.create().withColor(0xFF112233).withBold(true).withWeight(600).withRoundAxis(40.0f).withUnderline(true)
+    val sp = SpanSpec.create().withColor(0xFF112233 as i32).withBold(true).withWeight(600).withRoundAxis(40.0f).withUnderline(true)
     assert sp.hasColor()
     assert sp.isBold()
     assert sp.isUnderline()

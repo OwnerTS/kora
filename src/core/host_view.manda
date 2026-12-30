@@ -4,8 +4,9 @@ import:
     android:
         content.Context
         graphics: Canvas, Outline, Paint, Path, Rect, RectF, RenderNode
+        os: Handler, Looper
         view:
-            MotionEvent, View, ViewGroup
+            MotionEvent, View, ViewGroup, WindowInsets, WindowInsetsController
             accessibility.AccessibilityNodeProvider
             inputmethod.InputMethodManager
     std.col
@@ -32,15 +33,53 @@ class KoraHostView extends ViewGroup:
     var tmpOutline: Outline = Outline()
     var islandClipRect: Rect = Rect()
     var islandClipCheckRect: Rect = Rect()
+    var tmpClipRectF: RectF = RectF()
+
+    # Deferred IME focus / request tracking & touch-tap disambiguation
+    var pendingImeView: View = null
+    var pendingImeRetries: i32 = 0
+    var imeRequestToken: i32 = 0
+    var imeInsetBottomPx: i32 = 0
+    var mainHandler: Handler = null
+    var downHitIslandId: i32 = -1
+    var downFocusedView: View = null
+    var downImeToken: i32 = 0
+    var downTouchX: f32 = 0.0f
+    var downTouchY: f32 = 0.0f
+    var downSawAction: bool = false
+
+    # Smooth bring-into-view scroll animation & pause/resume state
+    var smoothScrollNodeId: i32 = -1
+    var smoothScrollStart: f32 = 0.0f
+    var smoothScrollTarget: f32 = 0.0f
+    var smoothScrollStartNs: i64 = 0
+    var smoothScrollDurNs: i64 = 180000000
+    var smoothScrollActive: bool = false
+    var imeAnimating: bool = false
+    var pendingBringIntoView: bool = false
+    var lastBringIntoViewNid: i32 = -1
+    var lastBringIntoViewImeB: i32 = -1
+    var lastBringIntoViewClipB: i32 = -1
+    var pausedTickNodes: IntList = IntList(16)
+    var leftEdgePivotNodes: IntList = IntList(4)
 
     init(androidCtx: Context):
         super(androidCtx)
         self.setWillNotDraw(false)
         self.setClipChildren(false)
         self.setClipToPadding(false)
+        self.setFocusable(false)
+        self.setFocusableInTouchMode(false)
+        self.setDescendantFocusability(ViewGroup.FOCUS_AFTER_DESCENDANTS)
         strokePaint.setStyle(Paint.Style.STROKE)
         drawPaint.setStyle(Paint.Style.FILL)
         arena = GestureArena(androidCtx)
+        try:
+            val looper = Looper.getMainLooper()
+            if looper != null:
+                mainHandler = Handler(looper)
+        catch e:
+            mainHandler = null
 
     fn bindContext(ctx: KoraContext):
         koraCtx = ctx
@@ -63,16 +102,25 @@ class KoraHostView extends ViewGroup:
     fn addIslandView(nodeId: i32, v: View):
         if v == null || koraCtx == null:
             return
+        val existing = islandViews.get(nodeId) as View
+        if existing == v:
+            koraCtx.pool.setFlag(nodeId, NodePool.NF_VISIBLE, true)
+            return
         removeIslandView(nodeId)
         islandViews.put(nodeId, v)
         islandNodeIds.add(nodeId)
         koraCtx.pool.setFlag(nodeId, NodePool.NF_VISIBLE, true)
         self.addView(v)
         self.requestLayout()
+        self.invalidate()
 
     fn removeIslandView(nodeId: i32):
         val existing = islandViews.get(nodeId) as View
         if existing != null:
+            if pendingImeView == existing:
+                pendingImeView = null
+                pendingImeRetries = 0
+                imeRequestToken = imeRequestToken + 1
             existing.setClipBounds(null)
             existing.setTranslationX(0.0f)
             existing.setTranslationY(0.0f)
@@ -85,18 +133,358 @@ class KoraHostView extends ViewGroup:
                     islandNodeIds.set(idx, islandNodeIds.get(last))
                 islandNodeIds.pop() orelse -1
 
-    fn hideImeForView(v: View):
+    fn setScalePivotLeftEdge(nodeId: i32, leftEdge: bool):
+        val idx = leftEdgePivotNodes.indexOf(nodeId)
+        if leftEdge:
+            if idx < 0:
+                leftEdgePivotNodes.add(nodeId)
+        elif idx >= 0:
+            val last = leftEdgePivotNodes.len() - 1
+            if idx < last:
+                leftEdgePivotNodes.set(idx, leftEdgePivotNodes.get(last))
+            leftEdgePivotNodes.pop() orelse -1
+
+    fn ensureMainHandler() -> Handler:
+        if mainHandler == null:
+            try:
+                val looper = Looper.getMainLooper()
+                if looper != null:
+                    mainHandler = Handler(looper)
+            catch e:
+                mainHandler = null
+        return mainHandler
+
+    fn isImeVisible(v: View) -> bool:
+        val vwi = v != null ? v.getRootWindowInsets() : null
+        val wi = vwi != null ? vwi : self.getRootWindowInsets()
+        if wi != null && wi.isVisible(WindowInsets.Type.ime()):
+            return true
+        return imeInsetBottomPx > 0
+
+    fn findIslandNodeId(v: View) -> i32:
+        if v == null:
+            return -1
+        val nIslands = islandNodeIds.len()
+        for i in 0..nIslands:
+            val nid = islandNodeIds.get(i)
+            if (islandViews.get(nid) as View) == v:
+                return nid
+        return -1
+
+    fn scheduleImeRetry(v: View, nextRetries: i32, token: i32, useDelayFallback: bool):
+        val selfRef = self
+        val targetView = v
+        val retryFn: Runnable = || => {
+            selfRef.requestImeInternal(targetView, nextRetries, token)
+        }
+        if useDelayFallback:
+            val h = ensureMainHandler()
+            if h != null:
+                h.postDelayed(retryFn, 36)
+                return
+            self.postDelayed(retryFn, 36)
+            return
+        self.postOnAnimation(retryFn)
+
+    fn requestImeForView(v: View, retries: i32 = 4) -> void:
         if v == null:
             return
+        imeRequestToken = imeRequestToken + 1
+        val token = imeRequestToken
+        val maxRetries = retries < 0 ? 0 : retries
+        requestImeInternal(v, maxRetries, token)
+
+    fn requestImeInternal(v: View, retries: i32, token: i32) -> void:
+        if v == null || token != imeRequestToken:
+            return
+        if koraCtx != null && koraCtx.isDisposed:
+            return
+
+        # If island dimensions are already laid out in the pool, sync immediately before retrying.
+        if (v.getWidth() <= 0 || v.getHeight() <= 0) && koraCtx != null:
+            val nid = findIslandNodeId(v)
+            if nid >= 0 && koraCtx.pool.isValid(nid) && koraCtx.pool.w[nid] > 0.0f && koraCtx.pool.h[nid] > 0.0f:
+                syncIslandViews()
+
+        val ready = v.isAttachedToWindow() && v.getVisibility() == View.VISIBLE && v.getWidth() > 0 && v.getHeight() > 0
+        if !ready:
+            if retries > 0:
+                scheduleImeRetry(v, retries - 1, token, retries == 1)
+            return
+
+        if !v.isFocusable():
+            v.setFocusable(true)
+        if !v.isFocusableInTouchMode():
+            v.setFocusableInTouchMode(true)
+        if !v.hasFocus():
+            val focused = v.requestFocusFromTouch()
+            if !focused:
+                v.requestFocus()
+
+        if !self.hasWindowFocus() && !v.hasWindowFocus():
+            pendingImeView = v
+            pendingImeRetries = retries > 0 ? retries : 4
+            return
+
+        if pendingImeView == v:
+            pendingImeView = null
+            pendingImeRetries = 0
+
+        var shownByCtrl = false
+        try:
+            val wic: WindowInsetsController = v.getWindowInsetsController()
+            if wic != null:
+                wic.show(WindowInsets.Type.ime())
+                shownByCtrl = true
+        catch e:
+            shownByCtrl = false
+
+        var immShown = false
+        val c = self.getContext()
+        if c != null:
+            try:
+                val imm = c.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
+                if imm != null && (!shownByCtrl || !imm.isActive(v) || !isImeVisible(v)):
+                    immShown = imm.showSoftInput(v, 0)
+            catch e:
+                immShown = false
+
+        if !immShown && !isImeVisible(v) && retries > 0:
+            scheduleImeRetry(v, retries - 1, token, retries == 1)
+            return
+
+        bringFocusedIslandIntoView(v)
+
+    fn hideImeForView(v: View) -> void:
+        if v == null:
+            imeRequestToken = imeRequestToken + 1
+            pendingImeView = null
+            pendingImeRetries = 0
+        else:
+            if pendingImeView == v:
+                pendingImeView = null
+                pendingImeRetries = 0
+                imeRequestToken = imeRequestToken + 1
+            elif v.hasFocus() || self.findFocus() == v:
+                imeRequestToken = imeRequestToken + 1
+        try:
+            val targetCtrl = v != null ? v.getWindowInsetsController() : self.getWindowInsetsController()
+            val wic: WindowInsetsController = targetCtrl != null ? targetCtrl : self.getWindowInsetsController()
+            if wic != null:
+                wic.hide(WindowInsets.Type.ime())
+        catch e:
+            pass
         val c = self.getContext()
         if c == null:
             return
         try:
             val imm = c.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
             if imm != null:
-                imm.hideSoftInputFromWindow(v.getWindowToken(), 0)
+                val tok = (v != null && v.getWindowToken() != null) ? v.getWindowToken() : self.getWindowToken()
+                if tok != null:
+                    imm.hideSoftInputFromWindow(tok, 0)
         catch e:
             pass
+
+    fn cancelSmoothScroll():
+        smoothScrollActive = false
+        smoothScrollNodeId = -1
+
+    fn extractScrollPhysics(pool: NodePool, scrollNodeId: i32) -> Object:
+        val payload = pool.getPayload(scrollNodeId)
+        if payload == null:
+            return null
+        try:
+            val cls = payload.getClass()
+            cls.getField("scrollPos")
+            return payload
+        catch e:
+            pass
+        try:
+            val cls = payload.getClass()
+            val pf = cls.getField("physics")
+            return pf.get(payload)
+        catch e:
+            return null
+
+    fn isVerticalScrollableNode(pool: NodePool, scrollNodeId: i32) -> bool:
+        val phys = extractScrollPhysics(pool, scrollNodeId)
+        if phys != null:
+            try:
+                val vf = phys.getClass().getField("vertical")
+                return vf.getBoolean(phys)
+            catch e:
+                pass
+        return true
+
+    fn getScrollMaxY(pool: NodePool, scrollNodeId: i32) -> f32:
+        val phys = extractScrollPhysics(pool, scrollNodeId)
+        if phys != null:
+            try:
+                val mf = phys.getClass().getField("maxScroll")
+                val mv = mf.getFloat(phys)
+                if mv >= 0.0f:
+                    return mv
+            catch e:
+                pass
+        var maxBottom = 0.0f
+        var child = pool.firstChild[scrollNodeId]
+        while child >= 0 && pool.isValid(child):
+            if pool.hasFlag(child, NodePool.NF_VISIBLE):
+                val cb = pool.y[child] + pool.h[child] + pool.marB[child]
+                if cb > maxBottom:
+                    maxBottom = cb
+            child = pool.nextSibling[child]
+        val contentH = maxBottom + pool.padB[scrollNodeId]
+        val avail = contentH - pool.h[scrollNodeId]
+        return avail > 0.0f ? avail : 0.0f
+
+    fn applyScrollOffsetY(ctx: KoraContext, scrollNodeId: i32, rawTargetY: f32):
+        val pool = ctx.pool
+        if !pool.isValid(scrollNodeId):
+            return
+        val maxY = getScrollMaxY(pool, scrollNodeId)
+        val clamped = rawTargetY < 0.0f ? 0.0f : (rawTargetY > maxY ? maxY : rawTargetY)
+        val phys = extractScrollPhysics(pool, scrollNodeId)
+        if phys != null:
+            try:
+                val emptyTypes = [Class; 0]
+                val emptyArgs = [Object; 0]
+                val stopM = phys.getClass().getMethod("stopFling", emptyTypes)
+                stopM.invoke(phys, emptyArgs)
+            catch e:
+                pass
+            try:
+                val spf = phys.getClass().getField("scrollPos")
+                spf.setFloat(phys, clamped)
+            catch e:
+                pass
+        if pool.scrollY[scrollNodeId] != clamped:
+            pool.scrollY[scrollNodeId] = clamped
+            pool.markDirty(scrollNodeId, (NodePool.DF_DRAW | NodePool.DF_LAYER))
+            if phys != null:
+                try:
+                    val ocf = phys.getClass().getField("onScrollChanged")
+                    val cb = ocf.get(phys) as? Runnable
+                    if cb != null:
+                        ErrorBoundary.runSafe(ctx, "scroll_listener", cb)
+                catch e:
+                    pass
+            self.invalidate()
+
+    fn stepSmoothScroll():
+        if !smoothScrollActive || koraCtx == null || koraCtx.isDisposed || smoothScrollNodeId < 0:
+            cancelSmoothScroll()
+            return
+        val nowNs = System.nanoTime()
+        val elapsed = nowNs - smoothScrollStartNs
+        if elapsed >= smoothScrollDurNs || smoothScrollDurNs <= 0:
+            val nid = smoothScrollNodeId
+            val tgt = smoothScrollTarget
+            cancelSmoothScroll()
+            applyScrollOffsetY(koraCtx, nid, tgt)
+            syncIslandViews()
+            return
+        val t = (elapsed as f64) / (smoothScrollDurNs as f64)
+        val inv = 1.0 - t
+        val eased = (1.0 - (inv * inv * inv)) as f32
+        val pos = smoothScrollStart + ((smoothScrollTarget - smoothScrollStart) * eased)
+        applyScrollOffsetY(koraCtx, smoothScrollNodeId, pos)
+        syncIslandViews()
+        val selfRef = self
+        self.postOnAnimation(|| => {
+            selfRef.stepSmoothScroll()
+        })
+
+    fn bringFocusedIslandIntoView(v: View) -> void:
+        if v == null || koraCtx == null || koraCtx.isDisposed:
+            return
+        val nid = findIslandNodeId(v)
+        if nid < 0:
+            return
+        val pool = koraCtx.pool
+        if !pool.isValid(nid):
+            return
+        var imeB = imeInsetBottomPx
+        val rwi = self.getRootWindowInsets()
+        if rwi != null:
+            val ins = rwi.getInsets(WindowInsets.Type.ime())
+            if ins != null && ins.bottom > imeB:
+                imeB = ins.bottom
+
+        val hostH = self.getHeight() as f32
+        val padTop = 24.0f * koraCtx.density
+        val padBot = 32.0f * koraCtx.density
+        val fieldH = pool.h[nid] > 0.0f ? pool.h[nid] : (v.getHeight() as f32)
+
+        var cur = pool.parent[nid]
+        while cur >= 0 && pool.isValid(cur):
+            if ((pool.flags[cur] & NodePool.NF_SCROLLABLE) != 0) && isVerticalScrollableNode(pool, cur):
+                var relTop = 0.0f
+                var c = nid
+                while c >= 0 && c != cur && pool.isValid(c):
+                    relTop = relTop + pool.y[c] + pool.transY[c]
+                    val p = pool.parent[c]
+                    if p >= 0 && pool.isValid(p):
+                        relTop = relTop - pool.scrollY[p]
+                    c = p
+                val sOff = pool.localToRootOffset(cur)
+                var visBottom = pool.h[cur]
+                if hostH > 0.0f && imeB > 0:
+                    val safeBottom = (hostH - (imeB as f32)) - sOff.y
+                    if safeBottom < visBottom:
+                        visBottom = safeBottom
+                if visBottom > 0.0f:
+                    var deltaY = 0.0f
+                    val needBottom = relTop + fieldH + padBot
+                    val needTop = relTop - padTop
+                    if needBottom > visBottom:
+                        deltaY = needBottom - visBottom
+                        if (relTop - deltaY) < padTop:
+                            deltaY = needTop
+                    elif needTop < 0.0f:
+                        deltaY = needTop
+                    val curScroll = pool.scrollY[cur]
+                    val maxY = getScrollMaxY(pool, cur)
+                    if maxY > 0.0f && (deltaY > 1.0f || deltaY < -1.0f):
+                        var target = curScroll + deltaY
+                        if target < 0.0f:
+                            target = 0.0f
+                        elif target > maxY:
+                            target = maxY
+                        val diff = target - curScroll
+                        if diff > 1.0f || diff < -1.0f:
+                            lastBringIntoViewNid = nid
+                            lastBringIntoViewImeB = imeB
+                            lastBringIntoViewClipB = visBottom as i32
+                            if imeAnimating:
+                                cancelSmoothScroll()
+                                applyScrollOffsetY(koraCtx, cur, target)
+                                syncIslandViews()
+                            else:
+                                smoothScrollNodeId = cur
+                                smoothScrollStart = curScroll
+                                smoothScrollTarget = target
+                                smoothScrollStartNs = System.nanoTime()
+                                smoothScrollDurNs = 180000000
+                                if !smoothScrollActive:
+                                    smoothScrollActive = true
+                                    val selfRef = self
+                                    self.postOnAnimation(|| => {
+                                        selfRef.stepSmoothScroll()
+                                    })
+                            return
+            cur = pool.parent[cur]
+
+    override fn onWindowFocusChanged(hasWindowFocus: bool):
+        super.onWindowFocusChanged(hasWindowFocus)
+        if hasWindowFocus && pendingImeView != null:
+            val pv = pendingImeView
+            val pr = pendingImeRetries > 0 ? pendingImeRetries : 4
+            pendingImeView = null
+            pendingImeRetries = 0
+            if pv.isAttachedToWindow() || findIslandNodeId(pv) >= 0:
+                requestImeForView(pv, pr)
 
     fn setOnBackHandler(cb: Runnable):
         onBackHandler = cb
@@ -155,15 +543,72 @@ class KoraHostView extends ViewGroup:
         # Position & clip mounted native island Views at their absolute tree offsets
         syncIslandViews()
 
+    fn isInputNodeOrParent(pool: NodePool, nodeId: i32) -> bool:
+        if nodeId < 0 || !pool.isValid(nodeId):
+            return false
+        if pool.kind[nodeId] == NodePool.NK_HOST_VIEW:
+            return true
+        if nodeId < pool.a11yRoles.len() && pool.a11yRoles.get(nodeId) == NodePool.A11Y_ROLE_EDIT_TEXT:
+            return true
+        val k = pool.kind[nodeId]
+        if k == NodePool.NK_SCROLL || k == NodePool.NK_LIST || k == NodePool.NK_GRID || k == NodePool.NK_PAGER || k == NodePool.NK_OVERLAY:
+            return false
+        var child = pool.firstChild[nodeId]
+        while child >= 0 && pool.isValid(child):
+            if pool.kind[child] == NodePool.NK_HOST_VIEW:
+                return true
+            if child < pool.a11yRoles.len() && pool.a11yRoles.get(child) == NodePool.A11Y_ROLE_EDIT_TEXT:
+                return true
+            child = pool.nextSibling[child]
+        return false
+
+    fn maybeDismissImeOnTapUp(ev: MotionEvent):
+        if !downSawAction || ev == null || koraCtx == null || koraCtx.isDisposed:
+            downSawAction = false
+            downFocusedView = null
+            downHitIslandId = -1
+            return
+        val prevFocused = downFocusedView
+        val hitIsland = downHitIslandId
+        val prevImeTok = downImeToken
+        val dx = ev.getX() - downTouchX
+        val dy = ev.getY() - downTouchY
+        downSawAction = false
+        downFocusedView = null
+        downHitIslandId = -1
+        if hitIsland >= 0 || prevFocused == null || prevFocused == self:
+            return
+        if arena != null && arena.isDragging:
+            return
+        val slop = arena != null ? arena.getTouchSlop() : 24.0f
+        if (dx * dx + dy * dy) > (slop * slop):
+            return
+        # If a widget already switched focus or requested IME during this tap, preserve it!
+        val curFocused = self.findFocus()
+        if curFocused != prevFocused || imeRequestToken != prevImeTok || pendingImeView != null:
+            return
+        val pool = koraCtx.pool
+        val focusedNid = findIslandNodeId(prevFocused)
+        if focusedNid < 0 || !pool.isValid(focusedNid):
+            return
+        val hitNode = pool.hitTest(koraCtx.rootId, ev.getX(), ev.getY())
+        if hitNode >= 0 && (pool.parent[focusedNid] == hitNode || isInputNodeOrParent(pool, hitNode)):
+            return
+        hideImeForView(prevFocused)
+        prevFocused.clearFocus()
+
     override fn onInterceptTouchEvent(ev: MotionEvent) -> bool:
         if koraCtx == null || koraCtx.isDisposed || ev == null || koraCtx.rootId < 0:
             return false
-        if ev.getActionMasked() == MotionEvent.ACTION_DOWN:
+        val action = ev.getActionMasked()
+        if action == MotionEvent.ACTION_DOWN:
+            cancelSmoothScroll()
             val px = ev.getX()
             val py = ev.getY()
             val pool = koraCtx.pool
             val nIslands = islandNodeIds.len()
             var hitIslandId = -1
+            var hitClippedIsland = false
             for i in 0..nIslands:
                 val nid = islandNodeIds.get(i)
                 val v = islandViews.get(nid) as View
@@ -173,35 +618,97 @@ class KoraHostView extends ViewGroup:
                     val vr = vl + (v.getWidth() as f32)
                     val vb = vt + (v.getHeight() as f32)
                     if px >= vl && px < vr && py >= vt && py < vb:
+                        # Skip occluded background islands so foreground dialog/sheet islands receive touches!
+                        if isOccludedByLaterSibling(pool, nid, vl as i32, vt as i32, vr as i32, vb as i32):
+                            continue
                         # Do not route touches in clipped-out area of partially scrolled island
                         if v.getClipBounds(islandClipCheckRect):
                             val lx = px - vl
                             val ly = py - vt
                             if lx < (islandClipCheckRect.left as f32) || lx >= (islandClipCheckRect.right as f32) || ly < (islandClipCheckRect.top as f32) || ly >= (islandClipCheckRect.bottom as f32):
-                                return true
-                        # If a visible sibling overlay or floating bar sits above this island's branch, intercept!
-                        if isOccludedByLaterSibling(pool, nid, vl as i32, vt as i32, vr as i32, vb as i32):
-                            return true
+                                hitClippedIsland = true
+                                continue
                         hitIslandId = nid
                         break
-            # Dismiss keyboard & clear focus when tapping outside the focused island and its parent node
-            if hitIslandId < 0:
-                val focused = self.findFocus()
-                if focused != null && focused != self:
-                    var focusedNid = -1
-                    for i in 0..nIslands:
-                        val nid = islandNodeIds.get(i)
-                        if (islandViews.get(nid) as View) == focused:
-                            focusedNid = nid
-                            break
-                    if focusedNid >= 0:
-                        val hitNode = pool.hitTest(koraCtx.rootId, px, py)
-                        if hitNode < 0 || !pool.isValid(focusedNid) || pool.parent[focusedNid] != hitNode:
-                            hideImeForView(focused)
-                            focused.clearFocus()
+            # Defer hideIme to ACTION_UP so tapping another input's chrome never races with showIme!
+            downSawAction = true
+            downHitIslandId = hitIslandId
+            downFocusedView = self.findFocus()
+            downImeToken = imeRequestToken
+            downTouchX = px
+            downTouchY = py
+            if hitIslandId < 0 && hitClippedIsland:
+                return true
+        elif action == MotionEvent.ACTION_UP:
+            maybeDismissImeOnTapUp(ev)
+        elif action == MotionEvent.ACTION_CANCEL:
+            downSawAction = false
+            downFocusedView = null
+            downHitIslandId = -1
         return false
 
+    fn computeParentRootClip(pool: NodePool, parentId: i32, outRect: RectF) -> bool:
+        val viewW = self.getWidth()
+        val viewH = self.getHeight()
+        val hostR = viewW > 0 ? (viewW as f32) : 100000.0f
+        val hostB = viewH > 0 ? (viewH as f32) : 100000.0f
+        var clipL = 0.0f
+        var clipT = 0.0f
+        var clipR = hostR
+        var clipB = hostB
+        var hasClip = false
+        var cur = parentId
+        while cur >= 0 && pool.isValid(cur):
+            if ((pool.flags[cur] & NodePool.NF_VISIBLE) == 0) || pool.alpha[cur] <= 0.05f || pool.scaleX[cur] <= 0.01f || pool.scaleY[cur] <= 0.01f:
+                return false
+            var dx = pool.x[cur] + pool.transX[cur]
+            var dy = pool.y[cur] + pool.transY[cur]
+            val p = pool.parent[cur]
+            if p >= 0 && pool.isValid(p):
+                dx = dx - pool.scrollX[p]
+                dy = dy - pool.scrollY[p]
+            if hasClip:
+                clipL = clipL + dx
+                clipT = clipT + dy
+                clipR = clipR + dx
+                clipB = clipB + dy
+            if ((pool.flags[cur] & NodePool.NF_CLIP) != 0):
+                val cw = pool.w[cur]
+                val ch = pool.h[cur]
+                if !hasClip:
+                    clipL = 0.0f
+                    clipT = 0.0f
+                    clipR = cw
+                    clipB = ch
+                    hasClip = true
+                else:
+                    if 0.0f > clipL:
+                        clipL = 0.0f
+                    if 0.0f > clipT:
+                        clipT = 0.0f
+                    if cw < clipR:
+                        clipR = cw
+                    if ch < clipB:
+                        clipB = ch
+            cur = p
+        if clipL < 0.0f:
+            clipL = 0.0f
+        if clipT < 0.0f:
+            clipT = 0.0f
+        if clipR > hostR:
+            clipR = hostR
+        if clipB > hostB:
+            clipB = hostB
+        if clipR <= clipL || clipB <= clipT:
+            return false
+        outRect.set(clipL, clipT, clipR, clipB)
+        return true
+
     fn isOccludedByLaterSibling(pool: NodePool, nid: i32, il: i32, it: i32, ir: i32, ib: i32) -> bool:
+        val ilf = il as f32
+        val itf = it as f32
+        val irf = ir as f32
+        val ibf = ib as f32
         var cur = nid
         while cur >= 0 && pool.isValid(cur):
             val p = pool.parent[cur]
@@ -209,22 +716,43 @@ class KoraHostView extends ViewGroup:
                 break
             var sib = pool.nextSibling[cur]
             var pOffValid = false
+            var pClipVisible = true
             var pOffX = 0.0f
             var pOffY = 0.0f
             while sib >= 0 && pool.isValid(sib):
                 val sf = pool.flags[sib]
-                if ((sf & NodePool.NF_VISIBLE) != 0) && pool.alpha[sib] > 0.05f:
+                val isInteractive = ((sf & (NodePool.NF_INTERACTIVE | NodePool.NF_CLICKABLE)) != 0)
+                if ((sf & NodePool.NF_VISIBLE) != 0) && isInteractive && pool.alpha[sib] > 0.05f && pool.scaleX[sib] > 0.01f && pool.scaleY[sib] > 0.01f:
                     if !pOffValid:
+                        pClipVisible = computeParentRootClip(pool, p, tmpClipRectF)
                         val pOff = pool.localToRootOffset(p)
                         pOffX = pOff.x - pool.scrollX[p]
                         pOffY = pOff.y - pool.scrollY[p]
                         pOffValid = true
-                    val sl = (pOffX + pool.x[sib] + pool.transX[sib]) as i32
-                    val st = (pOffY + pool.y[sib] + pool.transY[sib]) as i32
-                    val sr = sl + (pool.w[sib] as i32)
-                    val sb = st + (pool.h[sib] as i32)
-                    if sr > sl && sb > st && ir > sl && il < sr && ib > st && it < sb:
-                        return true
+                    if !pClipVisible:
+                        break
+                    val sw = pool.w[sib]
+                    val sh = pool.h[sib]
+                    if sw > 0.0f && sh > 0.0f:
+                        val sx = pool.scaleX[sib]
+                        val sy = pool.scaleY[sib]
+                        val leftPivot = useLeftEdgePivot(pool, sib)
+                        val rawL = pOffX + pool.x[sib] + pool.transX[sib]
+                        val rawT = pOffY + pool.y[sib] + pool.transY[sib]
+                        var sl = leftPivot ? rawL : ((rawL + (sw * 0.5f)) - (sw * sx * 0.5f))
+                        var st = (rawT + (sh * 0.5f)) - (sh * sy * 0.5f)
+                        var sr = leftPivot ? (rawL + (sw * sx)) : ((rawL + (sw * 0.5f)) + (sw * sx * 0.5f))
+                        var sb = (rawT + (sh * 0.5f)) + (sh * sy * 0.5f)
+                        if sl < tmpClipRectF.left:
+                            sl = tmpClipRectF.left
+                        if st < tmpClipRectF.top:
+                            st = tmpClipRectF.top
+                        if sr > tmpClipRectF.right:
+                            sr = tmpClipRectF.right
+                        if sb > tmpClipRectF.bottom:
+                            sb = tmpClipRectF.bottom
+                        if sr > sl && sb > st && irf > sl && ilf < sr && ibf > st && itf < sb:
+                            return true
                 sib = pool.nextSibling[sib]
             cur = p
         return false
@@ -327,8 +855,18 @@ class KoraHostView extends ViewGroup:
             val iy = absY as i32
             val occluded = !outOfClip && isOccludedByLaterSibling(pool, nid, ix, iy, ix + cw, iy + ch)
             if outOfClip || occluded:
-                if childView.hasFocus():
-                    childView.clearFocus()
+                # Preserve focus during temporary clip/scroll/IME animation; hide visually only!
+                if childView.hasFocus() && outOfClip && !occluded && !pendingBringIntoView && !smoothScrollActive && isImeVisible(childView):
+                    val curImeB = imeInsetBottomPx
+                    val curClipB = clipB as i32
+                    if lastBringIntoViewNid != nid || lastBringIntoViewImeB != curImeB || lastBringIntoViewClipB != curClipB:
+                        pendingBringIntoView = true
+                        val selfRef = self
+                        val targetView = childView
+                        self.postOnAnimation(|| => {
+                            selfRef.pendingBringIntoView = false
+                            selfRef.bringFocusedIslandIntoView(targetView)
+                        })
                 if childView.getVisibility() != View.INVISIBLE:
                     childView.setVisibility(View.INVISIBLE)
             else:
@@ -383,7 +921,16 @@ class KoraHostView extends ViewGroup:
     override fn onTouchEvent(event: MotionEvent) -> bool:
         if koraCtx == null || koraCtx.isDisposed || arena == null:
             return false
-        if arena.onTouchEvent(koraCtx, self, event):
+        val handled = arena.onTouchEvent(koraCtx, self, event)
+        if event != null:
+            val act = event.getActionMasked()
+            if act == MotionEvent.ACTION_UP:
+                maybeDismissImeOnTapUp(event)
+            elif act == MotionEvent.ACTION_CANCEL:
+                downSawAction = false
+                downFocusedView = null
+                downHitIslandId = -1
+        if handled:
             return true
         return super.onTouchEvent(event)
 
@@ -406,12 +953,60 @@ class KoraHostView extends ViewGroup:
             a11yProvider = KoraAccessibilityProvider(koraCtx, self)
         return a11yProvider
 
+    override fn onAttachedToWindow():
+        super.onAttachedToWindow()
+        if koraCtx != null && !koraCtx.isDisposed:
+            if koraCtx.hostView == null:
+                koraCtx.hostView = self
+            val fc = koraCtx.frameClock
+            if fc != null:
+                val nPaused = pausedTickNodes.len()
+                for i in 0..nPaused:
+                    fc.requestTick(pausedTickNodes.get(i))
+                pausedTickNodes.clear()
+                fc.requestFrame()
+            if pendingImeView != null && self.hasWindowFocus():
+                val pv = pendingImeView
+                val pr = pendingImeRetries > 0 ? pendingImeRetries : 4
+                pendingImeView = null
+                pendingImeRetries = 0
+                requestImeForView(pv, pr)
+            self.requestApplyInsets()
+
     override fn onDetachedFromWindow():
+        cancelSmoothScroll()
+        imeRequestToken = imeRequestToken + 1
+        pendingBringIntoView = false
+        downSawAction = false
+        downFocusedView = null
+        downHitIslandId = -1
+        if arena != null:
+            arena.cancelLongPress()
+            arena.resetState()
+            arena.releaseTracker()
+        if koraCtx != null && !koraCtx.isDisposed && koraCtx.frameClock != null:
+            val fc = koraCtx.frameClock
+            pausedTickNodes.clear()
+            for i in 0..fc.tickNodes.len():
+                pausedTickNodes.add(fc.tickNodes.get(i))
+            for i in 0..fc.parkedTickNodes.len():
+                val pNid = fc.parkedTickNodes.get(i)
+                if !pausedTickNodes.contains(pNid):
+                    pausedTickNodes.add(pNid)
+            fc.stop()
+        super.onDetachedFromWindow()
+
+    fn dispose():
+        cancelSmoothScroll()
+        imeRequestToken = imeRequestToken + 1
+        pendingImeView = null
+        pendingImeRetries = 0
+        pendingBringIntoView = false
+        pausedTickNodes.clear()
         if arena != null:
             arena.dispose()
-        if autoDisposeOnDetach && koraCtx != null && !koraCtx.isDisposed:
+        if koraCtx != null && !koraCtx.isDisposed:
             koraCtx.dispose()
-        super.onDetachedFromWindow()
 
     # Fallback recursive measure with constraint memoization (delegates override any kind!)
     fn measureNode(ctx: KoraContext, id: i32, wb: WidthBounds, hb: HeightBounds) -> Size2i:
@@ -616,17 +1211,33 @@ class KoraHostView extends ViewGroup:
             na = 255
         return ((na << 24) | (color & 0x00FFFFFF))
 
+    fn useLeftEdgePivot(pool: NodePool, id: i32) -> bool:
+        if leftEdgePivotNodes.contains(id):
+            return true
+        val tag = pool.getTag(id)
+        if tag != null && ("drawer_sheet".equals(tag) || "pivot_left".equals(tag)):
+            return true
+        val p = pool.parent[id]
+        if p >= 0 && pool.isValid(p) && pool.kind[p] == NodePool.NK_OVERLAY && pool.kind[id] == NodePool.NK_COLUMN:
+            if pool.cornerTL[id] == 0.0f && pool.cornerBL[id] == 0.0f && pool.cornerTR[id] > 0.0f && pool.cornerBR[id] > 0.0f && pool.y[id] == 0.0f && pool.x[id] <= (pool.w[id] * 0.1f) && pool.h[id] >= (pool.h[p] * 0.99f):
+                return true
+        return false
+
     fn drawLayerNode(canvas: Canvas, ctx: KoraContext, id: i32):
         val pool = ctx.pool
         val nw = pool.w[id] as i32
         val nh = pool.h[id] as i32
         if nw <= 0 || nh <= 0:
             return
-        val ox = pool.x[id] + pool.transX[id]
+        var ox = pool.x[id] + pool.transX[id]
         val oy = pool.y[id] + pool.transY[id]
-        val sx = pool.scaleX[id]
+        var sx = pool.scaleX[id]
         val sy = pool.scaleY[id]
         val rot = pool.rotDeg[id]
+        val leftPivot = useLeftEdgePivot(pool, id)
+        if leftPivot && ox > 0.0f && sx == 1.0f && sy == 1.0f && ox <= ((nw as f32) * 0.1f):
+            sx = ((nw as f32) + ox) / (nw as f32)
+            ox = 0.0f
         val nf = pool.flags[id]
         val elev = pool.elevation[id]
         val clip = ((nf & NodePool.NF_CLIP) != 0)
@@ -644,7 +1255,7 @@ class KoraHostView extends ViewGroup:
             rn.setPosition(0, 0, nw, nh)
         rn.setTranslationX(ox)
         rn.setTranslationY(oy)
-        rn.setPivotX((nw as f32) * 0.5f)
+        rn.setPivotX(leftPivot ? 0.0f : ((nw as f32) * 0.5f))
         rn.setPivotY((nh as f32) * 0.5f)
         rn.setScaleX(sx)
         rn.setScaleY(sy)
@@ -687,11 +1298,15 @@ class KoraHostView extends ViewGroup:
         val pool = ctx.pool
         val nw = pool.w[id]
         val nh = pool.h[id]
-        val ox = pool.x[id] + pool.transX[id]
+        var ox = pool.x[id] + pool.transX[id]
         val oy = pool.y[id] + pool.transY[id]
-        val sx = pool.scaleX[id]
+        var sx = pool.scaleX[id]
         val sy = pool.scaleY[id]
         val rot = pool.rotDeg[id]
+        val leftPivot = useLeftEdgePivot(pool, id)
+        if leftPivot && ox > 0.0f && sx == 1.0f && sy == 1.0f && nw > 0.0f && ox <= (nw * 0.1f):
+            sx = (nw + ox) / nw
+            ox = 0.0f
         val nf = pool.flags[id]
         val hasChildren = pool.firstChild[id] >= 0
         if rot == 0.0f && sx == 1.0f && sy == 1.0f && (((nf & NodePool.NF_CLIP) != 0) || (!hasChildren && nw > 0.0f && nh > 0.0f)):
@@ -702,10 +1317,12 @@ class KoraHostView extends ViewGroup:
                 return
         val saveCount = canvas.save()
         canvas.translate(ox, oy)
+        val pivotX = leftPivot ? 0.0f : (nw * 0.5f)
+        val pivotY = nh * 0.5f
         if sx != 1.0f || sy != 1.0f:
-            canvas.scale(sx, sy, nw * 0.5f, nh * 0.5f)
+            canvas.scale(sx, sy, pivotX, pivotY)
         if rot != 0.0f:
-            canvas.rotate(rot, nw * 0.5f, nh * 0.5f)
+            canvas.rotate(rot, pivotX, pivotY)
         val a = pool.alpha[id]
         var layerAlpha = 1.0f
         if a < 0.999f && nw > 0.0f && nh > 0.0f:

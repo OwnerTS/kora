@@ -201,3 +201,150 @@ object DecayMath:
         val dist = initialVelocity < 0.0f ? -mag : mag
         val vel = ((s.velocityCoef as f64) * (dist / durSec)) as f32
         return isFiniteF32(vel) ? vel : 0.0f
+
+    # Exponential decay matching Compose FloatExponentialDecaySpec:
+    # friction = -4.2 * frictionMultiplier, v(t) = v0 * exp(friction * t).
+    static fn exponentialDecayDurationNanos(initialVelocity: f32, frictionMultiplier: f32 = 1.0f, absVelocityThreshold: f32 = 0.1f) -> i64:
+        if !isFiniteF32(initialVelocity) || initialVelocity == 0.0f:
+            return 0
+        val fm = (isFiniteF32(frictionMultiplier) && frictionMultiplier > 0.0001f) ? frictionMultiplier : 1.0f
+        val thresh = (isFiniteF32(absVelocityThreshold) && absVelocityThreshold > 0.0001f) ? absVelocityThreshold : 0.1f
+        val absV = initialVelocity < 0.0f ? -initialVelocity : initialVelocity
+        if absV <= thresh:
+            return 0
+        val friction = -4.2 * (fm as f64)
+        val sec = Math.log((thresh as f64) / (absV as f64)) / friction
+        if !isFiniteF64(sec) || sec <= 0.0:
+            return 0
+        val ns = sec * 1.0e9
+        return ns > MAX_FLING_NS ? (MAX_FLING_NS as i64) : (ns as i64)
+
+    static fn exponentialDecayTarget(initialValue: f32, initialVelocity: f32, frictionMultiplier: f32 = 1.0f, absVelocityThreshold: f32 = 0.1f) -> f32:
+        if !isFiniteF32(initialValue):
+            return 0.0f
+        if !isFiniteF32(initialVelocity) || initialVelocity == 0.0f:
+            return initialValue
+        val fm = (isFiniteF32(frictionMultiplier) && frictionMultiplier > 0.0001f) ? frictionMultiplier : 1.0f
+        val thresh = (isFiniteF32(absVelocityThreshold) && absVelocityThreshold > 0.0001f) ? absVelocityThreshold : 0.1f
+        val absV = initialVelocity < 0.0f ? -initialVelocity : initialVelocity
+        if absV <= thresh:
+            return initialValue
+        val friction = -4.2 * (fm as f64)
+        val durSec = Math.log((thresh as f64) / (absV as f64)) / friction
+        val v0 = initialVelocity as f64
+        val res = (initialValue as f64) - (v0 / friction) + ((v0 / friction) * Math.exp(friction * durSec))
+        return isFiniteF64(res) ? (res as f32) : initialValue
+
+    static fn exponentialDecayValue(initialValue: f32, initialVelocity: f32, elapsedNanos: i64, frictionMultiplier: f32 = 1.0f) -> f32:
+        if !isFiniteF32(initialValue):
+            return 0.0f
+        if !isFiniteF32(initialVelocity) || initialVelocity == 0.0f || elapsedNanos <= 0:
+            return initialValue
+        val fm = (isFiniteF32(frictionMultiplier) && frictionMultiplier > 0.0001f) ? frictionMultiplier : 1.0f
+        val friction = -4.2 * (fm as f64)
+        val sec = (elapsedNanos as f64) / 1.0e9
+        val v0 = initialVelocity as f64
+        val res = (initialValue as f64) - (v0 / friction) + ((v0 / friction) * Math.exp(friction * sec))
+        return isFiniteF64(res) ? (res as f32) : initialValue
+
+    static fn exponentialDecayVelocity(initialVelocity: f32, elapsedNanos: i64, frictionMultiplier: f32 = 1.0f) -> f32:
+        if !isFiniteF32(initialVelocity) || initialVelocity == 0.0f:
+            return 0.0f
+        if elapsedNanos <= 0:
+            return initialVelocity
+        val fm = (isFiniteF32(frictionMultiplier) && frictionMultiplier > 0.0001f) ? frictionMultiplier : 1.0f
+        val friction = -4.2 * (fm as f64)
+        val sec = (elapsedNanos as f64) / 1.0e9
+        val vel = (initialVelocity as f64) * Math.exp(friction * sec)
+        return isFiniteF64(vel) ? (vel as f32) : 0.0f
+
+class ExponentialDecaySpec:
+    var frictionMultiplier: f32 = 1.0f
+    var absVelocityThreshold: f32 = 0.1f
+
+    init(frictionMultiplier: f32 = 1.0f, absVelocityThreshold: f32 = 0.1f):
+        self.frictionMultiplier = frictionMultiplier > 0.0001f ? frictionMultiplier : 1.0f
+        self.absVelocityThreshold = absVelocityThreshold > 0.0001f ? absVelocityThreshold : 0.1f
+
+    fn durationNanos(initialVelocity: f32) -> i64 = DecayMath.exponentialDecayDurationNanos(initialVelocity, frictionMultiplier, absVelocityThreshold)
+
+    fn targetValue(initialValue: f32, initialVelocity: f32) -> f32 = DecayMath.exponentialDecayTarget(initialValue, initialVelocity, frictionMultiplier, absVelocityThreshold)
+
+    fn valueAtNanos(initialValue: f32, initialVelocity: f32, elapsedNanos: i64) -> f32 = DecayMath.exponentialDecayValue(initialValue, initialVelocity, elapsedNanos, frictionMultiplier)
+
+    fn velocityAtNanos(initialVelocity: f32, elapsedNanos: i64) -> f32 = DecayMath.exponentialDecayVelocity(initialVelocity, elapsedNanos, frictionMultiplier)
+
+# Shared FrameClock-driven spline fling controller (nanosecond precision + durationScale support).
+@kora_state
+class FlingController:
+    var active: bool = false
+    var startPos: f32 = 0.0f
+    var totalDist: f32 = 0.0f
+    var initialVel: f32 = 0.0f
+    var startTimeNanos: i64 = 0
+    var durationNanos: i64 = 0
+    var friction: f32 = 0.015f
+    var density: f32 = 1.0f
+    var durationScale: f32 = 1.0f
+
+    fn setFriction(f: f32) -> void:
+        self.friction = (DecayMath.isFiniteF32(f) && f > 0.0f) ? f : DecayMath.DEFAULT_SCROLL_FRICTION
+
+    fn setDurationScale(scale: f32) -> void:
+        if !DecayMath.isFiniteF32(scale) || scale <= 0.0f:
+            self.durationScale = 0.0f
+        else:
+            self.durationScale = scale
+
+    fn start(pos: f32, velPxPerSec: f32, density: f32, frameTimeNanos: i64) -> void:
+        self.startPos = DecayMath.isFiniteF32(pos) ? pos : 0.0f
+        self.density = (DecayMath.isFiniteF32(density) && density > 0.0f) ? density : 1.0f
+        self.initialVel = DecayMath.isFiniteF32(velPxPerSec) ? velPxPerSec : 0.0f
+        self.startTimeNanos = frameTimeNanos
+        val rawDist = DecayMath.flingDistance(self.initialVel, self.friction, self.density)
+        val rawDur = DecayMath.flingDurationNanos(self.initialVel, self.friction, self.density)
+        self.totalDist = rawDist
+        if self.durationScale <= 0.0f || rawDur <= 0:
+            self.durationNanos = 0
+            self.active = false
+            return
+        self.durationNanos = ((rawDur as f64) * (self.durationScale as f64)) as i64
+        self.active = self.durationNanos > 0
+
+    fn sample(frameTimeNanos: i64) -> f32:
+        if !self.active || self.durationNanos <= 0:
+            return self.startPos + self.totalDist
+        val elapsed = frameTimeNanos - self.startTimeNanos
+        if elapsed <= 0:
+            return self.startPos
+        if elapsed >= self.durationNanos:
+            return self.startPos + self.totalDist
+        val frac = ((elapsed as f64) / (self.durationNanos as f64)) as f32
+        val s = DecayMath.sampleSpline(frac)
+        return self.startPos + (self.totalDist * s.distanceCoef)
+
+    fn velocity(frameTimeNanos: i64) -> f32:
+        if !self.active || self.durationNanos <= 0:
+            return 0.0f
+        val elapsed = frameTimeNanos - self.startTimeNanos
+        if elapsed >= self.durationNanos:
+            return 0.0f
+        val frac = elapsed <= 0 ? 0.0f : (((elapsed as f64) / (self.durationNanos as f64)) as f32)
+        val s = DecayMath.sampleSpline(frac)
+        val durSec = (self.durationNanos as f64) / 1.0e9
+        if durSec <= 1.0e-7:
+            return 0.0f
+        val vel = ((s.velocityCoef as f64) * ((self.totalDist as f64) / durSec)) as f32
+        return DecayMath.isFiniteF32(vel) ? vel : 0.0f
+
+    fn targetPosition() -> f32 = self.startPos + self.totalDist
+
+    fn isFinished(frameTimeNanos: i64) -> bool:
+        if !self.active || self.durationNanos <= 0:
+            return true
+        return (frameTimeNanos - self.startTimeNanos) >= self.durationNanos
+
+    fn stop() -> void:
+        self.active = false
+        self.durationNanos = 0
+        self.initialVel = 0.0f

@@ -80,14 +80,18 @@ class GestureArena:
             return maxAbs
         return v
 
+    static fn safeRecycleEvent(consume ev: MotionEvent):
+        if ev != null:
+            ev.recycle()
+
     fn addMovementRaw(event: MotionEvent, rawOffX: f32, rawOffY: f32):
         ensureTracker()
         if rawOffX != 0.0f || rawOffY != 0.0f:
             val copy = MotionEvent.obtain(event)
+            defer GestureArena.safeRecycleEvent(copy)
             if copy != null:
                 copy.offsetLocation(rawOffX, rawOffY)
                 velocityTracker.addMovement(copy)
-                copy.recycle()
                 return
         velocityTracker.addMovement(event)
 
@@ -98,7 +102,8 @@ class GestureArena:
 
     fn ensureTracker():
         if velocityTracker == null:
-            velocityTracker = VelocityTracker.obtain()
+            val vt = VelocityTracker.obtain()
+            velocityTracker = vt
 
     fn releaseTracker():
         if velocityTracker != null:
@@ -219,6 +224,9 @@ class GestureArena:
             scrollNodeId = targetNodeId >= 0 ? pool.findAncestorWithFlag(targetNodeId, NodePool.NF_SCROLLABLE) : pool.hitTestWithMask(ctx.rootId, x, y, NodePool.NF_SCROLLABLE)
 
             if targetNodeId >= 0:
+                if !pool.hasFlag(targetNodeId, NodePool.NF_ENABLED):
+                    # Consume touch on disabled controls/scrims so taps never fall through.
+                    return true
                 val offset = pool.localToRootOffset(targetNodeId)
                 val dHandled = dispatchDelegateTouch(ctx, targetNodeId, action, x - offset.x, y - offset.y, rawX, rawY)
                 if targetNodeId == scrollNodeId:
@@ -290,7 +298,7 @@ class GestureArena:
                     setPressed(ctx, targetNodeId, false)
 
             var handled = false
-            if targetNodeId >= 0 && pool.isValid(targetNodeId):
+            if targetNodeId >= 0 && pool.isValid(targetNodeId) && pool.hasFlag(targetNodeId, NodePool.NF_ENABLED):
                 val offset = pool.localToRootOffset(targetNodeId)
                 handled = dispatchDelegateTouch(ctx, targetNodeId, action, x - offset.x, y - offset.y, rawX, rawY)
 
@@ -350,25 +358,27 @@ class GestureArena:
 
             if hitId >= 0 && pool.isValid(hitId):
                 setPressed(ctx, hitId, false)
-                val offset = pool.localToRootOffset(hitId)
-                dispatchDelegateTouch(ctx, hitId, action, x - offset.x, y - offset.y, rawX, rawY)
-                if !wasDrag && !wasLong && pool.isValid(hitId) && pool.hasFlag(hitId, NodePool.NF_ENABLED):
-                    val clickCb = pool.getClick(hitId)
-                    if clickCb != null:
-                        ErrorBoundary.runSafe(ctx, "node_click", clickCb)
-                    if pool.isValid(hitId):
-                        val d = pool.getDelegate(hitId)
-                        if d != null:
-                            try:
-                                d.onClick(ctx, hitId)
-                            catch e:
-                                ctx.errorCount = ctx.errorCount + 1
+                if pool.hasFlag(hitId, NodePool.NF_ENABLED):
+                    val offset = pool.localToRootOffset(hitId)
+                    dispatchDelegateTouch(ctx, hitId, action, x - offset.x, y - offset.y, rawX, rawY)
+                    if !wasDrag && !wasLong && pool.isValid(hitId) && pool.hasFlag(hitId, NodePool.NF_ENABLED):
+                        val clickCb = pool.getClick(hitId)
+                        if clickCb != null:
+                            ErrorBoundary.runSafe(ctx, "node_click", clickCb)
+                        if pool.isValid(hitId):
+                            val d = pool.getDelegate(hitId)
+                            if d != null:
+                                try:
+                                    d.onClick(ctx, hitId)
+                                catch e:
+                                    ctx.errorCount = ctx.errorCount + 1
             if scrollId >= 0 && scrollId != hitId && scrollGotDown && pool.isValid(scrollId):
                 val sOffset = pool.localToRootOffset(scrollId)
                 dispatchDelegateTouch(ctx, scrollId, action, x - sOffset.x, y - sOffset.y, rawX, rawY)
 
             requestParentDisallow(hostView, false)
             resetState()
+            releaseTracker()
             return hitId >= 0 || scrollId >= 0
 
         elif action == MotionEvent.ACTION_CANCEL:
@@ -378,13 +388,15 @@ class GestureArena:
             val pool = ctx.pool
             if targetNodeId >= 0 && pool.isValid(targetNodeId):
                 setPressed(ctx, targetNodeId, false)
-                val offset = pool.localToRootOffset(targetNodeId)
-                dispatchDelegateTouch(ctx, targetNodeId, action, x - offset.x, y - offset.y, rawX, rawY)
+                if pool.hasFlag(targetNodeId, NodePool.NF_ENABLED):
+                    val offset = pool.localToRootOffset(targetNodeId)
+                    dispatchDelegateTouch(ctx, targetNodeId, action, x - offset.x, y - offset.y, rawX, rawY)
             if scrollNodeId >= 0 && scrollNodeId != targetNodeId && scrollGotDown && pool.isValid(scrollNodeId):
                 val sOffset = pool.localToRootOffset(scrollNodeId)
                 dispatchDelegateTouch(ctx, scrollNodeId, action, x - sOffset.x, y - sOffset.y, rawX, rawY)
             requestParentDisallow(hostView, false)
             resetState()
+            releaseTracker()
             return true
 
         return false
@@ -406,6 +418,8 @@ class GestureArena:
         val pool = ctx.pool
         var cand = pool.hitTestWithMask(ctx.rootId, x, y, NodePool.NF_SCROLLABLE)
         while cand >= 0:
+            if !pool.hasFlag(cand, NodePool.NF_ENABLED):
+                return false
             val off = pool.localToRootOffset(cand)
             val lx = x - off.x
             val ly = y - off.y
@@ -430,7 +444,9 @@ class GestureArena:
                 return true
             return false
         if action == MotionEvent.ACTION_HOVER_ENTER || action == MotionEvent.ACTION_HOVER_MOVE:
-            val nextId = ctx.pool.hitTest(ctx.rootId, event.getX(), event.getY())
+            var nextId = ctx.pool.hitTest(ctx.rootId, event.getX(), event.getY())
+            if nextId >= 0 && !ctx.pool.hasFlag(nextId, NodePool.NF_ENABLED):
+                nextId = -1
             if nextId != hoveredNodeId:
                 if hoveredNodeId >= 0:
                     setHovered(ctx, hoveredNodeId, false)

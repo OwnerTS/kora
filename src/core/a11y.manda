@@ -7,6 +7,45 @@ import:
         view:
             MotionEvent, View
             accessibility: AccessibilityEvent, AccessibilityNodeInfo, AccessibilityNodeProvider
+    java.lang.Float
+
+class DelegateClickRunnable implements Runnable:
+    var ctx: KoraContext = null
+    var delegate: NodeDelegate = null
+    var nodeId: i32 = -1
+
+    init(ownerCtx: KoraContext, d: NodeDelegate, id: i32):
+        ctx = ownerCtx
+        delegate = d
+        nodeId = id
+
+    override fn run():
+        if ctx != null && delegate != null && ctx.pool.isValid(nodeId):
+            delegate.onClick(ctx, nodeId)
+
+class SyntheticDragRunnable implements Runnable:
+    var ctx: KoraContext = null
+    var delegate: NodeDelegate = null
+    var nodeId: i32 = -1
+    var cx: f32 = 0.0f
+    var cy: f32 = 0.0f
+    var dx: f32 = 0.0f
+    var dy: f32 = 0.0f
+
+    init(ownerCtx: KoraContext, d: NodeDelegate, id: i32, startX: f32, startY: f32, deltaX: f32, deltaY: f32):
+        ctx = ownerCtx
+        delegate = d
+        nodeId = id
+        cx = startX
+        cy = startY
+        dx = deltaX
+        dy = deltaY
+
+    override fn run():
+        if ctx != null && delegate != null && ctx.pool.isValid(nodeId):
+            if delegate.onTouch(ctx, nodeId, MotionEvent.ACTION_DOWN, cx, cy, cx, cy):
+                delegate.onTouch(ctx, nodeId, MotionEvent.ACTION_MOVE, cx + dx, cy + dy, cx + dx, cy + dy)
+                delegate.onTouch(ctx, nodeId, MotionEvent.ACTION_UP, cx + dx, cy + dy, cx + dx, cy + dy)
 
 # Exposes flat NodePool semantics (roles, labels, bounds, states, clicks) to TalkBack.
 
@@ -46,7 +85,7 @@ class KoraAccessibilityProvider extends AccessibilityNodeProvider:
         val label = pool.getA11yLabel(virtualViewId)
         if label != null:
             info.setContentDescription(label)
-            if roleCode == NodePool.A11Y_ROLE_TEXT || roleCode == NodePool.A11Y_ROLE_HEADING:
+            if roleCode == NodePool.A11Y_ROLE_TEXT || roleCode == NodePool.A11Y_ROLE_HEADING || roleCode == NodePool.A11Y_ROLE_EDIT_TEXT:
                 info.setText(label)
 
         val stateDesc = pool.getA11yStateDescription(virtualViewId)
@@ -57,31 +96,45 @@ class KoraAccessibilityProvider extends AccessibilityNodeProvider:
                 pass
 
         val nf = pool.flags[virtualViewId]
+        val enabled = ((nf & NodePool.NF_ENABLED) != 0)
         info.setVisibleToUser(((nf & NodePool.NF_VISIBLE) != 0) && pool.alpha[virtualViewId] > 0.001f)
-        info.setEnabled(((nf & NodePool.NF_ENABLED) != 0))
+        info.setEnabled(enabled)
         info.setSelected(((nf & NodePool.NF_SELECTED) != 0))
-        info.setFocusable(((nf & (NodePool.NF_FOCUSABLE | NodePool.NF_INTERACTIVE | NodePool.NF_CLICKABLE)) != 0))
+        info.setFocusable(enabled && ((nf & (NodePool.NF_FOCUSABLE | NodePool.NF_INTERACTIVE | NodePool.NF_CLICKABLE)) != 0))
         info.setFocused(((nf & NodePool.NF_FOCUSED) != 0))
         info.setAccessibilityFocused(focusedVirtualId == virtualViewId)
 
-        if roleCode == NodePool.A11Y_ROLE_CHECKBOX || roleCode == NodePool.A11Y_ROLE_RADIO || roleCode == NodePool.A11Y_ROLE_SWITCH:
+        if roleCode == NodePool.A11Y_ROLE_HEADING:
+            info.setHeading(true)
+        elif roleCode == NodePool.A11Y_ROLE_DIALOG:
+            info.setPaneTitle(label != null ? label : "Dialog")
+        elif roleCode == NodePool.A11Y_ROLE_CHECKBOX || roleCode == NodePool.A11Y_ROLE_RADIO || roleCode == NodePool.A11Y_ROLE_SWITCH:
             info.setCheckable(true)
             info.setChecked(((nf & NodePool.NF_CHECKED) != 0))
+        elif roleCode == NodePool.A11Y_ROLE_SLIDER || roleCode == NodePool.A11Y_ROLE_PROGRESS:
+            val pct = parsePercent(stateDesc)
+            if pct >= 0.0f:
+                info.setRangeInfo(AccessibilityNodeInfo.RangeInfo.obtain(AccessibilityNodeInfo.RangeInfo.RANGE_TYPE_PERCENT, 0.0f, 100.0f, pct))
+        elif roleCode == NodePool.A11Y_ROLE_EDIT_TEXT:
+            info.setEditable(true)
+            if enabled:
+                info.addAction(AccessibilityNodeInfo.ACTION_SET_TEXT)
 
         val clickable = ((nf & NodePool.NF_CLICKABLE) != 0)
         info.setClickable(clickable)
-        if clickable && ((nf & NodePool.NF_ENABLED) != 0):
+        if clickable && enabled:
             info.addAction(AccessibilityNodeInfo.ACTION_CLICK)
 
         val longClickable = ((nf & NodePool.NF_LONG_CLICKABLE) != 0)
         info.setLongClickable(longClickable)
-        if longClickable && ((nf & NodePool.NF_ENABLED) != 0):
+        if longClickable && enabled:
             info.addAction(AccessibilityNodeInfo.ACTION_LONG_CLICK)
 
         if ((nf & NodePool.NF_SCROLLABLE) != 0):
             info.setScrollable(true)
-            info.addAction(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD)
-            info.addAction(AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD)
+            if enabled:
+                info.addAction(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD)
+                info.addAction(AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD)
 
         if focusedVirtualId == virtualViewId:
             info.addAction(AccessibilityNodeInfo.ACTION_CLEAR_ACCESSIBILITY_FOCUS)
@@ -99,6 +152,50 @@ class KoraAccessibilityProvider extends AccessibilityNodeProvider:
         info.setBoundsInScreen(Rect(screenLoc[0] + left, screenLoc[1] + top, screenLoc[0] + right, screenLoc[1] + bottom))
         collectChildren(pool, virtualViewId, info)
         return info
+
+    static fn parsePercent(stateDesc: String) -> f32:
+        if stateDesc == null:
+            return -1.0f
+        val trimmed = stateDesc.trim()
+        val n = trimmed.length()
+        if n < 2 || trimmed.charAt(n - 1) != '%':
+            return -1.0f
+        try:
+            val v = Float.parseFloat(trimmed.substring(0, n - 1).trim())
+            if v < 0.0f:
+                return 0.0f
+            if v > 100.0f:
+                return 100.0f
+            return v
+        catch e:
+            return -1.0f
+
+    fn findInputFocusedNode(pool: NodePool, nodeId: i32) -> i32:
+        if !pool.isValid(nodeId):
+            return -1
+        if ((pool.flags[nodeId] & NodePool.NF_FOCUSED) != 0) && isAccessibleNode(pool, nodeId):
+            return nodeId
+        var child = pool.firstChild[nodeId]
+        while child >= 0:
+            val found = findInputFocusedNode(pool, child)
+            if found >= 0:
+                return found
+            child = pool.nextSibling[child]
+        return -1
+
+    override fn findFocus(focus: i32) -> AccessibilityNodeInfo:
+        if ctx == null || ctx.isDisposed || hostView == null:
+            return null
+        val pool = ctx.pool
+        if focus == AccessibilityNodeInfo.FOCUS_ACCESSIBILITY:
+            if focusedVirtualId >= 0 && pool.isValid(focusedVirtualId):
+                return createAccessibilityNodeInfo(focusedVirtualId)
+            return null
+        if focus == AccessibilityNodeInfo.FOCUS_INPUT && ctx.rootId >= 0:
+            val id = findInputFocusedNode(pool, ctx.rootId)
+            if id >= 0:
+                return createAccessibilityNodeInfo(id)
+        return null
 
     fn isAccessibleNode(pool: NodePool, id: i32) -> bool:
         if !pool.isValid(id):
@@ -135,10 +232,7 @@ class KoraAccessibilityProvider extends AccessibilityNodeProvider:
                 ErrorBoundary.runSafe(ctx, "a11y_click", cb)
             val d = pool.getDelegate(virtualViewId)
             if d != null:
-                try:
-                    d.onClick(ctx, virtualViewId)
-                catch e:
-                    ctx.errorCount = ctx.errorCount + 1
+                ErrorBoundary.runSafe(ctx, "a11y_delegate_click", DelegateClickRunnable(ctx, d, virtualViewId))
             sendA11yEvent(virtualViewId, AccessibilityEvent.TYPE_VIEW_CLICKED)
             return cb != null || d != null
 
@@ -177,12 +271,7 @@ class KoraAccessibilityProvider extends AccessibilityNodeProvider:
         return false
 
     fn dispatchSyntheticDrag(d: NodeDelegate, nodeId: i32, cx: f32, cy: f32, dx: f32, dy: f32):
-        try:
-            if d.onTouch(ctx, nodeId, MotionEvent.ACTION_DOWN, cx, cy, cx, cy):
-                d.onTouch(ctx, nodeId, MotionEvent.ACTION_MOVE, cx + dx, cy + dy, cx + dx, cy + dy)
-                d.onTouch(ctx, nodeId, MotionEvent.ACTION_CANCEL, cx + dx, cy + dy, cx + dx, cy + dy)
-        catch e:
-            ctx.errorCount = ctx.errorCount + 1
+        ErrorBoundary.runSafe(ctx, "a11y_scroll_drag", SyntheticDragRunnable(ctx, d, nodeId, cx, cy, dx, dy))
 
     fn performScrollAction(pool: NodePool, virtualViewId: i32, forward: bool) -> bool:
         if !pool.hasFlag(virtualViewId, NodePool.NF_ENABLED) || !pool.hasFlag(virtualViewId, NodePool.NF_SCROLLABLE):

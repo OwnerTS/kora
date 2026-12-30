@@ -677,7 +677,7 @@ object SvgPathParser:
             path.close()
 
     static fn isSeparator(ch: i32) -> bool:
-        return ch == (' ' as i32) || ch == ('\t' as i32) || ch == ('\n' as i32) || ch == ('\r' as i32) || ch == ('\f' as i32) || ch == (',' as i32)
+        return ch == (' ' as i32) || ch == ('\t' as i32) || ch == ('\n' as i32) || ch == ('\r' as i32) || ch == 12 || ch == (',' as i32)
 
     static fn isCommandChar(ch: i32) -> bool:
         if ch >= ('A' as i32) && ch <= ('Z' as i32):

@@ -1,6 +1,6 @@
 package kora.catalog
 
-# Production declarative MD3e components compiled by kora_plugin.wasm Phase 0 (map-foreign)
+# Production declarative MD3e components compiled by kora_plugin.wasm v1.1.0 Phase 0 (map-foreign)
 
 @kora_error_boundary
 component KoraEmptyState(title: String, subtitle: String):
@@ -34,13 +34,14 @@ component KoraPluginStatusCard(headline: String, metricsLine: String, detailLine
                 Row(gap=8):
                     Icon(symbol=Symbol.EXTENSION, size=20, filled=true, role=primary)
                     Text(headline, style=titleSmallEmp, role=primary)
-                Badge("Wasm v1.0", role=primaryContainer)
+                Badge("Wasm v1.1", role=primaryContainer)
             Text(metricsLine, style=titleMediumEmp, role=onSurface)
             Text(detailLine, style=bodySmall, role=onSurfaceVariant)
 
 @kora_error_boundary
 component KoraReactivePulseCard(label: String):
     state pulseActive: bool = true
+    state pulseLevel: f32 = 0.72f
     Card(variant=filled, corner=24, padding=16, width=fill):
         Column(gap=10, width=fill):
             Row(gap=8, align=spaceBetween, width=fill):
@@ -49,8 +50,9 @@ component KoraReactivePulseCard(label: String):
                     Text(label, style=titleMediumEmp, role=onSurface)
                 Badge("Signal", role=primaryContainer)
             Row(gap=12, width=fill):
-                LoadingIndicator(progress=0.72f, size=40, role=primary)
+                LoadingIndicator(progress=pulseLevel.get(), size=40, role=primary)
                 Column(gap=2, weight=1.0f):
                     Text("Declarative .kora template", style=titleSmall, role=onSurface)
-                    Text("Compiled with SignalBool + error boundary", style=bodySmall, role=onSurfaceVariant)
-            Switch(checked=pulseActive.get(), label="Signal active")
+                    Text(f"Compiled with SignalBool + error boundary ({pulseLevel.get()})", style=bodySmall, role=onSurfaceVariant)
+            LinearWavyProgress(progress <=> pulseLevel)
+            Switch(checked <=> pulseActive, label="Signal active")

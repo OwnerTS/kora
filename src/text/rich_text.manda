@@ -20,6 +20,8 @@ class KoraMetricSpan extends MetricAffectingSpan:
     var hasBaselineShift: bool = false
     var fontWeight: i32 = 400
     var hasWeight: bool = false
+    var roundAxis: f32 = 0.0f
+    var hasRoundAxis: bool = false
     var varFontSettings: String = null
 
     init(spec: SpanSpec):
@@ -30,6 +32,8 @@ class KoraMetricSpan extends MetricAffectingSpan:
             baselineShift = spec.baselineShift
             hasWeight = spec.hasWeight()
             fontWeight = spec.fontWeight
+            hasRoundAxis = spec.hasRoundAxis()
+            roundAxis = spec.roundAxis
             varFontSettings = spec.buildVarFontSettings()
 
     fn applyTo(tp: TextPaint) -> void:
@@ -37,13 +41,17 @@ class KoraMetricSpan extends MetricAffectingSpan:
             return
         if hasLetterSpacing:
             tp.setLetterSpacing(letterSpacingEm)
-        if hasWeight:
+        if hasWeight || hasRoundAxis:
             val cur = tp.getTypeface()
             val italic = cur != null && cur.isItalic()
             if !italic && TypeScale.hasSharedVariableFonts():
-                val szSp = tp.getTextSize() > 0.0f ? 16.0f : 16.0f
-                tp.setTypeface(TypeScale.resolveTypeface(fontWeight, 0.0f, szSp, "sans-serif"))
-            else:
+                val den = tp.density > 0.0f ? tp.density : 1.0f
+                val rawSp = tp.getTextSize() > 0.0f ? (tp.getTextSize() / den) : 16.0f
+                val szSp = rawSp < 6.0f ? 6.0f : (rawSp > 144.0f ? 144.0f : rawSp)
+                val useW = hasWeight ? fontWeight : 400
+                val useR = hasRoundAxis ? roundAxis : 0.0f
+                tp.setTypeface(TypeScale.resolveTypeface(useW, useR, szSp, "sans-serif"))
+            elif hasWeight:
                 val base = cur != null ? cur : Typeface.DEFAULT
                 tp.setTypeface(Typeface.create(base, fontWeight, italic))
         if varFontSettings != null && !TypeScale.hasSharedVariableFonts():

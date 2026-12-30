@@ -4,9 +4,17 @@ import:
     android.graphics.Path
     java.lang.Math
 
-# Zero-alloc arc-length-matched cubic loop morph between any two MaterialShapes polygons.
-# Supports spring overshoot values outside [0, 1] without clamping.
+# Arc-length & feature-angle matched cubic loop morph between any two MaterialShapes polygons.
+# Normalizes winding, preserves C1 cross-segment tangents, closes seams, computes max bounds,
+# and caches morph pairs in a bounded 32-entry LRU table.
 class ShapeMorph:
+    static const CACHE_CAP: i32 = 32
+    static var cacheFrom: [i32] = null
+    static var cacheTo: [i32] = null
+    static var cacheAge: [i32] = null
+    static var cacheMorphs: [ShapeMorph] = null
+    static var cacheClock: i32 = 0
+
     var startCubics: [f32]
     var endCubics: [f32]
     var deltaCubics: [f32]
@@ -14,11 +22,44 @@ class ShapeMorph:
     var fromShapeId: i32
     var toShapeId: i32
 
+    static fn ensureCache() -> void:
+        if cacheFrom == null:
+            cacheFrom = [i32; CACHE_CAP]
+            cacheTo = [i32; CACHE_CAP]
+            cacheAge = [i32; CACHE_CAP]
+            cacheMorphs = [ShapeMorph; CACHE_CAP]
+            for i in 0..CACHE_CAP:
+                cacheFrom[i] = -1
+                cacheTo[i] = -1
+                cacheAge[i] = 0
+
+    static fn getCached(fromShapeId: i32, toShapeId: i32) -> ShapeMorph:
+        ensureCache()
+        cacheClock = cacheClock + 1
+        var oldestIdx = 0
+        var oldestAge = cacheAge[0]
+        for i in 0..CACHE_CAP:
+            if cacheFrom[i] == fromShapeId && cacheTo[i] == toShapeId && cacheMorphs[i] != null:
+                cacheAge[i] = cacheClock
+                return cacheMorphs[i]
+            if cacheMorphs[i] == null:
+                oldestIdx = i
+                oldestAge = -1
+            elif oldestAge >= 0 && cacheAge[i] < oldestAge:
+                oldestIdx = i
+                oldestAge = cacheAge[i]
+        val m = ShapeMorph(fromShapeId, toShapeId)
+        cacheFrom[oldestIdx] = fromShapeId
+        cacheTo[oldestIdx] = toShapeId
+        cacheAge[oldestIdx] = cacheClock
+        cacheMorphs[oldestIdx] = m
+        return m
+
     init(fromShapeId: i32, toShapeId: i32):
         self.fromShapeId = fromShapeId
         self.toShapeId = toShapeId
-        val src = MaterialShapesLib.get(fromShapeId).cubics
-        val dst = MaterialShapesLib.get(toShapeId).cubics
+        val src = ShapeMorph.normalizeWinding(MaterialShapesLib.get(fromShapeId).cubics)
+        val dst = ShapeMorph.normalizeWinding(MaterialShapesLib.get(toShapeId).cubics)
         val srcN = src.length / 8
         val dstN = dst.length / 8
         val targetN = srcN >= dstN ? srcN : dstN
@@ -26,7 +67,7 @@ class ShapeMorph:
         self.cubicCount = safeN
         val resA = ShapeMorph.resampleLoop(src, safeN)
         val resB = ShapeMorph.resampleLoop(dst, safeN)
-        val bestShift = ShapeMorph.findBestCyclicShift(resA, resB, safeN)
+        val bestShift = ShapeMorph.findFeatureAlignedShift(resA, resB, safeN)
         val rotB = ShapeMorph.rotateLoop(resB, safeN, bestShift)
         val deltas = [f32; safeN * 8]
         var k = 0
@@ -40,6 +81,60 @@ class ShapeMorph:
     static fn cubicEval(p0: f32, p1: f32, p2: f32, p3: f32, t: f32) -> f32:
         val u = 1.0f - t
         return (u * u * u * p0) + (3.0f * u * u * t * p1) + (3.0f * u * t * t * p2) + (t * t * t * p3)
+
+    static fn cubicDeriv(p0: f32, p1: f32, p2: f32, p3: f32, t: f32) -> f32:
+        val u = 1.0f - t
+        return (3.0f * u * u * (p1 - p0)) + (6.0f * u * t * (p2 - p1)) + (3.0f * t * t * (p3 - p2))
+
+    static fn signedArea(cubics: [f32]) -> f32:
+        val n = cubics != null ? (cubics.length / 8) : 0
+        if n <= 0:
+            return 0.0f
+        var area = 0.0f
+        var i = 0
+        while i < n:
+            val b = i * 8
+            var px = cubics[b]
+            var py = cubics[b + 1]
+            var s = 1
+            while s <= 4:
+                val t = (s as f32) * 0.25f
+                val nx = cubicEval(cubics[b], cubics[b + 2], cubics[b + 4], cubics[b + 6], t)
+                val ny = cubicEval(cubics[b + 1], cubics[b + 3], cubics[b + 5], cubics[b + 7], t)
+                area += (px * ny) - (nx * py)
+                px = nx
+                py = ny
+                s += 1
+            i += 1
+        return area * 0.5f
+
+    static fn reverseLoop(cubics: [f32]) -> [f32]:
+        val n = cubics != null ? (cubics.length / 8) : 0
+        if n <= 0:
+            return cubics
+        val out = [f32; n * 8]
+        var i = 0
+        while i < n:
+            val sb = ((n - 1) - i) * 8
+            val ob = i * 8
+            out[ob] = cubics[sb + 6]
+            out[ob + 1] = cubics[sb + 7]
+            out[ob + 2] = cubics[sb + 4]
+            out[ob + 3] = cubics[sb + 5]
+            out[ob + 4] = cubics[sb + 2]
+            out[ob + 5] = cubics[sb + 3]
+            out[ob + 6] = cubics[sb]
+            out[ob + 7] = cubics[sb + 1]
+            i += 1
+        return out
+
+    # Ensure consistent CW winding (positive signed area in Y-down coordinates).
+    static fn normalizeWinding(cubics: [f32]) -> [f32]:
+        if cubics == null || cubics.length < 8:
+            return MaterialShapesLib.fallbackCircleCubics()
+        if signedArea(cubics) < 0.0f:
+            return reverseLoop(cubics)
+        return cubics
 
     static fn estimateCubicLength(cubics: [f32], base: i32) -> f32:
         val ax = cubics[base]
@@ -112,6 +207,18 @@ class ShapeMorph:
         out[outBase + 6] = qendx
         out[outBase + 7] = qendy
 
+    static fn sampleAtDistance(src: [f32], cumLen: [f32], srcN: i32, dist: f32, outXY: [f32]) -> void:
+        var s = 0
+        while s < (srcN - 1) && cumLen[s + 1] < dist:
+            s += 1
+        val s0 = cumLen[s]
+        val span = cumLen[s + 1] - s0
+        val rawT = span <= 0.00001f ? 0.0f : ((dist - s0) / span)
+        val t = rawT < 0.0f ? 0.0f : (rawT > 1.0f ? 1.0f : rawT)
+        val b = s * 8
+        outXY[0] = cubicEval(src[b], src[b + 2], src[b + 4], src[b + 6], t)
+        outXY[1] = cubicEval(src[b + 1], src[b + 3], src[b + 5], src[b + 7], t)
+
     static fn resampleLoop(src: [f32], targetN: i32) -> [f32]:
         val srcN = src.length / 8
         if srcN <= 0:
@@ -133,6 +240,7 @@ class ShapeMorph:
         val totalLen = cumLen[srcN]
         val out = [f32; targetN * 8]
         val step = totalLen / (targetN as f32)
+        val midXY = [f32; 2]
         var seg = 0
         var k = 0
         while k < targetN:
@@ -150,10 +258,11 @@ class ShapeMorph:
                 val ct1 = t1 < ct0 ? ct0 : (t1 > 1.0f ? 1.0f : t1)
                 writeSubCubic(src, seg * 8, ct0, ct1, out, k * 8)
             else:
-                # Spans across a source segment boundary: emit smooth cubic fitting start/end tangents
+                # Spans across 1+ intermediate vertices: preserve C1 endpoint tangents AND fit arc midpoint.
+                val sb = seg * 8
                 val ob = k * 8
-                val ax = cubicEval(src[seg * 8], src[(seg * 8) + 2], src[(seg * 8) + 4], src[(seg * 8) + 6], ct0)
-                val ay = cubicEval(src[(seg * 8) + 1], src[(seg * 8) + 3], src[(seg * 8) + 5], src[(seg * 8) + 7], ct0)
+                val ax = cubicEval(src[sb], src[sb + 2], src[sb + 4], src[sb + 6], ct0)
+                val ay = cubicEval(src[sb + 1], src[sb + 3], src[sb + 5], src[sb + 7], ct0)
                 var endSeg = seg
                 while endSeg < (srcN - 1) && cumLen[endSeg + 1] < d1:
                     endSeg += 1
@@ -165,18 +274,135 @@ class ShapeMorph:
                 val eb = endSeg * 8
                 val bx = cubicEval(src[eb], src[eb + 2], src[eb + 4], src[eb + 6], ct1)
                 val by = cubicEval(src[eb + 1], src[eb + 3], src[eb + 5], src[eb + 7], ct1)
-                val mx = src[eb]
-                val my = src[eb + 1]
+
+                var d0x = cubicDeriv(src[sb], src[sb + 2], src[sb + 4], src[sb + 6], ct0)
+                var d0y = cubicDeriv(src[sb + 1], src[sb + 3], src[sb + 5], src[sb + 7], ct0)
+                var d1x = cubicDeriv(src[eb], src[eb + 2], src[eb + 4], src[eb + 6], ct1)
+                var d1y = cubicDeriv(src[eb + 1], src[eb + 3], src[eb + 5], src[eb + 7], ct1)
+                val l0 = Math.sqrt(((d0x * d0x) + (d0y * d0y)) as f64) as f32
+                val l1 = Math.sqrt(((d1x * d1x) + (d1y * d1y)) as f64) as f32
+                val chordX = bx - ax
+                val chordY = by - ay
+                val chordLen = Math.sqrt(((chordX * chordX) + (chordY * chordY)) as f64) as f32
+                val arcLen = d1 - d0
+                val t0x = l0 > 1.0e-5f ? (d0x / l0) : (chordLen > 1.0e-5f ? (chordX / chordLen) : 0.0f)
+                val t0y = l0 > 1.0e-5f ? (d0y / l0) : (chordLen > 1.0e-5f ? (chordY / chordLen) : 0.0f)
+                val t1x = l1 > 1.0e-5f ? (d1x / l1) : (chordLen > 1.0e-5f ? (chordX / chordLen) : 0.0f)
+                val t1y = l1 > 1.0e-5f ? (d1y / l1) : (chordLen > 1.0e-5f ? (chordY / chordLen) : 0.0f)
+
+                sampleAtDistance(src, cumLen, srcN, (d0 + d1) * 0.5f, midXY)
+                val baseH = arcLen * 0.3333333f
+                val targetMidX = (((8.0f * midXY[0]) - (4.0f * ax)) - (4.0f * bx)) * 0.3333333f
+                val targetMidY = (((8.0f * midXY[1]) - (4.0f * ay)) - (4.0f * by)) * 0.3333333f
+                # Solve h0 * t0 - h1 * t1 ~= targetMid keeping handles well-behaved
+                val det = (t0x * (-t1y)) - (t0y * (-t1x))
+                var h0 = baseH
+                var h1 = baseH
+                if Math.abs(det as f64) > 0.05:
+                    val sh0 = ((targetMidX * (-t1y)) - (targetMidY * (-t1x))) / det
+                    val sh1 = ((t0x * targetMidY) - (t0y * targetMidX)) / det
+                    val minH = arcLen * 0.1f
+                    val maxH = arcLen * 0.85f
+                    if sh0 >= minH && sh0 <= maxH && sh1 >= minH && sh1 <= maxH:
+                        h0 = sh0
+                        h1 = sh1
+                else:
+                    # Near-parallel tangents: nudge handle lengths symmetrically toward arc midpoint
+                    val proj = ((targetMidX * t0x) + (targetMidY * t0y)) * 0.5f
+                    val minH = arcLen * 0.1f
+                    val maxH = arcLen * 0.85f
+                    val c0 = baseH + proj
+                    val c1 = baseH - proj
+                    h0 = c0 < minH ? minH : (c0 > maxH ? maxH : c0)
+                    h1 = c1 < minH ? minH : (c1 > maxH ? maxH : c1)
                 out[ob] = ax
                 out[ob + 1] = ay
-                out[ob + 2] = ax + ((mx - ax) * 0.6666667f)
-                out[ob + 3] = ay + ((my - ay) * 0.6666667f)
-                out[ob + 4] = bx + ((mx - bx) * 0.6666667f)
-                out[ob + 5] = by + ((my - by) * 0.6666667f)
+                out[ob + 2] = ax + (t0x * h0)
+                out[ob + 3] = ay + (t0y * h0)
+                out[ob + 4] = bx - (t1x * h1)
+                out[ob + 5] = by - (t1y * h1)
                 out[ob + 6] = bx
                 out[ob + 7] = by
             k += 1
         return out
+
+    # Classify vertex turning kind: 1 = convex corner, -1 = concave corner, 0 = smooth/edge
+    static fn classifyCorners(cubics: [f32], n: i32) -> [i32]:
+        val kinds = [i32; n]
+        var i = 0
+        while i < n:
+            val prevB = (((i + n) - 1) % n) * 8
+            val curB = i * 8
+            var v0x = cubics[prevB + 6] - cubics[prevB + 4]
+            var v0y = cubics[prevB + 7] - cubics[prevB + 5]
+            val l0 = Math.sqrt(((v0x * v0x) + (v0y * v0y)) as f64) as f32
+            if l0 < 1.0e-5f:
+                v0x = cubics[prevB + 6] - cubics[prevB]
+                v0y = cubics[prevB + 7] - cubics[prevB + 1]
+            var v1x = cubics[curB + 2] - cubics[curB]
+            var v1y = cubics[curB + 3] - cubics[curB + 1]
+            val l1 = Math.sqrt(((v1x * v1x) + (v1y * v1y)) as f64) as f32
+            if l1 < 1.0e-5f:
+                v1x = cubics[curB + 6] - cubics[curB]
+                v1y = cubics[curB + 7] - cubics[curB + 1]
+            val n0 = Math.sqrt(((v0x * v0x) + (v0y * v0y)) as f64) as f32
+            val n1 = Math.sqrt(((v1x * v1x) + (v1y * v1y)) as f64) as f32
+            if n0 > 1.0e-5f && n1 > 1.0e-5f:
+                val ux0 = v0x / n0
+                val uy0 = v0y / n0
+                val ux1 = v1x / n1
+                val uy1 = v1y / n1
+                val cross = (ux0 * uy1) - (uy0 * ux1)
+                val dot = (ux0 * ux1) + (uy0 * uy1)
+                # Detect noticeable corners (> ~20 degrees turning angle)
+                if dot < 0.94f:
+                    kinds[i] = cross >= 0.0f ? 1 : -1
+                else:
+                    kinds[i] = 0
+            else:
+                kinds[i] = 0
+            i += 1
+        return kinds
+
+    # Feature-angle convex/concave matching + cyclic cutAndShift minimizing mismatched polarity & distance.
+    static fn findFeatureAlignedShift(a: [f32], b: [f32], n: i32) -> i32:
+        val ka = classifyCorners(a, n)
+        val kb = classifyCorners(b, n)
+        var ca = 0
+        var cb = 0
+        for i in 0..n:
+            if ka[i] != 0:
+                ca += 1
+            if kb[i] != 0:
+                cb += 1
+        if ca < 2 || cb < 2:
+            return findBestCyclicShift(a, b, n)
+        var bestShift = 0
+        var bestCost = 1.0e30f
+        var shift = 0
+        while shift < n:
+            var cost = 0.0f
+            var i = 0
+            while i < n:
+                val j = (i + shift) % n
+                val dx = a[i * 8] - b[j * 8]
+                val dy = a[(i * 8) + 1] - b[(j * 8) + 1]
+                cost += (dx * dx) + (dy * dy)
+                val pa = ka[i]
+                val pb = kb[j]
+                if pa != 0 && pb != 0:
+                    if pa == pb:
+                        cost -= 0.02f
+                    else:
+                        cost += 0.35f
+                elif pa != pb:
+                    cost += 0.04f
+                i += 1
+            if cost < bestCost:
+                bestCost = cost
+                bestShift = shift
+            shift += 1
+        return bestShift
 
     static fn findBestCyclicShift(a: [f32], b: [f32], n: i32) -> i32:
         var bestShift = 0
@@ -213,6 +439,101 @@ class ShapeMorph:
             i += 1
         return out
 
+    fn calculateBounds(progress: f32, outRect: [f32]) -> [f32]:
+        val rect = (outRect != null && outRect.length >= 4) ? outRect : [f32; 4]
+        val n = cubicCount
+        if n <= 0:
+            rect[0] = 0.0f
+            rect[1] = 0.0f
+            rect[2] = 1.0f
+            rect[3] = 1.0f
+            return rect
+        val t = (progress - progress) == 0.0f ? progress : 0.0f
+        var minX = 1.0e30f
+        var minY = 1.0e30f
+        var maxX = -1.0e30f
+        var maxY = -1.0e30f
+        val sc = startCubics
+        val dc = deltaCubics
+        var i = 0
+        while i < n:
+            val b = i * 8
+            val ax = sc[b] + (dc[b] * t)
+            val ay = sc[b + 1] + (dc[b + 1] * t)
+            val c1x = sc[b + 2] + (dc[b + 2] * t)
+            val c1y = sc[b + 3] + (dc[b + 3] * t)
+            val c2x = sc[b + 4] + (dc[b + 4] * t)
+            val c2y = sc[b + 5] + (dc[b + 5] * t)
+            val bx = sc[b + 6] + (dc[b + 6] * t)
+            val by = sc[b + 7] + (dc[b + 7] * t)
+            var s = 0
+            while s <= 4:
+                val u = (s as f32) * 0.25f
+                val px = cubicEval(ax, c1x, c2x, bx, u)
+                val py = cubicEval(ay, c1y, c2y, by, u)
+                if px < minX:
+                    minX = px
+                if px > maxX:
+                    maxX = px
+                if py < minY:
+                    minY = py
+                if py > maxY:
+                    maxY = py
+                s += 1
+            i += 1
+        rect[0] = minX
+        rect[1] = minY
+        rect[2] = maxX
+        rect[3] = maxY
+        return rect
+
+    # Worst-case bounding box across both endpoints matching Morph.kt:calculateMaxBounds.
+    fn calculateMaxBounds(outRect: [f32]) -> [f32]:
+        val rect = (outRect != null && outRect.length >= 4) ? outRect : [f32; 4]
+        val n = cubicCount
+        if n <= 0:
+            rect[0] = 0.0f
+            rect[1] = 0.0f
+            rect[2] = 1.0f
+            rect[3] = 1.0f
+            return rect
+        var minX = 1.0e30f
+        var minY = 1.0e30f
+        var maxX = -1.0e30f
+        var maxY = -1.0e30f
+        var i = 0
+        while i < n:
+            val b = i * 8
+            var p = 0
+            while p < 8:
+                val sx = startCubics[b + p]
+                val ex = endCubics[b + p]
+                val sy = startCubics[b + p + 1]
+                val ey = endCubics[b + p + 1]
+                if sx < minX:
+                    minX = sx
+                if ex < minX:
+                    minX = ex
+                if sx > maxX:
+                    maxX = sx
+                if ex > maxX:
+                    maxX = ex
+                if sy < minY:
+                    minY = sy
+                if ey < minY:
+                    minY = ey
+                if sy > maxY:
+                    maxY = sy
+                if ey > maxY:
+                    maxY = ey
+                p += 2
+            i += 1
+        rect[0] = minX
+        rect[1] = minY
+        rect[2] = maxX
+        rect[3] = maxY
+        return rect
+
     fn writeMorphedPath(progress: f32, outPath: Path, cx: f32, cy: f32, size: f32, rotDeg: f32) -> void:
         if outPath == null:
             return
@@ -230,26 +551,31 @@ class ShapeMorph:
         if rotDeg == 0.0f:
             val ox = cx - (0.5f * size)
             val oy = cy - (0.5f * size)
+            var firstX = 0.0f
+            var firstY = 0.0f
             var i = 0
             while i < n:
                 val b = i * 8
                 if i == 0:
                     val ax = sc[b] + (dc[b] * t)
                     val ay = sc[b + 1] + (dc[b + 1] * t)
-                    outPath.moveTo(ox + (ax * size), oy + (ay * size))
+                    firstX = ox + (ax * size)
+                    firstY = oy + (ay * size)
+                    outPath.moveTo(firstX, firstY)
                 val c1x = sc[b + 2] + (dc[b + 2] * t)
                 val c1y = sc[b + 3] + (dc[b + 3] * t)
                 val c2x = sc[b + 4] + (dc[b + 4] * t)
                 val c2y = sc[b + 5] + (dc[b + 5] * t)
-                val bx = sc[b + 6] + (dc[b + 6] * t)
-                val by = sc[b + 7] + (dc[b + 7] * t)
+                # Close final cubic anchor1 directly to first cubic anchor0 (Morph.kt:122-151)
+                val ex = i == (n - 1) ? firstX : (ox + ((sc[b + 6] + (dc[b + 6] * t)) * size))
+                val ey = i == (n - 1) ? firstY : (oy + ((sc[b + 7] + (dc[b + 7] * t)) * size))
                 outPath.cubicTo(
                     ox + (c1x * size),
                     oy + (c1y * size),
                     ox + (c2x * size),
                     oy + (c2y * size),
-                    ox + (bx * size),
-                    oy + (by * size)
+                    ex,
+                    ey
                 )
                 i += 1
         else:
@@ -262,26 +588,32 @@ class ShapeMorph:
             val m11 = cosA * size
             val ox = cx - (0.5f * (m00 + m01))
             val oy = cy - (0.5f * (m10 + m11))
+            var firstX = 0.0f
+            var firstY = 0.0f
             var i = 0
             while i < n:
                 val b = i * 8
                 if i == 0:
                     val ax = sc[b] + (dc[b] * t)
                     val ay = sc[b + 1] + (dc[b + 1] * t)
-                    outPath.moveTo(ox + (ax * m00) + (ay * m01), oy + (ax * m10) + (ay * m11))
+                    firstX = ox + (ax * m00) + (ay * m01)
+                    firstY = oy + (ax * m10) + (ay * m11)
+                    outPath.moveTo(firstX, firstY)
                 val c1x = sc[b + 2] + (dc[b + 2] * t)
                 val c1y = sc[b + 3] + (dc[b + 3] * t)
                 val c2x = sc[b + 4] + (dc[b + 4] * t)
                 val c2y = sc[b + 5] + (dc[b + 5] * t)
                 val bx = sc[b + 6] + (dc[b + 6] * t)
                 val by = sc[b + 7] + (dc[b + 7] * t)
+                val ex = i == (n - 1) ? firstX : (ox + (bx * m00) + (by * m01))
+                val ey = i == (n - 1) ? firstY : (oy + (bx * m10) + (by * m11))
                 outPath.cubicTo(
                     ox + (c1x * m00) + (c1y * m01),
                     oy + (c1x * m10) + (c1y * m11),
                     ox + (c2x * m00) + (c2y * m01),
                     oy + (c2x * m10) + (c2y * m11),
-                    ox + (bx * m00) + (by * m01),
-                    oy + (bx * m10) + (by * m11)
+                    ex,
+                    ey
                 )
                 i += 1
         outPath.close()

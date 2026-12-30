@@ -153,7 +153,6 @@ class NodePool:
     var scrollX: [f32] = [f32; 64]
     var scrollY: [f32] = [f32; 64]
     var shapeId: [i32] = [i32; 64]
-    var rippleIdx: [i32] = [i32; 64]
 
     # Sparse reference maps & free list
     var delegates: IntObjMap = IntObjMap(32)
@@ -253,7 +252,6 @@ class NodePool:
         val nScX = [f32; newCap]
         val nScY = [f32; newCap]
         val nShape = [i32; newCap]
-        val nRipple = [i32; newCap]
 
         for i in 0..oldCap:
             nParent[i] = parent[i]
@@ -311,7 +309,6 @@ class NodePool:
             nScX[i] = scrollX[i]
             nScY[i] = scrollY[i]
             nShape[i] = shapeId[i]
-            nRipple[i] = rippleIdx[i]
 
         for i in oldCap..newCap:
             nParent[i] = -1
@@ -378,7 +375,6 @@ class NodePool:
         scrollX = nScX
         scrollY = nScY
         shapeId = nShape
-        rippleIdx = nRipple
         capacity = newCap
 
     fn alloc(nodeKind: i32) -> i32:
@@ -444,7 +440,6 @@ class NodePool:
         scrollX[id] = 0.0f
         scrollY[id] = 0.0f
         shapeId[id] = -1
-        rippleIdx[id] = -1
         a11yRoles.set(id, A11Y_ROLE_NONE)
         return id
 
@@ -456,6 +451,8 @@ class NodePool:
             return
         if frameClockRef != null:
             frameClockRef.removeTick(id)
+        if ctxRef != null && ctxRef.springs != null:
+            ctxRef.springs.cancelNode(id)
         removeChild(id)
         flags[id] = (flags[id] | NF_DETACHED)
         val del = delegates.get(id) as? NodeDelegate
@@ -482,6 +479,16 @@ class NodePool:
         a11yRoles.set(id, A11Y_ROLE_NONE)
         clickHandlers.remove(id)
         longClickHandlers.remove(id)
+        parent[id] = -1
+        firstChild[id] = -1
+        lastChild[id] = -1
+        prevSibling[id] = -1
+        nextSibling[id] = -1
+        lastWB[id] = -1
+        lastHB[id] = -1
+        scrollX[id] = 0.0f
+        scrollY[id] = 0.0f
+        shapeId[id] = -1
         alive[id] = false
         flags[id] = NF_DETACHED
         dirtyFlags[id] = DF_NONE
@@ -560,7 +567,7 @@ class NodePool:
         dirtyFlags[id] = (dirtyFlags[id] | mask)
         if ((mask & DF_MEASURE) != 0):
             needsMeasurePass = true
-            # Invalidate memoized bounds and bubble up to root
+            # Invalidate memoized bounds and bubble up to root (KoraHostView traverses from rootId)
             lastWB[id] = -1
             lastHB[id] = -1
             var cur = parent[id]
@@ -837,7 +844,8 @@ class NodePool:
                 return hit
             child = prevSibling[child]
 
-        if inside && ((nf & flagMask) != 0) && ((nf & NF_ENABLED) != 0):
+        # Disabled interactive/scrim nodes still block hit-testing so taps never fall through.
+        if inside && ((nf & flagMask) != 0):
             return nodeId
         return -1
 
@@ -864,6 +872,24 @@ class NodePool:
         var oy: f32 = 0.0f
         var cur = nodeId
         while cur >= 0 && isValid(cur):
+            val sx = scaleX[cur]
+            val sy = scaleY[cur]
+            val rot = rotDeg[cur]
+            if rot != 0.0f || sx != 1.0f || sy != 1.0f:
+                val cx = w[cur] * 0.5f
+                val cy = h[cur] * 0.5f
+                var dx = ox - cx
+                var dy = oy - cy
+                if rot != 0.0f:
+                    val rad: f64 = (rot as f64) * 0.017453292519943295
+                    val c = Math.cos(rad) as f32
+                    val s = Math.sin(rad) as f32
+                    val rx = dx * c - dy * s
+                    val ry = dx * s + dy * c
+                    dx = rx
+                    dy = ry
+                ox = (dx * sx) + cx
+                oy = (dy * sy) + cy
             ox = ox + x[cur] + transX[cur]
             oy = oy + y[cur] + transY[cur]
             val p = parent[cur]
@@ -950,5 +976,6 @@ class NodePool:
             NodePool.A11Y_ROLE_IMAGE -> "android.widget.ImageView"
             NodePool.A11Y_ROLE_LIST -> "android.widget.ListView"
             NodePool.A11Y_ROLE_PROGRESS -> "android.widget.ProgressBar"
+            NodePool.A11Y_ROLE_DIALOG -> "android.app.Dialog"
             NodePool.A11Y_ROLE_EDIT_TEXT -> "android.widget.EditText"
             else -> "android.view.View"

@@ -87,7 +87,145 @@ pub fn cbor_str_array(out: &mut Vec<u8>, items: &[&str]) {
     }
 }
 
-/// Encodes a compiler diagnostic matching `PluginDiagnostic::from_cbor` in MandaLang.
+/// Structured LSP quick-fix edit matching `QuickFixEdit` in MandaLang (`src/plugin/mod.rs`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct QuickFix {
+    pub title: String,
+    pub file: Option<String>,
+    pub line: u64,
+    pub col: u64,
+    pub end_line: u64,
+    pub end_col: u64,
+    pub new_text: String,
+}
+
+impl QuickFix {
+    pub fn insert_at(title: impl Into<String>, line: u64, col: u64, new_text: impl Into<String>) -> Self {
+        Self {
+            title: title.into(),
+            file: None,
+            line,
+            col,
+            end_line: line,
+            end_col: col,
+            new_text: new_text.into(),
+        }
+    }
+
+    pub fn replace(
+        title: impl Into<String>,
+        line: u64,
+        col: u64,
+        end_line: u64,
+        end_col: u64,
+        new_text: impl Into<String>,
+    ) -> Self {
+        Self {
+            title: title.into(),
+            file: None,
+            line,
+            col,
+            end_line,
+            end_col,
+            new_text: new_text.into(),
+        }
+    }
+}
+
+/// Builder for compiler diagnostics matching `PluginDiagnostic::from_cbor` in MandaLang.
+#[derive(Clone, Debug)]
+pub struct DiagBuilder<'a> {
+    pub level: &'a str,
+    pub code: &'a str,
+    pub file: &'a str,
+    pub line: u64,
+    pub col: u64,
+    pub end_col: Option<u64>,
+    pub message: String,
+    pub help: Option<String>,
+    pub quick_fixes: Vec<QuickFix>,
+}
+
+impl<'a> DiagBuilder<'a> {
+    pub fn new(level: &'a str, code: &'a str, file: &'a str, line: u64, col: u64, message: impl Into<String>) -> Self {
+        Self {
+            level,
+            code,
+            file,
+            line: line.max(1),
+            col: col.max(1),
+            end_col: None,
+            message: message.into(),
+            help: None,
+            quick_fixes: Vec::new(),
+        }
+    }
+
+    pub fn end_col(mut self, ec: u64) -> Self {
+        self.end_col = Some(ec.max(self.col));
+        self
+    }
+
+    pub fn span_len(mut self, len: usize) -> Self {
+        let span = len.max(1) as u64;
+        self.end_col = Some(self.col.saturating_add(span));
+        self
+    }
+
+    pub fn help(mut self, h: impl Into<String>) -> Self {
+        self.help = Some(h.into());
+        self
+    }
+
+    pub fn fix(mut self, qf: QuickFix) -> Self {
+        self.quick_fixes.push(qf);
+        self
+    }
+
+    pub fn fixes(mut self, qfs: impl IntoIterator<Item = QuickFix>) -> Self {
+        self.quick_fixes.extend(qfs);
+        self
+    }
+
+    pub fn encode(&self) -> Vec<u8> {
+        let mut out = Vec::new();
+        let count = 6
+            + usize::from(self.end_col.is_some())
+            + usize::from(self.help.is_some())
+            + usize::from(!self.quick_fixes.is_empty());
+        cbor_map(&mut out, count);
+        cbor_kv_str(&mut out, "level", self.level);
+        cbor_kv_str(&mut out, "code", self.code);
+        cbor_kv_str(&mut out, "file", self.file);
+        cbor_kv_uint(&mut out, "line", self.line);
+        cbor_kv_uint(&mut out, "col", self.col);
+        if let Some(ec) = self.end_col {
+            cbor_kv_uint(&mut out, "end_col", ec);
+        }
+        cbor_kv_str(&mut out, "message", &self.message);
+        if let Some(h) = &self.help {
+            cbor_kv_str(&mut out, "help", h);
+        }
+        if !self.quick_fixes.is_empty() {
+            cbor_str(&mut out, "quick_fixes");
+            cbor_array(&mut out, self.quick_fixes.len());
+            for qf in &self.quick_fixes {
+                cbor_map(&mut out, 7);
+                cbor_kv_str(&mut out, "title", &qf.title);
+                cbor_kv_str(&mut out, "file", qf.file.as_deref().unwrap_or(self.file));
+                cbor_kv_uint(&mut out, "line", qf.line.max(1));
+                cbor_kv_uint(&mut out, "col", qf.col.max(1));
+                cbor_kv_uint(&mut out, "end_line", qf.end_line.max(qf.line.max(1)));
+                cbor_kv_uint(&mut out, "end_col", qf.end_col.max(1));
+                cbor_kv_str(&mut out, "new_text", &qf.new_text);
+            }
+        }
+        out
+    }
+}
+
+/// Encodes a simple diagnostic with optional `help`.
+#[allow(dead_code)]
 pub fn encode_diag(
     level: &str,
     code: &str,
@@ -97,10 +235,36 @@ pub fn encode_diag(
     message: &str,
     help: Option<&str>,
 ) -> Vec<u8> {
-    encode_diag_with_fix(level, code, file, line, col, message, help, None)
+    let mut b = DiagBuilder::new(level, code, file, line, col, message);
+    if let Some(h) = help {
+        b = b.help(h);
+    }
+    b.encode()
 }
 
-#[allow(clippy::too_many_arguments)]
+/// Encodes a diagnostic with `end_col` and one or more LSP quick-fixes.
+#[allow(clippy::too_many_arguments, dead_code)]
+pub fn encode_diag_full(
+    level: &str,
+    code: &str,
+    file: &str,
+    line: u64,
+    col: u64,
+    end_col: u64,
+    message: &str,
+    help: Option<&str>,
+    fixes: &[QuickFix],
+) -> Vec<u8> {
+    let mut b = DiagBuilder::new(level, code, file, line, col, message)
+        .end_col(end_col)
+        .fixes(fixes.iter().cloned());
+    if let Some(h) = help {
+        b = b.help(h);
+    }
+    b.encode()
+}
+
+#[allow(clippy::too_many_arguments, dead_code)]
 pub fn encode_diag_with_fix(
     level: &str,
     code: &str,
@@ -111,31 +275,14 @@ pub fn encode_diag_with_fix(
     help: Option<&str>,
     fix: Option<(&str, u64, u64, u64, u64, &str)>,
 ) -> Vec<u8> {
-    let mut out = Vec::new();
-    let count = 6 + usize::from(help.is_some()) + usize::from(fix.is_some());
-    cbor_map(&mut out, count);
-    cbor_kv_str(&mut out, "level", level);
-    cbor_kv_str(&mut out, "code", code);
-    cbor_kv_str(&mut out, "file", file);
-    cbor_kv_uint(&mut out, "line", line);
-    cbor_kv_uint(&mut out, "col", col);
-    cbor_kv_str(&mut out, "message", message);
+    let mut b = DiagBuilder::new(level, code, file, line, col, message);
     if let Some(h) = help {
-        cbor_kv_str(&mut out, "help", h);
+        b = b.help(h);
     }
     if let Some((title, fl, fc, el, ec, new_text)) = fix {
-        cbor_str(&mut out, "quick_fixes");
-        cbor_array(&mut out, 1);
-        cbor_map(&mut out, 7);
-        cbor_kv_str(&mut out, "title", title);
-        cbor_kv_str(&mut out, "file", file);
-        cbor_kv_uint(&mut out, "line", fl);
-        cbor_kv_uint(&mut out, "col", fc);
-        cbor_kv_uint(&mut out, "end_line", el);
-        cbor_kv_uint(&mut out, "end_col", ec);
-        cbor_kv_str(&mut out, "new_text", new_text);
+        b = b.fix(QuickFix::replace(title, fl, fc, el, ec, new_text));
     }
-    out
+    b.encode()
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -182,6 +329,15 @@ impl Val {
         }
     }
 
+    pub fn get_f64(&self, key: &str) -> Option<f64> {
+        match self.get(key)? {
+            Val::Float(f) => Some(*f),
+            Val::Uint(u) => Some(*u as f64),
+            Val::Int(i) => Some(*i as f64),
+            _ => None,
+        }
+    }
+
     pub fn get_array(&self, key: &str) -> Option<&[Val]> {
         match self.get(key)? {
             Val::Array(a) => Some(a.as_slice()),
@@ -200,6 +356,32 @@ impl Val {
     pub fn as_str(&self) -> Option<&str> {
         match self {
             Val::Text(s) => Some(s.as_str()),
+            _ => None,
+        }
+    }
+
+    #[allow(dead_code)]
+    pub fn as_bool(&self) -> Option<bool> {
+        match self {
+            Val::Bool(b) => Some(*b),
+            _ => None,
+        }
+    }
+
+    #[allow(dead_code)]
+    pub fn as_f64(&self) -> Option<f64> {
+        match self {
+            Val::Float(f) => Some(*f),
+            Val::Uint(u) => Some(*u as f64),
+            Val::Int(i) => Some(*i as f64),
+            _ => None,
+        }
+    }
+
+    pub fn as_i64(&self) -> Option<i64> {
+        match self {
+            Val::Int(i) => Some(*i),
+            Val::Uint(u) => i64::try_from(*u).ok(),
             _ => None,
         }
     }
@@ -348,33 +530,31 @@ mod tests {
     }
 
     #[test]
-    fn roundtrip_bytes_and_diag_with_fix() {
-        let mut raw = Vec::new();
-        cbor_map(&mut raw, 1);
-        cbor_str(&mut raw, "bin");
-        cbor_bytes(&mut raw, &[1, 2, 3, 255]);
-        let v = decode(&raw).unwrap();
-        assert_eq!(v.get_bytes("bin"), Some(&[1, 2, 3, 255][..]));
-
-        let diag = encode_diag_with_fix(
-            "error",
-            "KORA002",
-            "sample.manda",
-            10,
-            1,
-            "missing @kora_component",
-            Some("Add @kora_component"),
-            Some(("Add @kora_component", 10, 1, 10, 1, "@kora_component\n")),
+    fn roundtrip_diag_with_end_col_and_multi_fixes() {
+        let diag = encode_diag_full(
+            "warning",
+            "KORA003",
+            "sample.kora",
+            12,
+            17,
+            35,
+            "Unknown symbol",
+            Some("Did you mean Symbol.KEYBOARD_ARROW_DOWN?"),
+            &[
+                QuickFix::replace("Replace with Symbol.KEYBOARD_ARROW_DOWN", 12, 17, 12, 35, "Symbol.KEYBOARD_ARROW_DOWN"),
+                QuickFix::replace("Replace with Symbol.ARROW_DOWNWARD", 12, 17, 12, 35, "Symbol.ARROW_DOWNWARD"),
+            ],
         );
         let dv = decode(&diag).unwrap();
-        assert_eq!(dv.get_str("level"), Some("error"));
-        assert_eq!(dv.get_str("code"), Some("KORA002"));
-        assert_eq!(dv.get_u64("line"), Some(10));
-        assert_eq!(dv.get_str("help"), Some("Add @kora_component"));
+        assert_eq!(dv.get_str("level"), Some("warning"));
+        assert_eq!(dv.get_str("code"), Some("KORA003"));
+        assert_eq!(dv.get_u64("line"), Some(12));
+        assert_eq!(dv.get_u64("col"), Some(17));
+        assert_eq!(dv.get_u64("end_col"), Some(35));
         let fixes = dv.get_array("quick_fixes").unwrap();
-        assert_eq!(fixes.len(), 1);
-        assert_eq!(fixes[0].get_str("title"), Some("Add @kora_component"));
-        assert_eq!(fixes[0].get_str("new_text"), Some("@kora_component\n"));
+        assert_eq!(fixes.len(), 2);
+        assert_eq!(fixes[0].get_str("new_text"), Some("Symbol.KEYBOARD_ARROW_DOWN"));
+        assert_eq!(fixes[1].get_u64("end_col"), Some(35));
     }
 
     #[test]

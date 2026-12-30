@@ -40,25 +40,40 @@ object NavTransitions:
     # Returns eased progress for horizontal shared axis transition (0 -> 1)
     static fn sharedAxisXProgress(t: f32) -> f32 = Easing.emphasized(clamp01(t))
 
+    # RTL-aware signed horizontal shared-axis progress matching upstream commit 981ef8406e5.
+    static fn sharedAxisXProgressRtl(t: f32, isRtl: bool) -> f32:
+        val p = sharedAxisXProgress(t)
+        return isRtl ? -p : p
+
     static fn sharedAxisXIncomingOffset(t: f32, widthPx: f32, forward: bool) -> f32:
         val p = sharedAxisXProgress(t)
         val startFrac = forward ? SLIDE_FRACTION : -SLIDE_FRACTION
         return (1.0f - p) * startFrac * widthPx
+
+    static fn sharedAxisXIncomingOffsetRtl(t: f32, widthPx: f32, forward: bool, isRtl: bool) -> f32:
+        val sign = isRtl ? -1.0f : 1.0f
+        return sharedAxisXIncomingOffset(t, widthPx, forward) * sign
 
     static fn sharedAxisXOutgoingOffset(t: f32, widthPx: f32, forward: bool) -> f32:
         val p = sharedAxisXProgress(t)
         val endFrac = forward ? -SLIDE_FRACTION : SLIDE_FRACTION
         return p * endFrac * widthPx
 
+    static fn sharedAxisXOutgoingOffsetRtl(t: f32, widthPx: f32, forward: bool, isRtl: bool) -> f32:
+        val sign = isRtl ? -1.0f : 1.0f
+        return sharedAxisXOutgoingOffset(t, widthPx, forward) * sign
+
     static fn sharedAxisXFadeAlpha(elapsedMs: f32, incoming: bool) -> f32:
         val local = (elapsedMs - (SHARED_AXIS_FADE_DELAY_MS as f32)) / (SHARED_AXIS_FADE_DURATION_MS as f32)
         val p = clamp01(local)
         return incoming ? p : (1.0f - p)
 
-    # FadeThrough transition alpha & scale (matches FadeThroughNavigationTransitions)
+    # FadeThrough transition alpha & scale (exact M3 timings: 90ms out, 90ms delay + 210ms in)
     static fn fadeThroughAlpha(t: f32, incoming: bool) -> f32:
         val totalMs = (FADE_THROUGH_OUT_MS + FADE_THROUGH_IN_MS) as f32
-        val elapsedMs = clamp01(t) * totalMs
+        return fadeThroughAlphaAtMs(clamp01(t) * totalMs, incoming)
+
+    static fn fadeThroughAlphaAtMs(elapsedMs: f32, incoming: bool) -> f32:
         if !incoming:
             val outP = clamp01(elapsedMs / (FADE_THROUGH_OUT_MS as f32))
             return 1.0f - outP
@@ -70,6 +85,10 @@ object NavTransitions:
         if incoming:
             return FADE_THROUGH_INITIAL_SCALE + (1.0f - FADE_THROUGH_INITIAL_SCALE) * p
         return 1.0f + (FADE_THROUGH_TARGET_SCALE - 1.0f) * p
+
+    static fn fadeThroughScaleAtMs(elapsedMs: f32, incoming: bool) -> f32:
+        val totalMs = (FADE_THROUGH_OUT_MS + FADE_THROUGH_IN_MS) as f32
+        return fadeThroughScale(elapsedMs / totalMs, incoming)
 
     # Exact quadratic damped vertical offset from NavigationTransitions.kt
     static fn calculateDampedVerticalOffset(rawYDelta: f32, containerHeight: f32, currentScale: f32, displayBoundsMarginPx: f32) -> f32:
@@ -86,11 +105,17 @@ object NavTransitions:
         return maxDeltaY * interpolatedRatio * yDir
 
     static fn predictiveBackTransform(progress: f32, swipeEdge: i32, rawYDelta: f32, widthPx: f32, heightPx: f32, density: f32, isDark: bool, outState: BackTransformState) -> BackTransformState:
+        return predictiveBackTransformRtl(progress, swipeEdge, rawYDelta, widthPx, heightPx, density, isDark, false, outState)
+
+    static fn predictiveBackTransformRtl(progress: f32, swipeEdge: i32, rawYDelta: f32, widthPx: f32, heightPx: f32, density: f32, isDark: bool, isRtl: bool, outState: BackTransformState) -> BackTransformState:
         val state = outState != null ? outState : BackTransformState()
         val p = Easing.predictiveBack(clamp01(progress))
         val currentScale = 1.0f - (p * SCALE_PROGRESS_MULTIPLIER)
         val marginPx = DISPLAY_BOUNDS_MARGIN_DP * (density > 0.0f ? density : 1.0f)
-        val pivotX = swipeEdge == EDGE_RIGHT ? PIVOT_X_RIGHT_EDGE : PIVOT_X_DEFAULT
+        val directionSign = isRtl ? -1.0f : 1.0f
+        val centeredEdge = isRtl ? EDGE_LEFT : EDGE_RIGHT
+        val defaultPivot = isRtl ? (1.0f - PIVOT_X_DEFAULT) : PIVOT_X_DEFAULT
+        val pivotX = swipeEdge == centeredEdge ? PIVOT_X_RIGHT_EDGE : defaultPivot
 
         state.alpha = 1.0f
         state.scale = currentScale
@@ -98,7 +123,7 @@ object NavTransitions:
         state.offsetX = (1.0f - currentScale) * (pivotX - 0.5f) * widthPx
         state.offsetY = calculateDampedVerticalOffset(rawYDelta, heightPx, currentScale, marginPx)
         state.targetScale = currentScale - TARGET_SCALE_DELTA
-        state.targetOffsetX = -SLIDE_FRACTION * widthPx * (1.0f - p)
+        state.targetOffsetX = -SLIDE_FRACTION * directionSign * widthPx * (1.0f - p)
         state.targetOffsetY = state.offsetY
         state.scrimAlpha = isDark ? SCRIM_ALPHA_DARK : SCRIM_ALPHA_LIGHT
         return state

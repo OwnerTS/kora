@@ -90,7 +90,7 @@ class WindowSizeClass:
                 d = dm.density > 0.0f ? dm.density : 1.0f
                 wPx = dm.widthPixels
                 hPx = dm.heightPixels
-        if api >= 31:
+        if api >= 30:
             try:
                 val wm = androidCtx.getSystemService(Context.WINDOW_SERVICE) as WindowManager
                 if wm != null:
@@ -128,6 +128,14 @@ class WindowSizeClass:
         if other == null:
             return false
         return widthClass == other.widthClass && heightClass == other.heightClass
+
+    override fn equals(other: Object) -> bool:
+        val o = other as? WindowSizeClass
+        if o == null:
+            return false
+        return widthClass == o.widthClass && heightClass == o.heightClass
+
+    override fn hashCode() -> i32 = (widthClass * 31) + heightClass
 
     fn widthLabel() -> String = WindowSizeClass.widthLabelOf(widthClass)
 

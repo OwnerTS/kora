@@ -33,15 +33,18 @@ import math
 import os
 import re
 import struct
+import tempfile
 import urllib.error
 import urllib.request
 import xml.etree.ElementTree as ET
+from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
+ROOT = Path(__file__).resolve().parent.parent
 CDN_BASE = "https://cdn.jsdelivr.net/npm/@material-symbols/svg-400@0.51.0/rounded"
-CACHE_DIR = r"C:\Users\sterepando\.gemini\antigravity\brain\8f41456d-752c-4812-a2b8-157bfc37864c\scratch\sym_cache"
-OUT_BIN = r"d:\AntiCompose\kora\assets\bin\icons.bin"
-OUT_MANDA = r"d:\AntiCompose\kora\src\gfx\symbol_ids.manda"
+CACHE_DIR = os.environ.get("KORA_ICON_CACHE", os.path.join(tempfile.gettempdir(), "kora_sym_cache"))
+OUT_BIN = str(ROOT / "assets" / "bin" / "icons.bin")
+OUT_MANDA = str(ROOT / "src" / "gfx" / "symbol_ids.manda")
 QUANT_MAX = 2400
 
 # Curated 212 modern Material Symbols Rounded UI icons (zero legacy MD2 names)

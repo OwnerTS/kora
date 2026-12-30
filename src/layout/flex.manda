@@ -5,6 +5,36 @@ import:
         graphics: Canvas, Paint, Path, RectF
         view: View, ViewParent
     kora.core: BoundsConst, ErrorBoundary, HeightBounds, KoraContext, NodeDelegate, NodePool, Size2i, WidthBounds
+    std.col
+
+# Per-Box child alignment overrides stored safely on the Box node's payload.
+class BoxChildAligns:
+    var hMap: IntList = IntList(8)
+    var hVals: IntList = IntList(8)
+    var vVals: IntList = IntList(8)
+
+    fn set(childId: i32, hAlign: i32, vAlign: i32):
+        val idx = hMap.indexOf(childId)
+        if idx >= 0:
+            hVals.set(idx, hAlign)
+            vVals.set(idx, vAlign)
+        else:
+            hMap.add(childId)
+            hVals.add(hAlign)
+            vVals.add(vAlign)
+
+    fn getH(childId: i32, fallback: i32) -> i32:
+        val idx = hMap.indexOf(childId)
+        return idx >= 0 ? hVals.get(idx) : fallback
+
+    fn getV(childId: i32, fallback: i32) -> i32:
+        val idx = hMap.indexOf(childId)
+        return idx >= 0 ? vVals.get(idx) : fallback
+
+    fn clear():
+        hMap.clear()
+        hVals.clear()
+        vVals.clear()
 
 # Shared measure/layout/draw helpers for all kora.layout containers.
 object LayoutHelper:
@@ -35,6 +65,19 @@ object LayoutHelper:
             return 0
         val i = v as i32
         return v > (i as f32) ? (i + 1) : i
+
+    static fn isRtl(ctx: KoraContext) -> bool:
+        if ctx == null:
+            return false
+        if ctx.hostView != null && ctx.hostView.getLayoutDirection() == View.LAYOUT_DIRECTION_RTL:
+            return true
+        if ctx.androidContext != null:
+            val res = ctx.androidContext.getResources()
+            if res != null:
+                val cfg = res.getConfiguration()
+                if cfg != null && cfg.getLayoutDirection() == View.LAYOUT_DIRECTION_RTL:
+                    return true
+        return false
 
     static fn runBody(ctx: KoraContext, id: i32, label: String, body: Runnable):
         if body == null:
@@ -152,6 +195,15 @@ object LayoutHelper:
         pool.dirtyFlags[id] = (pool.dirtyFlags[id] & (~NodePool.DF_MEASURE))
         return Size2i(mw, mh)
 
+    static fn remeasureIfChanged(ctx: KoraContext, childId: i32, targetW: i32, targetH: i32):
+        val pool = ctx.pool
+        if !pool.isValid(childId):
+            return
+        val cw = targetW > 0 ? targetW : 0
+        val ch = targetH > 0 ? targetH : 0
+        if cw != pool.measuredW[childId] || ch != pool.measuredH[childId]:
+            measureNode(ctx, childId, WidthBounds.exact(cw), HeightBounds.exact(ch))
+
     static fn defaultMeasure(ctx: KoraContext, id: i32, wb: WidthBounds, hb: HeightBounds) -> Size2i:
         val pool = ctx.pool
         val padX = (pool.padL[id] + pool.padR[id]) as i32
@@ -175,7 +227,8 @@ object LayoutHelper:
             var first = true
             while child >= 0:
                 if pool.isValid(child) && pool.hasFlag(child, NodePool.NF_VISIBLE):
-                    val cs = measureNode(ctx, child, childWB, childHB)
+                    val remW = childMaxW < BoundsConst.INF ? maxI(0, childMaxW - contentW - (first ? 0 : g)) : BoundsConst.INF
+                    val cs = measureNode(ctx, child, WidthBounds.atMost(remW), childHB)
                     if !first:
                         contentW = contentW + g
                     first = false
@@ -190,7 +243,8 @@ object LayoutHelper:
             var first = true
             while child >= 0:
                 if pool.isValid(child) && pool.hasFlag(child, NodePool.NF_VISIBLE):
-                    val cs = measureNode(ctx, child, childWB, childHB)
+                    val remH = childMaxH < BoundsConst.INF ? maxI(0, childMaxH - contentH - (first ? 0 : g)) : BoundsConst.INF
+                    val cs = measureNode(ctx, child, childWB, HeightBounds.atMost(remH))
                     if !first:
                         contentH = contentH + g
                     first = false
@@ -256,14 +310,18 @@ object LayoutHelper:
         var child = pool.firstChild[id]
         while child >= 0:
             if pool.isValid(child) && pool.hasFlag(child, NodePool.NF_VISIBLE):
-                val cw = pool.prefW[child] == BoundsConst.SIZE_FILL ? maxI(0, (innerW - pool.marL[child] - pool.marR[child]) as i32) : pool.measuredW[child]
-                val ch = pool.prefH[child] == BoundsConst.SIZE_FILL ? maxI(0, (innerH - pool.marT[child] - pool.marB[child]) as i32) : pool.measuredH[child]
+                val fillW = pool.prefW[child] == BoundsConst.SIZE_FILL
+                val fillH = pool.prefH[child] == BoundsConst.SIZE_FILL
+                val cw = fillW ? maxI(0, (innerW - pool.marL[child] - pool.marR[child]) as i32) : pool.measuredW[child]
+                val ch = fillH ? maxI(0, (innerH - pool.marT[child] - pool.marB[child]) as i32) : pool.measuredH[child]
+                if fillW || fillH:
+                    remeasureIfChanged(ctx, child, cw, ch)
                 pool.x[child] = pl + pool.marL[child]
                 pool.y[child] = pt + pool.marT[child]
                 layoutNode(ctx, child, cw, ch)
             child = pool.nextSibling[child]
 
-    static fn fillRoundPath(w: f32, h: f32, tl: f32, tr: f32, br: f32, bl: f32):
+    static fn fillRoundPathRect(l: f32, t: f32, r: f32, b: f32, tl: f32, tr: f32, br: f32, bl: f32):
         tmpPath.reset()
         tmpRadii[0] = tl
         tmpRadii[1] = tl
@@ -273,8 +331,11 @@ object LayoutHelper:
         tmpRadii[5] = br
         tmpRadii[6] = bl
         tmpRadii[7] = bl
-        tmpRect.set(0.0f, 0.0f, w, h)
+        tmpRect.set(l, t, r, b)
         tmpPath.addRoundRect(tmpRect, tmpRadii, Path.Direction.CW)
+
+    static fn fillRoundPath(w: f32, h: f32, tl: f32, tr: f32, br: f32, bl: f32):
+        fillRoundPathRect(0.0f, 0.0f, w, h, tl, tr, br, bl)
 
     static fn drawBoxDecor(ctx: KoraContext, id: i32, canvas: Canvas, w: f32, h: f32):
         if canvas == null || w <= 0.0f || h <= 0.0f:
@@ -299,19 +360,23 @@ object LayoutHelper:
             elif uniform:
                 canvas.drawRoundRect(tmpRect, tl, tl, bgPaint)
             else:
-                fillRoundPath(w, h, tl, tr, br, bl)
+                fillRoundPathRect(0.0f, 0.0f, w, h, tl, tr, br, bl)
                 canvas.drawPath(tmpPath, bgPaint)
         if bw > 0.0f && bc != 0:
             val half = bw * 0.5f
+            val stl = maxF(0.0f, tl - half)
+            val str = maxF(0.0f, tr - half)
+            val sbr = maxF(0.0f, br - half)
+            val sbl = maxF(0.0f, bl - half)
             strokePaint.setColor(bc)
             strokePaint.setStrokeWidth(bw)
             tmpRect.set(half, half, w - half, h - half)
-            if uniform && tl <= 0.0f:
+            if uniform && stl <= 0.0f:
                 canvas.drawRect(tmpRect, strokePaint)
             elif uniform:
-                canvas.drawRoundRect(tmpRect, tl, tl, strokePaint)
+                canvas.drawRoundRect(tmpRect, stl, stl, strokePaint)
             else:
-                fillRoundPath(w, h, tl, tr, br, bl)
+                fillRoundPathRect(half, half, w - half, h - half, stl, str, sbr, sbl)
                 canvas.drawPath(tmpPath, strokePaint)
 
     static fn resolveMeasureSize(pool: NodePool, id: i32, contentW: i32, contentH: i32, wb: WidthBounds, hb: HeightBounds) -> Size2i:
@@ -374,7 +439,7 @@ class FlexDelegate implements NodeDelegate:
         var maxCross: f32 = 0.0f
         var totalWeight: f32 = 0.0f
 
-        # Pass 1: measure non-weighted visible children and sum weights.
+        # Pass 1: measure non-weighted visible children, subtracting consumed main-axis space.
         var child = pool.firstChild[nodeId]
         while child >= 0:
             if pool.isValid(child) && pool.hasFlag(child, NodePool.NF_VISIBLE):
@@ -386,7 +451,8 @@ class FlexDelegate implements NodeDelegate:
                     totalWeight = totalWeight + wt
                 else:
                     val availCross = hasCrossMax ? LayoutHelper.maxI(0, (innerCrossMax - marCross) as i32) : BoundsConst.INF
-                    val availMain = hasMainMax ? LayoutHelper.maxI(0, (innerMainMax - marMain) as i32) : BoundsConst.INF
+                    val remMain = hasMainMax ? LayoutHelper.maxF(0.0f, innerMainMax - fixedMain - (visCount > 1 ? (((visCount - 1) as f32) * gapPx) : 0.0f) - marMain) : 0.0f
+                    val availMain = hasMainMax ? LayoutHelper.maxI(0, remMain as i32) : BoundsConst.INF
                     var cwb = WidthBounds.unbounded()
                     var chb = HeightBounds.unbounded()
                     if horizontal:
@@ -458,6 +524,7 @@ class FlexDelegate implements NodeDelegate:
         val gapPx = pool.gap[nodeId] > 0.0f ? pool.gap[nodeId] : 0.0f
         val mainAl = pool.mainAlign[nodeId]
         val crossAl = pool.crossAlign[nodeId]
+        val rtl = horizontal && LayoutHelper.isRtl(ctx)
 
         var visCount = 0
         var fixedMain: f32 = 0.0f
@@ -482,7 +549,7 @@ class FlexDelegate implements NodeDelegate:
         val totalGaps = visCount > 1 ? ((visCount - 1) as f32) * gapPx : 0.0f
         var usedMain: f32 = fixedMain + totalGaps
 
-        # Re-measure weighted and stretched children against final container size.
+        # Re-measure weighted and stretched / SIZE_FILL children against final container size.
         if totalWeight > 0.0f || crossAl == NodePool.AL_STRETCH:
             var remMain: f32 = LayoutHelper.maxF(0.0f, innerMain - fixedMain - totalGaps)
             var remWt: f32 = totalWeight
@@ -510,22 +577,22 @@ class FlexDelegate implements NodeDelegate:
                 rc = pool.nextSibling[rc]
 
         val extra = LayoutHelper.maxF(0.0f, innerMain - usedMain)
-        var cursor = horizontal ? pl : pt
+        var cursor = horizontal ? (rtl ? (pl + innerW) : pl) : pt
         var stepGap = gapPx
         if mainAl == NodePool.AL_CENTER:
-            cursor = cursor + extra * 0.5f
+            cursor = rtl ? (cursor - extra * 0.5f) : (cursor + extra * 0.5f)
         elif mainAl == NodePool.AL_END:
-            cursor = cursor + extra
+            cursor = rtl ? (cursor - extra) : (cursor + extra)
         elif mainAl == NodePool.AL_SPACE_BETWEEN:
             if visCount > 1:
                 stepGap = gapPx + extra / ((visCount - 1) as f32)
         elif mainAl == NodePool.AL_SPACE_AROUND:
             val slot = extra / (visCount as f32)
-            cursor = cursor + slot * 0.5f
+            cursor = rtl ? (cursor - slot * 0.5f) : (cursor + slot * 0.5f)
             stepGap = gapPx + slot
         elif mainAl == NodePool.AL_SPACE_EVENLY:
             val slot = extra / ((visCount + 1) as f32)
-            cursor = cursor + slot
+            cursor = rtl ? (cursor - slot) : (cursor + slot)
             stepGap = gapPx + slot
 
         var lc = pool.firstChild[nodeId]
@@ -533,19 +600,21 @@ class FlexDelegate implements NodeDelegate:
             if pool.isValid(lc) && pool.hasFlag(lc, NodePool.NF_VISIBLE):
                 var cw = pool.measuredW[lc]
                 var ch = pool.measuredH[lc]
-                val marMainStart = horizontal ? pool.marL[lc] : pool.marT[lc]
-                val marMainEnd = horizontal ? pool.marR[lc] : pool.marB[lc]
+                val marMainStart = horizontal ? (rtl ? pool.marR[lc] : pool.marL[lc]) : pool.marT[lc]
+                val marMainEnd = horizontal ? (rtl ? pool.marL[lc] : pool.marR[lc]) : pool.marB[lc]
                 val marCrossStart = horizontal ? pool.marT[lc] : pool.marL[lc]
                 val marCrossEnd = horizontal ? pool.marB[lc] : pool.marR[lc]
                 val marCross = marCrossStart + marCrossEnd
                 var childCross = horizontal ? (ch as f32) : (cw as f32)
-                if crossAl == NodePool.AL_STRETCH || (horizontal && pool.prefH[lc] == BoundsConst.SIZE_FILL) || (!horizontal && pool.prefW[lc] == BoundsConst.SIZE_FILL):
+                val fillCross = (horizontal && pool.prefH[lc] == BoundsConst.SIZE_FILL) || (!horizontal && pool.prefW[lc] == BoundsConst.SIZE_FILL)
+                if crossAl == NodePool.AL_STRETCH || fillCross:
                     val stretched = LayoutHelper.applyMinMaxF(innerCross - marCross, horizontal ? pool.minH[lc] : pool.minW[lc], horizontal ? pool.maxH[lc] : pool.maxW[lc])
                     childCross = stretched
                     if horizontal:
                         ch = stretched as i32
                     else:
                         cw = stretched as i32
+                    LayoutHelper.remeasureIfChanged(ctx, lc, cw, ch)
                 var crossPos = horizontal ? pt : pl
                 if crossAl == NodePool.AL_CENTER:
                     crossPos = crossPos + (innerCross - childCross - marCross) * 0.5f + marCrossStart
@@ -553,13 +622,21 @@ class FlexDelegate implements NodeDelegate:
                     crossPos = crossPos + innerCross - childCross - marCrossEnd
                 else:
                     crossPos = crossPos + marCrossStart
-                cursor = cursor + marMainStart
                 if horizontal:
-                    pool.x[lc] = cursor
-                    pool.y[lc] = crossPos
-                    LayoutHelper.layoutNode(ctx, lc, cw, ch)
-                    cursor = cursor + (cw as f32) + marMainEnd + stepGap
+                    if rtl:
+                        cursor = cursor - marMainStart - (cw as f32)
+                        pool.x[lc] = cursor
+                        pool.y[lc] = crossPos
+                        LayoutHelper.layoutNode(ctx, lc, cw, ch)
+                        cursor = cursor - marMainEnd - stepGap
+                    else:
+                        cursor = cursor + marMainStart
+                        pool.x[lc] = cursor
+                        pool.y[lc] = crossPos
+                        LayoutHelper.layoutNode(ctx, lc, cw, ch)
+                        cursor = cursor + (cw as f32) + marMainEnd + stepGap
                 else:
+                    cursor = cursor + marMainStart
                     pool.x[lc] = crossPos
                     pool.y[lc] = cursor
                     LayoutHelper.layoutNode(ctx, lc, cw, ch)
@@ -578,7 +655,7 @@ class FlexDelegate implements NodeDelegate:
     override fn onDetach(ctx: KoraContext, nodeId: i32):
         return
 
-# Stack/Box/Overlay container delegate honoring alignment, SIZE_FILL, margins, and min/max.
+# Stack/Box/Overlay container delegate honoring per-child alignment, SIZE_FILL, margins, and min/max.
 class BoxDelegate implements NodeDelegate:
     static var instance: BoxDelegate = BoxDelegate()
 
@@ -595,6 +672,7 @@ class BoxDelegate implements NodeDelegate:
         val hasH = effMaxH < BoundsConst.INF
         val innerW = hasW ? LayoutHelper.maxI(0, effMaxW - padX) : BoundsConst.INF
         val innerH = hasH ? LayoutHelper.maxI(0, effMaxH - padY) : BoundsConst.INF
+        val aligns = pool.getPayload(nodeId) as? BoxChildAligns
 
         var contentW = 0
         var contentH = 0
@@ -603,8 +681,10 @@ class BoxDelegate implements NodeDelegate:
             if pool.isValid(child) && pool.hasFlag(child, NodePool.NF_VISIBLE):
                 val marX = (pool.marL[child] + pool.marR[child]) as i32
                 val marY = (pool.marT[child] + pool.marB[child]) as i32
-                val cwb = hasW ? LayoutHelper.childWidthBounds(pool, child, LayoutHelper.maxI(0, innerW - marX), pool.mainAlign[nodeId] == NodePool.AL_STRETCH) : LayoutHelper.childUnboundedW(pool, child)
-                val chb = hasH ? LayoutHelper.childHeightBounds(pool, child, LayoutHelper.maxI(0, innerH - marY), pool.crossAlign[nodeId] == NodePool.AL_STRETCH) : LayoutHelper.childUnboundedH(pool, child)
+                val hAl = aligns != null ? aligns.getH(child, pool.mainAlign[nodeId]) : pool.mainAlign[nodeId]
+                val vAl = aligns != null ? aligns.getV(child, pool.crossAlign[nodeId]) : pool.crossAlign[nodeId]
+                val cwb = hasW ? LayoutHelper.childWidthBounds(pool, child, LayoutHelper.maxI(0, innerW - marX), hAl == NodePool.AL_STRETCH) : LayoutHelper.childUnboundedW(pool, child)
+                val chb = hasH ? LayoutHelper.childHeightBounds(pool, child, LayoutHelper.maxI(0, innerH - marY), vAl == NodePool.AL_STRETCH) : LayoutHelper.childUnboundedH(pool, child)
                 val cs = LayoutHelper.measureNode(ctx, child, cwb, chb)
                 val cw = cs.w + marX
                 val ch = cs.h + marY
@@ -621,24 +701,32 @@ class BoxDelegate implements NodeDelegate:
         val pt = pool.padT[nodeId]
         val innerW = LayoutHelper.maxF(0.0f, (w as f32) - pl - pool.padR[nodeId])
         val innerH = LayoutHelper.maxF(0.0f, (h as f32) - pt - pool.padB[nodeId])
-        val hAlign = pool.mainAlign[nodeId]
-        val vAlign = pool.crossAlign[nodeId]
+        val defHAlign = pool.mainAlign[nodeId]
+        val defVAlign = pool.crossAlign[nodeId]
+        val aligns = pool.getPayload(nodeId) as? BoxChildAligns
+        val rtl = LayoutHelper.isRtl(ctx)
         var child = pool.firstChild[nodeId]
         while child >= 0:
             if pool.isValid(child) && pool.hasFlag(child, NodePool.NF_VISIBLE):
                 val marX = pool.marL[child] + pool.marR[child]
                 val marY = pool.marT[child] + pool.marB[child]
+                val hAlign = aligns != null ? aligns.getH(child, defHAlign) : defHAlign
+                val vAlign = aligns != null ? aligns.getV(child, defVAlign) : defVAlign
                 var cw = pool.measuredW[child]
                 var ch = pool.measuredH[child]
-                if hAlign == NodePool.AL_STRETCH || pool.prefW[child] == BoundsConst.SIZE_FILL:
+                val stretchW = hAlign == NodePool.AL_STRETCH || pool.prefW[child] == BoundsConst.SIZE_FILL
+                val stretchH = vAlign == NodePool.AL_STRETCH || pool.prefH[child] == BoundsConst.SIZE_FILL
+                if stretchW:
                     cw = LayoutHelper.applyMinMaxI((innerW - marX) as i32, pool.minW[child], pool.maxW[child])
-                if vAlign == NodePool.AL_STRETCH || pool.prefH[child] == BoundsConst.SIZE_FILL:
+                if stretchH:
                     ch = LayoutHelper.applyMinMaxI((innerH - marY) as i32, pool.minH[child], pool.maxH[child])
+                if stretchW || stretchH:
+                    LayoutHelper.remeasureIfChanged(ctx, child, cw, ch)
                 var cx = pl + pool.marL[child]
                 var cy = pt + pool.marT[child]
                 if hAlign == NodePool.AL_CENTER:
                     cx = pl + (innerW - (cw as f32) - marX) * 0.5f + pool.marL[child]
-                elif hAlign == NodePool.AL_END:
+                elif (hAlign == NodePool.AL_END && !rtl) || (hAlign == NodePool.AL_START && rtl):
                     cx = pl + innerW - (cw as f32) - pool.marR[child]
                 if vAlign == NodePool.AL_CENTER:
                     cy = pt + (innerH - (ch as f32) - marY) * 0.5f + pool.marT[child]
@@ -659,7 +747,9 @@ class BoxDelegate implements NodeDelegate:
     @kora_frame_hot
     override fn onTick(ctx: KoraContext, nodeId: i32, dtSec: f32) -> bool = false
     override fn onDetach(ctx: KoraContext, nodeId: i32):
-        return
+        val aligns = ctx.pool.getPayload(nodeId) as? BoxChildAligns
+        if aligns != null:
+            aligns.clear()
 
 # Public Kora layout DSL matching CONTRACT.md.
 object KoraLayout:
@@ -688,6 +778,19 @@ object KoraLayout:
             pool.setPaddingAll(id, ctx.dp(padDp))
         pool.mainAlign[id] = NodePool.AL_START
         pool.crossAlign[id] = align
+        ctx.attachToParent(id)
+        LayoutHelper.runBody(ctx, id, "layout_column", body)
+        return id
+
+    static fn columnAligned(ctx: KoraContext, gapDp: f32 = 0.0f, padDp: f32 = 0.0f, mainAlign: i32 = 0, crossAlign: i32 = 0, body: Runnable = null) -> i32:
+        val pool = ctx.pool
+        val id = pool.alloc(NodePool.NK_COLUMN)
+        pool.setDelegate(id, FlexDelegate.colInstance)
+        pool.gap[id] = gapDp > 0.0f ? ctx.dp(gapDp) : 0.0f
+        if padDp > 0.0f:
+            pool.setPaddingAll(id, ctx.dp(padDp))
+        pool.mainAlign[id] = mainAlign
+        pool.crossAlign[id] = crossAlign
         ctx.attachToParent(id)
         LayoutHelper.runBody(ctx, id, "layout_column", body)
         return id
@@ -735,6 +838,17 @@ object KoraLayout:
         ctx.attachToParent(id)
         LayoutHelper.runBody(ctx, id, "layout_overlay", body)
         return id
+
+    static fn setChildAlign(ctx: KoraContext, boxId: i32, childId: i32, hAlign: i32, vAlign: i32):
+        val pool = ctx.pool
+        if !pool.isValid(boxId) || !pool.isValid(childId):
+            return
+        var aligns = pool.getPayload(boxId) as? BoxChildAligns
+        if aligns == null:
+            aligns = BoxChildAligns()
+            pool.setPayload(boxId, aligns)
+        aligns.set(childId, hAlign, vAlign)
+        pool.markDirty(boxId, (NodePool.DF_MEASURE | NodePool.DF_LAYOUT | NodePool.DF_DRAW))
 
     static fn setWeight(ctx: KoraContext, id: i32, w: f32):
         val pool = ctx.pool

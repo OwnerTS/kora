@@ -22,6 +22,10 @@ object Easing:
     const DURATION_EXTRA_LONG_3: i32 = 900
     const DURATION_EXTRA_LONG_4: i32 = 1000
 
+    static fn isFiniteF32(v: f32) -> bool = (v - v) == 0.0f
+
+    static fn isFiniteF64(v: f64) -> bool = (v - v) == 0.0
+
     static fn sampleBezier(a: f64, b: f64, t: f64) -> f64:
         val inv = 1.0 - t
         return (3.0 * inv * inv * t * a) + (3.0 * inv * t * t * b) + (t * t * t)
@@ -30,16 +34,59 @@ object Easing:
         val inv = 1.0 - t
         return (3.0 * inv * inv * a) + (6.0 * inv * t * (b - a)) + (3.0 * t * t * (1.0 - b))
 
+    static fn clampExtrema(y: f64, dy1: f64, dy2: f64, r: f64, isMin: bool) -> f64:
+        if !(r > 0.0) || !(r < 1.0):
+            return y
+        val yr = sampleBezier(dy1, dy2, r)
+        if isMin:
+            return yr < y ? yr : y
+        return yr > y ? yr : y
+
+    static fn clampLinearExtrema(dy1: f64, dy2: f64, b: f64, c: f64, isMin: bool) -> f64:
+        val base = isMin ? 0.0 : 1.0
+        val absB = b < 0.0 ? -b : b
+        if absB <= 1.0e-12:
+            return base
+        return clampExtrema(base, dy1, dy2, -c / b, isMin)
+
+    static fn clampQuadExtrema(dy1: f64, dy2: f64, a: f64, b: f64, c: f64, isMin: bool) -> f64:
+        val base = isMin ? 0.0 : 1.0
+        val disc = (b * b) - (4.0 * a * c)
+        if disc < 0.0:
+            return base
+        val sq = Math.sqrt(disc)
+        val inv2a = 0.5 / a
+        val m1 = clampExtrema(base, dy1, dy2, (-b - sq) * inv2a, isMin)
+        return clampExtrema(m1, dy1, dy2, (-b + sq) * inv2a, isMin)
+
+    static fn clampVerticalY(y: f64, dy1: f64, dy2: f64) -> f64:
+        if dy1 >= 0.0 && dy1 <= 1.0 && dy2 >= 0.0 && dy2 <= 1.0:
+            return y < 0.0 ? 0.0 : (y > 1.0 ? 1.0 : y)
+        # Derivative / 3: (3*dy1 - 3*dy2 + 1) * u^2 + (2*dy2 - 4*dy1) * u + dy1 = 0
+        val a = (3.0 * dy1) - (3.0 * dy2) + 1.0
+        val b = (2.0 * dy2) - (4.0 * dy1)
+        val c = dy1
+        val absA = a < 0.0 ? -a : a
+        val minY = absA < 1.0e-12 ? clampLinearExtrema(dy1, dy2, b, c, true) : clampQuadExtrema(dy1, dy2, a, b, c, true)
+        val maxY = absA < 1.0e-12 ? clampLinearExtrema(dy1, dy2, b, c, false) : clampQuadExtrema(dy1, dy2, a, b, c, false)
+        return y < minY ? minY : (y > maxY ? maxY : y)
+
     static fn cubic(x1: f32, y1: f32, x2: f32, y2: f32, t: f32) -> f32:
+        if !isFiniteF32(t):
+            return 0.0f
         if t <= 0.0f:
             return 0.0f
         if t >= 1.0f:
             return 1.0f
+        if !isFiniteF32(x1) || !isFiniteF32(y1) || !isFiniteF32(x2) || !isFiniteF32(y2):
+            return t
         if x1 == y1 && x2 == y2:
             return t
-        val dx1 = x1 as f64
+        val clampedX1 = x1 < 0.0f ? 0.0f : (x1 > 1.0f ? 1.0f : x1)
+        val clampedX2 = x2 < 0.0f ? 0.0f : (x2 > 1.0f ? 1.0f : x2)
+        val dx1 = clampedX1 as f64
         val dy1 = y1 as f64
-        val dx2 = x2 as f64
+        val dx2 = clampedX2 as f64
         val dy2 = y2 as f64
         val target = t as f64
 
@@ -56,7 +103,7 @@ object Easing:
             if slope < 1.0e-6 && slope > -1.0e-6:
                 break
             val nextU = u - err / slope
-            if nextU < 0.0 || nextU > 1.0:
+            if !isFiniteF64(nextU) || nextU < 0.0 || nextU > 1.0:
                 break
             u = nextU
 
@@ -76,15 +123,41 @@ object Easing:
                     hi = u
                 u = 0.5 * (lo + hi)
 
-        return sampleBezier(dy1, dy2, u) as f32
+        val y = sampleBezier(dy1, dy2, u)
+        if !isFiniteF64(y):
+            return t
+        return clampVerticalY(y, dy1, dy2) as f32
 
-    # All 10 MotionTokens easings + fastOutSlowIn + predictiveBack
+    # All 10 MotionTokens easings + fastOutSlowIn + predictiveBack + exact 2-segment emphasizedPath
     static fn linear(t: f32) -> f32:
-        if t <= 0.0f:
+        if !isFiniteF32(t) || t <= 0.0f:
             return 0.0f
         if t >= 1.0f:
             return 1.0f
         return t
+
+    # Exact 2-segment Material emphasized path:
+    # M 0,0 C 0.05,0 0.133333,0.06 0.166666,0.4 C 0.208333,0.82 0.25,1 1,1
+    static fn emphasizedPath(t: f32) -> f32:
+        if !isFiniteF32(t) || t <= 0.0f:
+            return 0.0f
+        if t >= 1.0f:
+            return 1.0f
+        val midX = 0.166666f
+        val midY = 0.4f
+        if t <= midX:
+            val localT = t / midX
+            val x1 = 0.05f / midX
+            val x2 = 0.133333f / midX
+            val y2 = 0.06f / midY
+            return midY * cubic(x1, 0.0f, x2, y2, localT)
+        val spanX = 1.0f - midX
+        val spanY = 1.0f - midY
+        val localT = (t - midX) / spanX
+        val x1 = (0.208333f - midX) / spanX
+        val y1 = (0.82f - midY) / spanY
+        val x2 = (0.25f - midX) / spanX
+        return midY + (spanY * cubic(x1, y1, x2, 1.0f, localT))
 
     static fn emphasized(t: f32) -> f32 = cubic(0.2f, 0.0f, 0.0f, 1.0f, t)
     static fn emphasizedAccelerate(t: f32) -> f32 = cubic(0.3f, 0.0f, 0.8f, 0.15f, t)
@@ -100,3 +173,238 @@ object Easing:
 
     static fn fastOutSlowIn(t: f32) -> f32 = cubic(0.4f, 0.0f, 0.2f, 1.0f, t)
     static fn predictiveBack(t: f32) -> f32 = cubic(0.1f, 0.1f, 0.0f, 1.0f, t)
+
+# Piecewise cubic easing table matching Compose PathEasing.kt.
+# Each segment holds 8 floats: [x0, y0, c1x, c1y, c2x, c2y, x1, y1].
+class PathEasing:
+    var xs: [f32]
+    var ys: [f32]
+    var count: i32 = 0
+
+    init(segments: [f32], samplesPerSegment: i32 = 24):
+        val segCount = segments != null ? (segments.length / 8) : 0
+        val perSeg = samplesPerSegment < 4 ? 4 : samplesPerSegment
+        if segCount <= 0:
+            self.xs = [0.0f, 1.0f]
+            self.ys = [0.0f, 1.0f]
+            self.count = 2
+            return
+        val total = (segCount * perSeg) + 1
+        val tx = [f32; total]
+        val ty = [f32; total]
+        var outIdx = 0
+        var lastX = 0.0f
+        var s = 0
+        while s < segCount:
+            val b = s * 8
+            val x0 = segments[b]
+            val y0 = segments[b + 1]
+            val c1x = segments[b + 2]
+            val c1y = segments[b + 3]
+            val c2x = segments[b + 4]
+            val c2y = segments[b + 5]
+            val x1 = segments[b + 6]
+            val y1 = segments[b + 7]
+            val startStep = s == 0 ? 0 : 1
+            var k = startStep
+            while k <= perSeg:
+                val u = ((k as f32) / (perSeg as f32)) as f64
+                val inv = 1.0 - u
+                val px = (((inv * inv * inv) * (x0 as f64)) + ((3.0 * inv * inv * u) * (c1x as f64)) + ((3.0 * inv * u * u) * (c2x as f64)) + ((u * u * u) * (x1 as f64))) as f32
+                val py = (((inv * inv * inv) * (y0 as f64)) + ((3.0 * inv * inv * u) * (c1y as f64)) + ((3.0 * inv * u * u) * (c2y as f64)) + ((u * u * u) * (y1 as f64))) as f32
+                val monoX = px < lastX ? lastX : px
+                lastX = monoX
+                tx[outIdx] = monoX
+                ty[outIdx] = py
+                outIdx += 1
+                k += 1
+            s += 1
+        self.xs = tx
+        self.ys = ty
+        self.count = outIdx
+
+    static fn materialEmphasized() -> PathEasing:
+        val segs = [0.0f, 0.0f, 0.05f, 0.0f, 0.133333f, 0.06f, 0.166666f, 0.4f, 0.166666f, 0.4f, 0.208333f, 0.82f, 0.25f, 1.0f, 1.0f, 1.0f]
+        return PathEasing(segs, 32)
+
+    fn transform(fraction: f32) -> f32:
+        if !Easing.isFiniteF32(fraction) || fraction <= 0.0f:
+            return 0.0f
+        if fraction >= 1.0f:
+            return 1.0f
+        val n = self.count
+        if n <= 1:
+            return fraction
+        var lo = 0
+        var hi = n - 1
+        while (lo + 1) < hi:
+            val mid = ((lo + hi) >>> 1)
+            if self.xs[mid] <= fraction:
+                lo = mid
+            else:
+                hi = mid
+        val span = self.xs[hi] - self.xs[lo]
+        if span <= 1.0e-7f:
+            return self.ys[hi]
+        val frac = (fraction - self.xs[lo]) / span
+        return self.ys[lo] + ((self.ys[hi] - self.ys[lo]) * frac)
+
+# Elliptical arc spline helper matching Compose ArcSpline.kt for curved 2D keyframe paths.
+class ArcSpline:
+    static const ARC_LINEAR: i32 = 0
+    static const ARC_START_VERTICAL: i32 = 1
+    static const ARC_START_HORIZONTAL: i32 = 2
+    static const ARC_START_FLIP: i32 = 3
+
+    var times: [f32]
+    var x0: [f32]
+    var y0: [f32]
+    var x1: [f32]
+    var y1: [f32]
+    var modes: [i32]
+    var segCount: i32 = 0
+
+    init(times: [f32], xs: [f32], ys: [f32], modes: [i32]):
+        val n = times != null ? times.length : 0
+        if n < 2 || xs == null || ys == null || xs.length < n || ys.length < n:
+            self.times = [0.0f, 1.0f]
+            self.x0 = [0.0f]
+            self.y0 = [0.0f]
+            self.x1 = [0.0f]
+            self.y1 = [0.0f]
+            self.modes = [ARC_LINEAR]
+            self.segCount = 1
+            return
+        val sc = n - 1
+        self.times = times
+        self.x0 = [f32; sc]
+        self.y0 = [f32; sc]
+        self.x1 = [f32; sc]
+        self.y1 = [f32; sc]
+        self.modes = [i32; sc]
+        self.segCount = sc
+        var flip = false
+        var i = 0
+        while i < sc:
+            self.x0[i] = xs[i]
+            self.y0[i] = ys[i]
+            self.x1[i] = xs[i + 1]
+            self.y1[i] = ys[i + 1]
+            val req = (modes != null && i < modes.length) ? modes[i] : ARC_START_VERTICAL
+            if req == ARC_START_FLIP:
+                flip = !flip
+                self.modes[i] = flip ? ARC_START_HORIZONTAL : ARC_START_VERTICAL
+            else:
+                self.modes[i] = req
+            i += 1
+
+    fn sample(t: f32, outXY: [f32]) -> void:
+        if outXY == null || outXY.length < 2:
+            return
+        val sc = self.segCount
+        if sc <= 0:
+            outXY[0] = 0.0f
+            outXY[1] = 0.0f
+            return
+        if t <= self.times[0]:
+            outXY[0] = self.x0[0]
+            outXY[1] = self.y0[0]
+            return
+        if t >= self.times[sc]:
+            outXY[0] = self.x1[sc - 1]
+            outXY[1] = self.y1[sc - 1]
+            return
+        var idx = 0
+        while idx < (sc - 1) && t > self.times[idx + 1]:
+            idx += 1
+        val span = self.times[idx + 1] - self.times[idx]
+        val u = span <= 1.0e-7f ? 1.0f : ((t - self.times[idx]) / span)
+        val ax = self.x0[idx]
+        val ay = self.y0[idx]
+        val bx = self.x1[idx]
+        val by = self.y1[idx]
+        val mode = self.modes[idx]
+        if mode == ARC_LINEAR || ax == bx || ay == by:
+            outXY[0] = ax + ((bx - ax) * u)
+            outXY[1] = ay + ((by - ay) * u)
+            return
+        val ang = (u as f64) * 1.5707963267948966
+        val sinA = Math.sin(ang) as f32
+        val cosA = Math.cos(ang) as f32
+        if mode == ARC_START_VERTICAL:
+            outXY[0] = bx + ((ax - bx) * cosA)
+            outXY[1] = ay + ((by - ay) * sinA)
+        else:
+            outXY[0] = ax + ((bx - ax) * sinA)
+            outXY[1] = by + ((ay - by) * cosA)
+
+# Fritsch-Carlson monotone cubic Hermite spline matching Compose MonoSpline.kt.
+class MonoSpline:
+    var times: [f32]
+    var values: [f32]
+    var tangents: [f32]
+    var count: i32 = 0
+
+    init(times: [f32], values: [f32]):
+        val n = (times != null && values != null) ? (times.length < values.length ? times.length : values.length) : 0
+        self.count = n
+        if n <= 1:
+            self.times = times != null ? times : [0.0f]
+            self.values = values != null ? values : [0.0f]
+            self.tangents = [0.0f]
+            return
+        self.times = times
+        self.values = values
+        val slopes = [f32; n - 1]
+        val m = [f32; n]
+        var i = 0
+        while i < (n - 1):
+            val dt = times[i + 1] - times[i]
+            slopes[i] = dt <= 1.0e-7f ? 0.0f : ((values[i + 1] - values[i]) / dt)
+            i += 1
+        m[0] = slopes[0]
+        m[n - 1] = slopes[n - 2]
+        var k = 1
+        while k < (n - 1):
+            m[k] = 0.5f * (slopes[k - 1] + slopes[k])
+            k += 1
+        # Enforce monotonicity (Fritsch-Carlson tau scaling)
+        var s = 0
+        while s < (n - 1):
+            val d = slopes[s]
+            if d == 0.0f:
+                m[s] = 0.0f
+                m[s + 1] = 0.0f
+            else:
+                val a = m[s] / d
+                val b = m[s + 1] / d
+                val h = Math.hypot(a as f64, b as f64)
+                if h > 3.0:
+                    val scale = (3.0 / h) as f32
+                    m[s] = scale * a * d
+                    m[s + 1] = scale * b * d
+            s += 1
+        self.tangents = m
+
+    fn sample(t: f32) -> f32:
+        val n = self.count
+        if n <= 0:
+            return 0.0f
+        if n == 1 || t <= self.times[0]:
+            return self.values[0]
+        if t >= self.times[n - 1]:
+            return self.values[n - 1]
+        var i = 0
+        while i < (n - 2) && t > self.times[i + 1]:
+            i += 1
+        val h = self.times[i + 1] - self.times[i]
+        if h <= 1.0e-7f:
+            return self.values[i + 1]
+        val x = (t - self.times[i]) / h
+        val x2 = x * x
+        val x3 = x2 * x
+        val h00 = ((2.0f * x3) - (3.0f * x2)) + 1.0f
+        val h10 = (x3 - (2.0f * x2)) + x
+        val h01 = (-2.0f * x3) + (3.0f * x2)
+        val h11 = x3 - x2
+        return (h00 * self.values[i]) + (h10 * h * self.tangents[i]) + (h01 * self.values[i + 1]) + (h11 * h * self.tangents[i + 1])

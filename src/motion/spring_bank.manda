@@ -23,12 +23,17 @@ object SpringMath:
 
     const VALUE_EPSILON: f32 = 0.001f
     const VELOCITY_EPSILON: f32 = 0.01f
+    const THRESHOLD_FLOAT: f32 = 0.01f
+    const THRESHOLD_DP: f32 = 0.4f
+    const THRESHOLD_PX: f32 = 1.0f
+    const MAX_DURATION_MILLIS: i64 = 9223372036854
     const MIN_STIFFNESS: f64 = 1.0e-4
     const MAX_STIFFNESS: f64 = 1.0e8
     const MAX_DAMPING: f64 = 100.0
     const CRITICAL_BAND: f64 = 1.0e-4
 
     static fn isFiniteF32(v: f32) -> bool = (v - v) == 0.0f
+    static fn isFiniteF64(v: f64) -> bool = (v - v) == 0.0
 
     static fn acceleration(value: f32, velocity: f32, target: f32, stiffness: f32, dampingRatio: f32) -> f32:
         if !isFiniteF32(value) || !isFiniteF32(velocity) || !isFiniteF32(target):
@@ -123,6 +128,149 @@ object SpringMath:
         val absVel: f32 = velocity < 0.0f ? -velocity : velocity
         return absDv <= valueEps && absVel <= velEps
 
+    # Exact duration estimator ported from Compose SpringEstimation.kt.
+    static fn estimateUnderDampedSec(r: f64, omegaD: f64, p0: f64, v0: f64, delta: f64) -> f64:
+        val c1 = p0
+        val c2 = (v0 - (r * c1)) / omegaD
+        val c = Math.sqrt((c1 * c1) + (c2 * c2))
+        if !isFiniteF64(c) || c <= delta || r >= 0.0:
+            return 0.0
+        val sec = Math.log(delta / c) / r
+        return (isFiniteF64(sec) && sec > 0.0) ? sec : 0.0
+
+    static fn estimateCriticallyDampedSec(r: f64, p0: f64, v0: f64, delta: f64) -> f64:
+        val c1 = p0
+        val c2 = v0 - (r * c1)
+        val t1 = c1 != 0.0 ? (Math.log(Math.abs(delta / c1)) / r) : -1.0
+        var t2 = -1.0
+        if Math.abs(c2) > 1.0e-12:
+            val guess = Math.log(Math.abs(delta / c2))
+            var tw = guess
+            for k in 0..6:
+                val ratio = Math.abs(tw / r)
+                if ratio > 1.0e-12 && isFiniteF64(ratio):
+                    tw = guess - Math.log(ratio)
+            t2 = tw / r
+        var tCurr = 0.0
+        if !isFiniteF64(t1):
+            tCurr = isFiniteF64(t2) ? t2 : 0.0
+        elif !isFiniteF64(t2):
+            tCurr = t1
+        else:
+            tCurr = t1 >= t2 ? t1 : t2
+        val denom = r * c2
+        var signedDelta = -delta
+        if Math.abs(denom) > 1.0e-12:
+            val tInf = -((r * c1) + c2) / denom
+            if isFiniteF64(tInf) && tInf > 0.0:
+                val xInf = (c1 + (c2 * tInf)) * Math.exp(r * tInf)
+                if -xInf < delta:
+                    if c2 < 0.0 && c1 > 0.0:
+                        tCurr = 0.0
+                    signedDelta = -delta
+                else:
+                    tCurr = -(2.0 / r) - (c1 / c2)
+                    signedDelta = delta
+        var tDelta = 1.0e9
+        var iter = 0
+        while tDelta > 0.001 && iter < 64:
+            iter += 1
+            val e = Math.exp(r * tCurr)
+            val fx = ((c1 + (c2 * tCurr)) * e) + signedDelta
+            val dfx = ((c2 * ((r * tCurr) + 1.0)) + (c1 * r)) * e
+            if !isFiniteF64(dfx) || Math.abs(dfx) < 1.0e-12:
+                break
+            val next = tCurr - (fx / dfx)
+            if !isFiniteF64(next):
+                break
+            tDelta = Math.abs(next - tCurr)
+            tCurr = next
+        return (isFiniteF64(tCurr) && tCurr > 0.0) ? tCurr : 0.0
+
+    static fn estimateOverDampedSec(r1: f64, r2: f64, p0: f64, v0: f64, delta: f64) -> f64:
+        val dr = r1 - r2
+        if Math.abs(dr) < 1.0e-12:
+            return estimateCriticallyDampedSec(r1, p0, v0, delta)
+        val c2 = ((r1 * p0) - v0) / dr
+        val c1 = p0 - c2
+        val t1 = Math.abs(c1) > 1.0e-12 ? (Math.log(Math.abs(delta / c1)) / r1) : -1.0
+        val t2 = Math.abs(c2) > 1.0e-12 ? (Math.log(Math.abs(delta / c2)) / r2) : -1.0
+        var tCurr = 0.0
+        if !isFiniteF64(t1):
+            tCurr = isFiniteF64(t2) ? t2 : 0.0
+        elif !isFiniteF64(t2):
+            tCurr = t1
+        else:
+            tCurr = t1 >= t2 ? t1 : t2
+        var signedDelta = -delta
+        if Math.abs(c1 * r1) > 1.0e-12 && Math.abs(c2 * r2) > 1.0e-12:
+            val ratio = (c1 * r1) / (-(c2 * r2))
+            if ratio > 0.0:
+                val tInf = Math.log(ratio) / (r2 - r1)
+                if isFiniteF64(tInf) && tInf > 0.0:
+                    val xInf = (c1 * Math.exp(r1 * tInf)) + (c2 * Math.exp(r2 * tInf))
+                    if -xInf < delta:
+                        if c2 > 0.0 && c1 < 0.0:
+                            tCurr = 0.0
+                        signedDelta = -delta
+                    else:
+                        val rSq = -((c2 * r2 * r2) / (c1 * r1 * r1))
+                        if rSq > 0.0:
+                            tCurr = Math.log(rSq) / (r1 - r2)
+                        signedDelta = delta
+        var tDelta = 1.0e9
+        var iter = 0
+        while tDelta > 0.001 && iter < 64:
+            iter += 1
+            val e1 = Math.exp(r1 * tCurr)
+            val e2 = Math.exp(r2 * tCurr)
+            val fx = (c1 * e1) + (c2 * e2) + signedDelta
+            val dfx = (c1 * r1 * e1) + (c2 * r2 * e2)
+            if !isFiniteF64(dfx) || Math.abs(dfx) < 1.0e-12:
+                break
+            val next = tCurr - (fx / dfx)
+            if !isFiniteF64(next):
+                break
+            tDelta = Math.abs(next - tCurr)
+            tCurr = next
+        return (isFiniteF64(tCurr) && tCurr > 0.0) ? tCurr : 0.0
+
+    static fn estimateDurationNanos(stiffness: f32, dampingRatio: f32, initialVelocity: f32, initialDisplacement: f32, delta: f32 = VALUE_EPSILON) -> i64:
+        if !isFiniteF32(stiffness) || !(stiffness > 0.0f) || !isFiniteF32(dampingRatio) || dampingRatio < 0.0f:
+            return 0
+        if dampingRatio == 0.0f:
+            return MAX_DURATION_MILLIS * 1000000
+        if !isFiniteF32(initialDisplacement) || !isFiniteF32(initialVelocity):
+            return 0
+        val disp = initialDisplacement as f64
+        val vel = initialVelocity as f64
+        if disp == 0.0 && vel == 0.0:
+            return 0
+        val d = (isFiniteF32(delta) && delta > 0.0f) ? (delta as f64) : (VALUE_EPSILON as f64)
+        val k = stiffness as f64
+        val dr = dampingRatio as f64
+        val v0 = disp < 0.0 ? -vel : vel
+        val p0 = Math.abs(disp)
+        val c = 2.0 * dr * Math.sqrt(k)
+        val disc = (c * c) - (4.0 * k)
+        var sec = 0.0
+        if Math.abs(dr - 1.0) <= CRITICAL_BAND:
+            sec = estimateCriticallyDampedSec(-0.5 * c, p0, v0, d)
+        elif dr > 1.0:
+            val sq = Math.sqrt(disc > 0.0 ? disc : 0.0)
+            sec = estimateOverDampedSec((-c + sq) * 0.5, (-c - sq) * 0.5, p0, v0, d)
+        else:
+            val sqI = Math.sqrt(disc < 0.0 ? -disc : 0.0)
+            sec = estimateUnderDampedSec(-0.5 * c, sqI * 0.5, p0, v0, d)
+        if !isFiniteF64(sec) || sec <= 0.0:
+            return 0
+        val ns = sec * 1.0e9
+        val maxNs = (MAX_DURATION_MILLIS as f64) * 1.0e6
+        return ns > maxNs ? (MAX_DURATION_MILLIS * 1000000) : (ns as i64)
+
+    static fn estimateDurationMillis(stiffness: f32, dampingRatio: f32, initialVelocity: f32, initialDisplacement: f32, delta: f32 = VALUE_EPSILON) -> i64:
+        return estimateDurationNanos(stiffness, dampingRatio, initialVelocity, initialDisplacement, delta) / 1000000
+
 @kora_state
 class SpringBank:
     # Flat SoA primitive storage for active springs with O(1) swap-remove on settle.
@@ -135,9 +283,14 @@ class SpringBank:
     var targets: [f32] = [f32; 32]
     var stiffnesses: [f32] = [f32; 32]
     var dampings: [f32] = [f32; 32]
+    var valueEpsArr: [f32] = [f32; 32]
+    var velEpsArr: [f32] = [f32; 32]
+    var slotVisible: [bool] = [bool; 32]
     var nodeIds: [i32] = [i32; 32]
     var slotKeys: [i32] = [i32; 32]
     var handles: [i32] = [i32; 32]
+    var lastMovedNodeIds: [i32] = [i32; 32]
+    var lastMovedCount: i32 = 0
     var activeCount: i32 = 0
     var valueEpsilon: f32 = 0.001f
     var velocityEpsilon: f32 = 0.01f
@@ -154,6 +307,8 @@ class SpringBank:
     var reuseHandles: [i32] = [i32; 256]
 
     init():
+        for i in 0..32:
+            slotVisible[i] = true
         for i in 0..64:
             handleToSlot[i] = -1
             handleSettled[i] = true
@@ -191,26 +346,39 @@ class SpringBank:
         val nt = [f32; newCap]
         val ns = [f32; newCap]
         val nd = [f32; newCap]
+        val nve = [f32; newCap]
+        val nvl = [f32; newCap]
+        val nvis = [bool; newCap]
         val nn = [i32; newCap]
         val nk = [i32; newCap]
         val nh = [i32; newCap]
+        val nmoved = [i32; newCap]
         for i in 0..activeCount:
             nv[i] = values[i]
             nvel[i] = velocities[i]
             nt[i] = targets[i]
             ns[i] = stiffnesses[i]
             nd[i] = dampings[i]
+            nve[i] = valueEpsArr[i]
+            nvl[i] = velEpsArr[i]
+            nvis[i] = slotVisible[i]
             nn[i] = nodeIds[i]
             nk[i] = slotKeys[i]
             nh[i] = handles[i]
+        for i in activeCount..newCap:
+            nvis[i] = true
         values = nv
         velocities = nvel
         targets = nt
         stiffnesses = ns
         dampings = nd
+        valueEpsArr = nve
+        velEpsArr = nvl
+        slotVisible = nvis
         nodeIds = nn
         slotKeys = nk
         handles = nh
+        lastMovedNodeIds = nmoved
 
     fn ensureHandleCap(handle: i32):
         val cap = handleToSlot.length
@@ -243,7 +411,12 @@ class SpringBank:
         return -1
 
     fn animate(nodeId: i32, slotKey: i32, fromVal: f32, target: f32, stiffness: f32, damping: f32) -> i32:
+        return animateWithThreshold(nodeId, slotKey, fromVal, target, stiffness, damping, valueEpsilon, velocityEpsilon)
+
+    fn animateWithThreshold(nodeId: i32, slotKey: i32, fromVal: f32, target: f32, stiffness: f32, damping: f32, valueEps: f32, velEps: f32) -> i32:
         # Interruptible retarget: reuse active slot for (nodeId, slotKey) preserving velocity!
+        val vEps = (SpringMath.isFiniteF32(valueEps) && valueEps > 0.0f) ? valueEps : valueEpsilon
+        val velE = (SpringMath.isFiniteF32(velEps) && velEps > 0.0f) ? velEps : velocityEpsilon
         val safeTarget = SpringMath.isFiniteF32(target) ? target : 0.0f
         val existing = findActiveSlot(nodeId, slotKey)
         if existing >= 0:
@@ -257,10 +430,13 @@ class SpringBank:
             targets[existing] = safeTarget
             stiffnesses[existing] = stiffness
             dampings[existing] = damping
+            valueEpsArr[existing] = vEps
+            velEpsArr[existing] = velE
+            slotVisible[existing] = true
             handleSettled[h] = false
             return h
         val safeFrom = SpringMath.isFiniteF32(fromVal) ? fromVal : safeTarget
-        if SpringMath.isAtRest(safeFrom, 0.0f, safeTarget, valueEpsilon, velocityEpsilon):
+        if SpringMath.isAtRest(safeFrom, 0.0f, safeTarget, vEps, velE):
             val reused = tryReuseSettledHandle(nodeId, slotKey, safeTarget)
             if reused >= 0:
                 return reused
@@ -282,6 +458,9 @@ class SpringBank:
         targets[idx] = safeTarget
         stiffnesses[idx] = stiffness
         dampings[idx] = damping
+        valueEpsArr[idx] = vEps
+        velEpsArr[idx] = velE
+        slotVisible[idx] = true
         nodeIds[idx] = nodeId
         slotKeys[idx] = slotKey
         handles[idx] = h
@@ -291,6 +470,7 @@ class SpringBank:
         activeCount = idx + 1
         return h
 
+    # Guards against accidental mid-flight value resets: preserves live value when slot is already active.
     fn animateWithVelocity(nodeId: i32, slotKey: i32, fromVal: f32, initialVelocity: f32, target: f32, stiffness: f32, damping: f32) -> i32:
         val safeTarget = SpringMath.isFiniteF32(target) ? target : 0.0f
         val safeFrom = SpringMath.isFiniteF32(fromVal) ? fromVal : safeTarget
@@ -298,7 +478,36 @@ class SpringBank:
         val existing = findActiveSlot(nodeId, slotKey)
         if existing >= 0:
             val h = handles[existing]
-            if SpringMath.isAtRest(safeFrom, safeVel, safeTarget, valueEpsilon, velocityEpsilon):
+            val curVal = values[existing]
+            val nextVel = safeVel != 0.0f ? safeVel : velocities[existing]
+            val vEps = valueEpsArr[existing] > 0.0f ? valueEpsArr[existing] : valueEpsilon
+            val velE = velEpsArr[existing] > 0.0f ? velEpsArr[existing] : velocityEpsilon
+            if SpringMath.isAtRest(curVal, nextVel, safeTarget, vEps, velE):
+                handleLastValue[h] = safeTarget
+                handleSettled[h] = true
+                recordReuse(nodeId, slotKey, h)
+                removeSlotAt(existing)
+                return h
+            velocities[existing] = nextVel
+            targets[existing] = safeTarget
+            stiffnesses[existing] = stiffness
+            dampings[existing] = damping
+            slotVisible[existing] = true
+            handleLastValue[h] = curVal
+            handleSettled[h] = false
+            return h
+        return restartWithVelocity(nodeId, slotKey, safeFrom, safeVel, safeTarget, stiffness, damping)
+
+    fn restartWithVelocity(nodeId: i32, slotKey: i32, fromVal: f32, initialVelocity: f32, target: f32, stiffness: f32, damping: f32) -> i32:
+        val safeTarget = SpringMath.isFiniteF32(target) ? target : 0.0f
+        val safeFrom = SpringMath.isFiniteF32(fromVal) ? fromVal : safeTarget
+        val safeVel = SpringMath.isFiniteF32(initialVelocity) ? initialVelocity : 0.0f
+        val existing = findActiveSlot(nodeId, slotKey)
+        if existing >= 0:
+            val h = handles[existing]
+            val vEps = valueEpsArr[existing] > 0.0f ? valueEpsArr[existing] : valueEpsilon
+            val velE = velEpsArr[existing] > 0.0f ? velEpsArr[existing] : velocityEpsilon
+            if SpringMath.isAtRest(safeFrom, safeVel, safeTarget, vEps, velE):
                 handleLastValue[h] = safeTarget
                 handleSettled[h] = true
                 recordReuse(nodeId, slotKey, h)
@@ -309,6 +518,7 @@ class SpringBank:
             targets[existing] = safeTarget
             stiffnesses[existing] = stiffness
             dampings[existing] = damping
+            slotVisible[existing] = true
             handleLastValue[h] = safeFrom
             handleSettled[h] = false
             return h
@@ -334,6 +544,9 @@ class SpringBank:
         targets[idx] = safeTarget
         stiffnesses[idx] = stiffness
         dampings[idx] = damping
+        valueEpsArr[idx] = valueEpsilon
+        velEpsArr[idx] = velocityEpsilon
+        slotVisible[idx] = true
         nodeIds[idx] = nodeId
         slotKeys[idx] = slotKey
         handles[idx] = h
@@ -342,6 +555,17 @@ class SpringBank:
         handleSettled[h] = false
         activeCount = idx + 1
         return h
+
+    fn snapTo(handle: i32, value: f32):
+        val safeVal = SpringMath.isFiniteF32(value) ? value : 0.0f
+        if handle < 0 || handle >= handleToSlot.length:
+            return
+        val slot = handleToSlot[handle]
+        handleLastValue[handle] = safeVal
+        handleSettled[handle] = true
+        if slot >= 0 && slot < activeCount:
+            recordReuse(nodeIds[slot], slotKeys[slot], handle)
+            removeSlotAt(slot)
 
     fn snapTo(nodeId: i32, slotKey: i32, value: f32):
         val safeVal = SpringMath.isFiniteF32(value) ? value : 0.0f
@@ -352,6 +576,10 @@ class SpringBank:
             handleSettled[h] = true
             recordReuse(nodeId, slotKey, h)
             removeSlotAt(existing)
+
+    fn setSlotVisible(idx: i32, visible: bool):
+        if idx >= 0 && idx < activeCount:
+            slotVisible[idx] = visible
 
     fn removeSlotAt(idx: i32):
         val removedHandle = handles[idx]
@@ -365,6 +593,9 @@ class SpringBank:
             targets[idx] = targets[last]
             stiffnesses[idx] = stiffnesses[last]
             dampings[idx] = dampings[last]
+            valueEpsArr[idx] = valueEpsArr[last]
+            velEpsArr[idx] = velEpsArr[last]
+            slotVisible[idx] = slotVisible[last]
             nodeIds[idx] = nodeIds[last]
             slotKeys[idx] = slotKeys[last]
             handles[idx] = movedHandle
@@ -400,28 +631,69 @@ class SpringBank:
         return fallback
 
     fn tickAll(dtSec: f32) -> bool:
+        return tickAllScaled(dtSec, 1.0f)
+
+    fn tickAllScaled(dtSec: f32, durationScale: f32) -> bool:
+        lastMovedCount = 0
         if activeCount == 0:
             return false
-        # Clamp dt to prevent huge simulation jumps after app backgrounding or NaN frames
-        val clampedDt: f32 = (!SpringMath.isFiniteF32(dtSec) || !(dtSec > 0.0f)) ? 0.0f : (dtSec > 0.1f ? 0.1f : dtSec)
-        if clampedDt == 0.0f:
-            return activeCount > 0
-        var i = 0
-        while i < activeCount:
-            val target = targets[i]
-            val next = SpringMath.stepSeconds(values[i], velocities[i], target, stiffnesses[i], dampings[i], clampedDt)
-            val h = handles[i]
-            if SpringMath.isAtRest(next.value, next.velocity, target, valueEpsilon, velocityEpsilon):
+        # When system animations are disabled (scale == 0), snap all active springs straight to target!
+        if !SpringMath.isFiniteF32(durationScale) || durationScale <= 0.0f:
+            while activeCount > 0:
+                val i = activeCount - 1
+                val target = targets[i]
+                val h = handles[i]
+                val nid = nodeIds[i]
                 handleLastValue[h] = target
                 handleSettled[h] = true
-                recordReuse(nodeIds[i], slotKeys[i], h)
+                if lastMovedCount < lastMovedNodeIds.length:
+                    lastMovedNodeIds[lastMovedCount] = nid
+                    lastMovedCount = lastMovedCount + 1
+                recordReuse(nid, slotKeys[i], h)
+                removeSlotAt(i)
+            return false
+        # Match FrameClock dt cap (0.05s) and scale by system durationScale.
+        val rawDt: f32 = (!SpringMath.isFiniteF32(dtSec) || !(dtSec > 0.0f)) ? 0.0f : (dtSec > 0.05f ? 0.05f : dtSec)
+        val clampedDt = rawDt / durationScale
+        if clampedDt <= 0.0f:
+            var visPending = false
+            for k in 0..activeCount:
+                if slotVisible[k]:
+                    visPending = true
+                    break
+            return visPending
+        var i = 0
+        var anyVisibleActive = false
+        while i < activeCount:
+            if !slotVisible[i]:
+                i = i + 1
+                continue
+            val prev = values[i]
+            val target = targets[i]
+            val vEps = valueEpsArr[i] > 0.0f ? valueEpsArr[i] : valueEpsilon
+            val velE = velEpsArr[i] > 0.0f ? velEpsArr[i] : velocityEpsilon
+            val next = SpringMath.stepSeconds(prev, velocities[i], target, stiffnesses[i], dampings[i], clampedDt)
+            val h = handles[i]
+            val nid = nodeIds[i]
+            if SpringMath.isAtRest(next.value, next.velocity, target, vEps, velE):
+                handleLastValue[h] = target
+                handleSettled[h] = true
+                if lastMovedCount < lastMovedNodeIds.length:
+                    lastMovedNodeIds[lastMovedCount] = nid
+                    lastMovedCount = lastMovedCount + 1
+                recordReuse(nid, slotKeys[i], h)
                 removeSlotAt(i)
             else:
+                if next.value != prev:
+                    if lastMovedCount < lastMovedNodeIds.length:
+                        lastMovedNodeIds[lastMovedCount] = nid
+                        lastMovedCount = lastMovedCount + 1
                 values[i] = next.value
                 velocities[i] = next.velocity
                 handleLastValue[h] = next.value
+                anyVisibleActive = true
                 i = i + 1
-        return activeCount > 0
+        return anyVisibleActive
 
     fn getActiveNodeId(index: i32) -> i32:
         if index < 0 || index >= activeCount:
@@ -463,3 +735,152 @@ class SpringBank:
             handleSettled[i] = true
         for i in 0..256:
             reuseHandles[i] = -1
+        lastMovedCount = 0
+
+@kora_state
+class SpringVec2:
+    var x: f32 = 0.0f
+    var y: f32 = 0.0f
+    var vx: f32 = 0.0f
+    var vy: f32 = 0.0f
+    var tx: f32 = 0.0f
+    var ty: f32 = 0.0f
+    var stiffness: f32 = 380.0f
+    var dampingRatio: f32 = 0.8f
+    var valueEps: f32 = 1.0f
+    var velEps: f32 = 0.01f
+    var active: bool = false
+
+    init(x: f32 = 0.0f, y: f32 = 0.0f, stiffness: f32 = 380.0f, dampingRatio: f32 = 0.8f):
+        self.x = x
+        self.y = y
+        self.tx = x
+        self.ty = y
+        self.stiffness = stiffness
+        self.dampingRatio = dampingRatio
+
+    fn setThreshold(vEps: f32, velocityEps: f32) -> void:
+        valueEps = vEps > 0.0f ? vEps : SpringMath.VALUE_EPSILON
+        velEps = velocityEps > 0.0f ? velocityEps : SpringMath.VELOCITY_EPSILON
+
+    fn snapTo(nx: f32, ny: f32) -> void:
+        x = nx
+        y = ny
+        tx = nx
+        ty = ny
+        vx = 0.0f
+        vy = 0.0f
+        active = false
+
+    fn setTarget(nx: f32, ny: f32) -> void:
+        tx = nx
+        ty = ny
+        active = !(SpringMath.isAtRest(x, vx, tx, valueEps, velEps) && SpringMath.isAtRest(y, vy, ty, valueEps, velEps))
+
+    fn step(dtSec: f32, durationScale: f32 = 1.0f) -> bool:
+        if !active:
+            return false
+        if !SpringMath.isFiniteF32(durationScale) || durationScale <= 0.0f:
+            snapTo(tx, ty)
+            return false
+        val rawDt = (!SpringMath.isFiniteF32(dtSec) || !(dtSec > 0.0f)) ? 0.0f : (dtSec > 0.05f ? 0.05f : dtSec)
+        val dt = rawDt / durationScale
+        if dt <= 0.0f:
+            return true
+        val sx = SpringMath.stepSeconds(x, vx, tx, stiffness, dampingRatio, dt)
+        val sy = SpringMath.stepSeconds(y, vy, ty, stiffness, dampingRatio, dt)
+        val rx = SpringMath.isAtRest(sx.value, sx.velocity, tx, valueEps, velEps)
+        val ry = SpringMath.isAtRest(sy.value, sy.velocity, ty, valueEps, velEps)
+        x = rx ? tx : sx.value
+        vx = rx ? 0.0f : sx.velocity
+        y = ry ? ty : sy.value
+        vy = ry ? 0.0f : sy.velocity
+        active = !(rx && ry)
+        return active
+
+@kora_state
+class SpringVec4:
+    var x: f32 = 0.0f
+    var y: f32 = 0.0f
+    var z: f32 = 0.0f
+    var w: f32 = 0.0f
+    var vx: f32 = 0.0f
+    var vy: f32 = 0.0f
+    var vz: f32 = 0.0f
+    var vw: f32 = 0.0f
+    var tx: f32 = 0.0f
+    var ty: f32 = 0.0f
+    var tz: f32 = 0.0f
+    var tw: f32 = 0.0f
+    var stiffness: f32 = 380.0f
+    var dampingRatio: f32 = 0.8f
+    var valueEps: f32 = 1.0f
+    var velEps: f32 = 0.01f
+    var active: bool = false
+
+    init(x: f32 = 0.0f, y: f32 = 0.0f, z: f32 = 0.0f, w: f32 = 0.0f, stiffness: f32 = 380.0f, dampingRatio: f32 = 0.8f):
+        self.x = x
+        self.y = y
+        self.z = z
+        self.w = w
+        self.tx = x
+        self.ty = y
+        self.tz = z
+        self.tw = w
+        self.stiffness = stiffness
+        self.dampingRatio = dampingRatio
+
+    fn setThreshold(vEps: f32, velocityEps: f32) -> void:
+        valueEps = vEps > 0.0f ? vEps : SpringMath.VALUE_EPSILON
+        velEps = velocityEps > 0.0f ? velocityEps : SpringMath.VELOCITY_EPSILON
+
+    fn snapTo(nx: f32, ny: f32, nz: f32, nw: f32) -> void:
+        x = nx
+        y = ny
+        z = nz
+        w = nw
+        tx = nx
+        ty = ny
+        tz = nz
+        tw = nw
+        vx = 0.0f
+        vy = 0.0f
+        vz = 0.0f
+        vw = 0.0f
+        active = false
+
+    fn setTarget(nx: f32, ny: f32, nz: f32, nw: f32) -> void:
+        tx = nx
+        ty = ny
+        tz = nz
+        tw = nw
+        active = !(SpringMath.isAtRest(x, vx, tx, valueEps, velEps) && SpringMath.isAtRest(y, vy, ty, valueEps, velEps) && SpringMath.isAtRest(z, vz, tz, valueEps, velEps) && SpringMath.isAtRest(w, vw, tw, valueEps, velEps))
+
+    fn step(dtSec: f32, durationScale: f32 = 1.0f) -> bool:
+        if !active:
+            return false
+        if !SpringMath.isFiniteF32(durationScale) || durationScale <= 0.0f:
+            snapTo(tx, ty, tz, tw)
+            return false
+        val rawDt = (!SpringMath.isFiniteF32(dtSec) || !(dtSec > 0.0f)) ? 0.0f : (dtSec > 0.05f ? 0.05f : dtSec)
+        val dt = rawDt / durationScale
+        if dt <= 0.0f:
+            return true
+        val sx = SpringMath.stepSeconds(x, vx, tx, stiffness, dampingRatio, dt)
+        val sy = SpringMath.stepSeconds(y, vy, ty, stiffness, dampingRatio, dt)
+        val sz = SpringMath.stepSeconds(z, vz, tz, stiffness, dampingRatio, dt)
+        val sw = SpringMath.stepSeconds(w, vw, tw, stiffness, dampingRatio, dt)
+        val rx = SpringMath.isAtRest(sx.value, sx.velocity, tx, valueEps, velEps)
+        val ry = SpringMath.isAtRest(sy.value, sy.velocity, ty, valueEps, velEps)
+        val rz = SpringMath.isAtRest(sz.value, sz.velocity, tz, valueEps, velEps)
+        val rw = SpringMath.isAtRest(sw.value, sw.velocity, tw, valueEps, velEps)
+        x = rx ? tx : sx.value
+        vx = rx ? 0.0f : sx.velocity
+        y = ry ? ty : sy.value
+        vy = ry ? 0.0f : sy.velocity
+        z = rz ? tz : sz.value
+        vz = rz ? 0.0f : sz.velocity
+        w = rw ? tw : sw.value
+        vw = rw ? 0.0f : sw.velocity
+        active = !(rx && ry && rz && rw)
+        return active

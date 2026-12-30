@@ -61,7 +61,7 @@ value struct ColorArgb:
 
     static fn withAlphaByte(color: i32, alphaByte: i32) -> i32 = ((clampByte(alphaByte) << 24) | (color & 0x00FFFFFF))
 
-    static fn lerpColor(a: i32, b: i32, t: f32) -> i32:
+    static fn lerpSrgb(a: i32, b: i32, t: f32) -> i32:
         val f = t < 0.0f ? 0.0f : (t > 1.0f ? 1.0f : t)
         val inv = 1.0f - f
         val aa = ((a >>> 24) & 0xFF) as f32
@@ -77,6 +77,83 @@ value struct ColorArgb:
         val og = Math.round(((ag * inv) + (bg * f)) as f64) as i32
         val ob = Math.round(((ab * inv) + (bb * f)) as f64) as i32
         return packArgb(oa, orv, og, ob)
+
+    static fn encodeSrgbChannel(lin: f64) -> i32:
+        val c = lin <= 0.0 ? 0.0 : (lin >= 1.0 ? 1.0 : lin)
+        val srgb = c <= 0.0031308 ? (c * 12.92) : ((1.055 * Math.pow(c, 1.0 / 2.4)) - 0.055)
+        return clampByte(Math.round(srgb * 255.0) as i32)
+
+    # Exact Oklab interpolation matching Compose ColorVectorConverter.kt + Oklab.kt:
+    # sRGB -> linear sRGB -> LMS -> cbrt -> Oklab lerp -> clamp -> inverse -> sRGB.
+    static fn lerpOklab(a: i32, b: i32, t: f32) -> i32:
+        if (t - t) != 0.0f || t <= 0.0f:
+            return a
+        if t >= 1.0f || a == b:
+            return b
+        val f = t as f64
+        val inv = 1.0 - f
+
+        val aa = (((a >>> 24) & 0xFF) as f64) / 255.0
+        val ar = linearizeChannel((a >>> 16) & 0xFF)
+        val ag = linearizeChannel((a >>> 8) & 0xFF)
+        val ab = linearizeChannel(a & 0xFF)
+        val al = Math.cbrt((0.4122214708 * ar) + (0.5363325363 * ag) + (0.0514459929 * ab))
+        val am = Math.cbrt((0.2119034982 * ar) + (0.6806995451 * ag) + (0.1073969566 * ab))
+        val as_ = Math.cbrt((0.0883024619 * ar) + (0.2817188376 * ag) + (0.6299787005 * ab))
+        val aL = (0.2104542553 * al) + (0.7936177850 * am) - (0.0040720468 * as_)
+        val aA = (1.9779984951 * al) - (2.4285922050 * am) + (0.4505937099 * as_)
+        val aB = (0.0259040371 * al) + (0.7827717662 * am) - (0.8086757660 * as_)
+
+        val ba = (((b >>> 24) & 0xFF) as f64) / 255.0
+        val br = linearizeChannel((b >>> 16) & 0xFF)
+        val bg = linearizeChannel((b >>> 8) & 0xFF)
+        val bb = linearizeChannel(b & 0xFF)
+        val bl = Math.cbrt((0.4122214708 * br) + (0.5363325363 * bg) + (0.0514459929 * bb))
+        val bm = Math.cbrt((0.2119034982 * br) + (0.6806995451 * bg) + (0.1073969566 * bb))
+        val bs = Math.cbrt((0.0883024619 * br) + (0.2817188376 * bg) + (0.6299787005 * bb))
+        val bL = (0.2104542553 * bl) + (0.7936177850 * bm) - (0.0040720468 * bs)
+        val bA = (1.9779984951 * bl) - (2.4285922050 * bm) + (0.4505937099 * bs)
+        val bB = (0.0259040371 * bl) + (0.7827717662 * bm) - (0.8086757660 * bs)
+
+        var oL = (aL * inv) + (bL * f)
+        var oA = (aA * inv) + (bA * f)
+        var oB = (aB * inv) + (bB * f)
+        var outAlpha = (aa * inv) + (ba * f)
+        if oL < 0.0:
+            oL = 0.0
+        elif oL > 1.0:
+            oL = 1.0
+        if oA < -0.5:
+            oA = -0.5
+        elif oA > 0.5:
+            oA = 0.5
+        if oB < -0.5:
+            oB = -0.5
+        elif oB > 0.5:
+            oB = 0.5
+        if outAlpha < 0.0:
+            outAlpha = 0.0
+        elif outAlpha > 1.0:
+            outAlpha = 1.0
+
+        val l_ = oL + (0.3963377774 * oA) + (0.2158037573 * oB)
+        val m_ = oL - (0.1055613458 * oA) - (0.0638541728 * oB)
+        val s_ = oL - (0.0894841775 * oA) - (1.2914855480 * oB)
+        val l = l_ * l_ * l_
+        val m = m_ * m_ * m_
+        val s = s_ * s_ * s_
+
+        val linR = (4.0767416621 * l) - (3.3077115913 * m) + (0.2309699292 * s)
+        val linG = (-1.2684380046 * l) + (2.6097574011 * m) - (0.3413193965 * s)
+        val linB = (-0.0041960863 * l) - (0.7034186147 * m) + (1.7076147010 * s)
+
+        val oa = clampByte(Math.round(outAlpha * 255.0) as i32)
+        val orv = encodeSrgbChannel(linR)
+        val og = encodeSrgbChannel(linG)
+        val ob = encodeSrgbChannel(linB)
+        return packArgb(oa, orv, og, ob)
+
+    static fn lerpColor(a: i32, b: i32, t: f32) -> i32 = lerpOklab(a, b, t)
 
     static fn compositeOver(fg: i32, bg: i32) -> i32:
         val fa = (((fg >>> 24) & 0xFF) as f32) / 255.0f

@@ -27,12 +27,19 @@ class RippleState:
     var hoverAmount: f32 = 0.0f
     var focusAmount: f32 = 0.0f
     var dragAmount: f32 = 0.0f
+    var hovered: bool = false
+    var focused: bool = false
+    var dragged: bool = false
+    var radiusDp: f32 = -1.0f
+    var lastW: f32 = 0.0f
+    var lastH: f32 = 0.0f
+    var lastDensity: f32 = 1.0f
     var paint: Paint = null
     var cachedClipPath: Path = null
     var cachedClipW: f32 = -1.0f
     var cachedClipH: f32 = -1.0f
     var cachedClipR: f32 = -1.0f
-    var useSparkle: bool = true
+    var useSparkle: bool = false
 
     static var sharedPaint: Paint = null
     static var sharedSparkleShader: Object = null
@@ -43,6 +50,9 @@ class RippleState:
     static const FADE_IN_MS: f32 = 75.0f
     static const RADIUS_MS: f32 = 225.0f
     static const FADE_OUT_MS: f32 = 150.0f
+    static const HOVER_MS: f32 = 15.0f
+    static const FOCUS_MS: f32 = 45.0f
+    static const DRAG_MS: f32 = 150.0f
     static const EXTRA_BOUNDED_DP: f32 = 10.0f
 
     static const STATE_LAYER_HOVER: f32 = 0.08f
@@ -97,9 +107,44 @@ class RippleState:
         val halfDiag = (Math.hypot(w as f64, h as f64) * 0.5) as f32
         return bounded ? (halfDiag + (EXTRA_BOUNDED_DP * density)) : halfDiag
 
+    static fn resolveEndRadius(w: f32, h: f32, bounded: bool, density: f32, radiusDp: f32) -> f32:
+        val safeDensity = density > 0.0f ? density : 1.0f
+        if !bounded && radiusDp > 0.0f:
+            return radiusDp * safeDensity
+        return endRadius(w, h, bounded, safeDensity)
+
+    fn setRadiusDp(dp: f32) -> void:
+        radiusDp = dp
+
+    fn targetRadius(w: f32, h: f32, density: f32) -> f32:
+        return RippleState.resolveEndRadius(w, h, bounded, density, radiusDp)
+
+    fn setHovered(on: bool) -> void:
+        hovered = on
+
+    fn setFocused(on: bool) -> void:
+        focused = on
+
+    fn setDragged(on: bool) -> void:
+        dragged = on
+
+    static fn stepAmount(cur: f32, target: f32, dtMs: f32, durMs: f32) -> f32:
+        if cur == target:
+            return cur
+        val stepVal = dtMs / durMs
+        if cur < target:
+            val next = cur + stepVal
+            return next >= target ? target : next
+        val next = cur - stepVal
+        return next <= target ? target : next
+
     fn press(x: f32, y: f32) -> void:
-        originX = x
-        originY = y
+        if !bounded && lastW > 0.0f && lastH > 0.0f:
+            originX = lastW * 0.5f
+            originY = lastH * 0.5f
+        else:
+            originX = x
+            originY = y
         elapsedMs = 0.0f
         releaseElapsedMs = 0.0f
         active = true
@@ -107,6 +152,14 @@ class RippleState:
         alpha = 0.0f
         radiusPercent = 0.0f
         centerPercent = 0.0f
+
+    fn pressIn(x: f32, y: f32, w: f32, h: f32) -> void:
+        lastW = w
+        lastH = h
+        if !bounded:
+            press(w * 0.5f, h * 0.5f)
+        else:
+            press(x, y)
 
     fn release() -> void:
         if active && !releasing:
@@ -120,11 +173,24 @@ class RippleState:
         release()
 
     fn step(dtSec: f32) -> bool:
-        if !active:
+        val targetH = hovered ? 1.0f : 0.0f
+        val targetF = focused ? 1.0f : 0.0f
+        val targetD = dragged ? 1.0f : 0.0f
+        val stateAnimating = hoverAmount != targetH || focusAmount != targetF || dragAmount != targetD
+        if !active && !stateAnimating:
             return false
         if (dtSec - dtSec) != 0.0f || !(dtSec > 0.0f):
             return true
         val dtMs = dtSec * 1000.0f
+        if hoverAmount != targetH:
+            hoverAmount = RippleState.stepAmount(hoverAmount, targetH, dtMs, HOVER_MS)
+        if focusAmount != targetF:
+            focusAmount = RippleState.stepAmount(focusAmount, targetF, dtMs, FOCUS_MS)
+        if dragAmount != targetD:
+            dragAmount = RippleState.stepAmount(dragAmount, targetD, dtMs, DRAG_MS)
+        val stillState = hoverAmount != targetH || focusAmount != targetF || dragAmount != targetD
+        if !active:
+            return stillState
         elapsedMs += dtMs
         val radT = elapsedMs / RADIUS_MS
         val clampedRadT = radT > 1.0f ? 1.0f : radT
@@ -140,7 +206,7 @@ class RippleState:
             alpha = 0.0f
             active = false
             releasing = false
-            return false
+            return stillState
         val rem = 1.0f - outT
         alpha = rem < 0.0f ? 0.0f : (rem > 1.0f ? 1.0f : rem)
         return true
@@ -217,6 +283,13 @@ class RippleState:
                     return false
         return false
 
+    fn stateLayerAlpha() -> f32:
+        val hA = hoverAmount * STATE_LAYER_HOVER
+        val fA = focusAmount * STATE_LAYER_FOCUS
+        val dA = dragAmount * STATE_LAYER_DRAG
+        val m1 = hA >= fA ? hA : fA
+        return m1 >= dA ? m1 : dA
+
     fn stateLayerAlpha(hovered: bool, focused: bool, dragged: bool) -> f32:
         if dragged:
             return STATE_LAYER_DRAG
@@ -227,12 +300,24 @@ class RippleState:
         return 0.0f
 
     fn drawStateLayer(canvas: Canvas, w: f32, h: f32, color: i32, layerAlpha: f32, clipPath: Path) -> void:
+        drawStateLayer(canvas, w, h, lastDensity, color, layerAlpha, clipPath)
+
+    fn drawStateLayer(canvas: Canvas, w: f32, h: f32, density: f32, color: i32, layerAlpha: f32, clipPath: Path) -> void:
         if canvas == null || layerAlpha <= 0.001f || w <= 0.0f || h <= 0.0f:
             return
+        lastW = w
+        lastH = h
+        if density > 0.0f:
+            lastDensity = density
         val p = paint != null ? paint : RippleState.ensurePaint()
         val noShader: Shader = null
         p.setShader(noShader)
         p.setColor(ColorArgb.withAlpha(color, (((ColorArgb.alphaOf(color) as f32) / 255.0f) * layerAlpha)))
+        if !bounded:
+            val r = targetRadius(w, h, lastDensity)
+            if r > 0.0f:
+                canvas.drawCircle(w * 0.5f, h * 0.5f, r, p)
+            return
         val saveCount = canvas.save()
         if clipPath != null:
             canvas.clipPath(clipPath)
@@ -242,15 +327,21 @@ class RippleState:
         canvas.restoreToCount(saveCount)
 
     fn draw(canvas: Canvas, w: f32, h: f32, density: f32, color: i32, clipPath: Path) -> void:
-        if canvas == null || !active || alpha <= 0.001f || w <= 0.0f || h <= 0.0f:
+        if canvas == null || w <= 0.0f || h <= 0.0f:
+            return
+        lastW = w
+        lastH = h
+        if density > 0.0f:
+            lastDensity = density
+        if !active || alpha <= 0.001f:
             return
         val r0 = startRadius(w, h)
-        val r1 = endRadius(w, h, bounded, density)
+        val r1 = targetRadius(w, h, lastDensity)
         val r = r0 + ((r1 - r0) * radiusPercent)
         if !(r > 0.0f):
             return
-        val cx = originX + (((w * 0.5f) - originX) * centerPercent)
-        val cy = originY + (((h * 0.5f) - originY) * centerPercent)
+        val cx = bounded ? (originX + (((w * 0.5f) - originX) * centerPercent)) : (w * 0.5f)
+        val cy = bounded ? (originY + (((h * 0.5f) - originY) * centerPercent)) : (h * 0.5f)
         val baseA = ((ColorArgb.alphaOf(color) as f32) / 255.0f) * STATE_LAYER_PRESS * alpha
         if baseA <= 0.001f:
             return
@@ -262,7 +353,7 @@ class RippleState:
             else:
                 canvas.clipRect(0.0f, 0.0f, w, h)
         var drewShader = false
-        if Build.VERSION.SDK_INT >= 33:
+        if useSparkle && Build.VERSION.SDK_INT >= 33:
             val sh = self.ensureShader()
             if sh != null:
                 drewShader = RippleState.drawWithSparkleShader(sh, p, canvas, w, h, bounded, cx, cy, r, r1, baseA, elapsedMs, color)

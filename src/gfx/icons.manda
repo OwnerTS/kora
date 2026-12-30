@@ -18,7 +18,10 @@ object KoraIcons:
     static var validPack: bool = false
     static var pathCache: IntObjMap = null
     static var drawPaint: Paint = null
+    static var fontPaint: Paint = null
     static var emptyPath: Path = null
+    static var useSymbolFontWhenLoaded: bool = true
+    static var symbolGlyphMap: IntObjMap = null
 
     static const COORD_SCALE: f32 = 1.0f / 2400.0f
 
@@ -130,9 +133,42 @@ object KoraIcons:
         pathCache.put(key, decoded)
         return decoded
 
+    static fn isAutoMirrored(symbolId: i32) -> bool:
+        when symbolId:
+            Symbol.MENU_OPEN, Symbol.ARROW_BACK, Symbol.ARROW_FORWARD, Symbol.CHEVRON_LEFT, Symbol.CHEVRON_RIGHT, Symbol.OPEN_IN_NEW, Symbol.UNDO, Symbol.REDO, Symbol.SEND, Symbol.LOGOUT, Symbol.SORT, Symbol.HELP, Symbol.FORMAT_LIST_BULLETED, Symbol.SKIP_NEXT, Symbol.SKIP_PREVIOUS -> return true
+            else -> return false
+
+    static fn registerSymbolGlyph(symbolId: i32, glyph: String) -> void:
+        if symbolId < 0 || glyph == null:
+            return
+        if symbolGlyphMap == null:
+            symbolGlyphMap = IntObjMap(64)
+        symbolGlyphMap.put(symbolId, glyph)
+
+    static fn setUseSymbolFont(enabled: bool) -> void:
+        useSymbolFontWhenLoaded = enabled
+
     static fn draw(canvas: Canvas, symbolId: i32, filled: bool, cx: f32, cy: f32, sizePx: f32, color: i32) -> void:
+        draw(canvas, symbolId, filled, cx, cy, sizePx, color, false)
+
+    static fn draw(canvas: Canvas, symbolId: i32, filled: bool, cx: f32, cy: f32, sizePx: f32, color: i32, isRtl: bool) -> void:
         if canvas == null || !(sizePx > 0.0f) || (sizePx - sizePx) != 0.0f || symbolId < 0:
             return
+        val mirror = isRtl && isAutoMirrored(symbolId)
+        if useSymbolFontWhenLoaded && MaterialSymbolFont.isAvailable() && symbolGlyphMap != null:
+            val glyph = symbolGlyphMap.get(symbolId) as? String
+            if glyph != null && glyph.length() > 0:
+                if fontPaint == null:
+                    fontPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+                if MaterialSymbolFont.configurePaint(fontPaint, sizePx, color, filled, 400, 0):
+                    val scF = canvas.save()
+                    if mirror:
+                        canvas.scale(-1.0f, 1.0f, cx, cy)
+                    val fm = fontPaint.getFontMetrics()
+                    val baselineY = cy - ((fm.ascent + fm.descent) * 0.5f)
+                    canvas.drawText(glyph, cx, baselineY, fontPaint)
+                    canvas.restoreToCount(scF)
+                    return
         ensureHeader()
         if !validPack || symbolId >= iconCount:
             return
@@ -141,6 +177,8 @@ object KoraIcons:
             return
         drawPaint.setColor(color)
         val sc = canvas.save()
+        if mirror:
+            canvas.scale(-1.0f, 1.0f, cx, cy)
         canvas.translate(cx - (sizePx * 0.5f), cy - (sizePx * 0.5f))
         canvas.scale(sizePx, sizePx)
         canvas.drawPath(src, drawPaint)

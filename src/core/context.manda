@@ -17,6 +17,9 @@ import:
 
 class KoraContext:
     static volatile var activeCtx: KoraContext = null
+    static val activeLock: Object = Object()
+    static val activeMountStack: ArrayList = ArrayList()
+    static volatile var pendingInitialColors: ColorScheme = null
 
     var androidContext: Context = null
     var pool: NodePool = NodePool()
@@ -49,7 +52,13 @@ class KoraContext:
                 if cfg != null:
                     fontScale = cfg.fontScale > 0.0f ? cfg.fontScale : 1.0f
                     dark = ((cfg.uiMode & Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES)
-        colors = dark ? ColorScheme.darkBaseline() : ColorScheme.lightBaseline()
+        val initialColors = pendingInitialColors
+        if initialColors != null:
+            pendingInitialColors = null
+            colors = initialColors
+            dark = initialColors.isDark()
+        else:
+            colors = dark ? ColorScheme.darkBaseline() : ColorScheme.lightBaseline()
         typeScale = TypeScale.defaultScale()
         if androidCtx != null:
             KoraFonts.install(androidCtx, typeScale)
@@ -58,12 +67,53 @@ class KoraContext:
         pool.frameClockRef = frameClock
         pool.ctxRef = self
 
-    static fn active() -> KoraContext = activeCtx
+    static fn createWithColors(androidCtx: Context, initialColors: ColorScheme) -> KoraContext:
+        lock activeLock:
+            pendingInitialColors = initialColors
+            defer pendingInitialColors = null
+            return KoraContext(androidCtx)
+
+    static fn active() -> KoraContext:
+        val cur = activeCtx
+        if cur != null && cur.isDisposed:
+            return null
+        return cur
 
     static fn setActive(ctx: KoraContext) -> KoraContext:
-        val prev = activeCtx
-        activeCtx = ctx
-        return prev
+        lock activeLock:
+            val prev = activeCtx
+            activeCtx = (ctx != null && !ctx.isDisposed) ? ctx : null
+            return (prev != null && !prev.isDisposed) ? prev : null
+
+    static fn restoreActiveAfterMount(owner: KoraContext):
+        lock activeLock:
+            var removed = false
+            var i = activeMountStack.size() - 1
+            while i >= 0:
+                val entry = activeMountStack.get(i) as KoraContext
+                if entry == owner:
+                    activeMountStack.remove(i)
+                    removed = true
+                    break
+                i = i - 1
+            # Walk down stack to find top-most non-disposed mounted context
+            var top: KoraContext = null
+            var j = activeMountStack.size() - 1
+            while j >= 0:
+                val cand = activeMountStack.get(j) as KoraContext
+                if cand != null && !cand.isDisposed:
+                    top = cand
+                    break
+                activeMountStack.remove(j)
+                j = j - 1
+            if top != null:
+                activeCtx = top
+            elif removed:
+                val fallback = owner.prevActiveOnMount
+                activeCtx = (fallback != null && !fallback.isDisposed) ? fallback : null
+            elif activeCtx == owner:
+                val fallback = owner.prevActiveOnMount
+                activeCtx = (fallback != null && !fallback.isDisposed) ? fallback : null
 
     fn dp(v: f32) -> f32 = v * density
     fn sp(v: f32) -> f32 = v * density * fontScale
@@ -88,18 +138,23 @@ class KoraContext:
             pool.appendChild(p, id)
 
     fn beginMount(parentId: i32):
-        if mountDepth == 0:
-            prevActiveOnMount = activeCtx
-            activeCtx = self
-        mountDepth = mountDepth + 1
+        if isDisposed:
+            return
+        lock KoraContext.activeLock:
+            if mountDepth == 0:
+                val cur = KoraContext.activeCtx
+                prevActiveOnMount = (cur != null && !cur.isDisposed && cur != self) ? cur : null
+            KoraContext.activeMountStack.add(self)
+            KoraContext.activeCtx = self
+            mountDepth = mountDepth + 1
         pushParent(parentId)
 
     fn endMount():
         popParent()
         if mountDepth > 0:
             mountDepth = mountDepth - 1
+            KoraContext.restoreActiveAfterMount(self)
             if mountDepth == 0:
-                activeCtx = prevActiveOnMount
                 prevActiveOnMount = null
 
     fn markDirty(id: i32, mask: i32):
@@ -143,17 +198,39 @@ class KoraContext:
         notifyThemeChanged()
 
     fn onThemeChanged(cb: Runnable):
-        if cb != null && !isDisposed:
-            activeThemeListeners.add(cb)
+        if cb == null || isDisposed:
+            return
+        val n = activeThemeListeners.size()
+        for i in 0..n:
+            if activeThemeListeners.get(i) == cb:
+                return
+        activeThemeListeners.add(cb)
+
+    fn removeThemeListener(cb: Runnable):
+        if cb == null:
+            return
+        var i = activeThemeListeners.size() - 1
+        while i >= 0:
+            if activeThemeListeners.get(i) == cb:
+                activeThemeListeners.remove(i)
+            i = i - 1
 
     fn notifyThemeChanged():
         if isDisposed:
             return
         val n = activeThemeListeners.size()
-        for i in 0..n:
-            val r = activeThemeListeners.get(i) as Runnable
-            if r != null:
-                ErrorBoundary.runSafe(self, "theme_listener", r)
+        if n > 0:
+            val snap = [Object; n]
+            for i in 0..n:
+                snap[i] = activeThemeListeners.get(i)
+            for j in 0..n:
+                if isDisposed:
+                    return
+                val r = snap[j] as Runnable
+                if r != null:
+                    ErrorBoundary.runSafe(self, "theme_listener", r)
+        if isDisposed:
+            return
         if rootId >= 0:
             pool.markDirtySubtree(rootId, (NodePool.DF_DRAW | NodePool.DF_LAYER | NodePool.DF_CLIP))
         requestFrame()
@@ -173,7 +250,25 @@ class KoraContext:
         rootId = -1
         hostView = null
         androidContext = null
-        if activeCtx == self:
-            activeCtx = prevActiveOnMount
-        prevActiveOnMount = null
-        mountDepth = 0
+        lock KoraContext.activeLock:
+            var i = KoraContext.activeMountStack.size() - 1
+            while i >= 0:
+                if KoraContext.activeMountStack.get(i) == self:
+                    KoraContext.activeMountStack.remove(i)
+                i = i - 1
+            var top: KoraContext = null
+            var j = KoraContext.activeMountStack.size() - 1
+            while j >= 0:
+                val cand = KoraContext.activeMountStack.get(j) as KoraContext
+                if cand != null && !cand.isDisposed:
+                    top = cand
+                    break
+                KoraContext.activeMountStack.remove(j)
+                j = j - 1
+            if top != null:
+                KoraContext.activeCtx = top
+            elif KoraContext.activeCtx == self:
+                val fallback = prevActiveOnMount
+                KoraContext.activeCtx = (fallback != null && !fallback.isDisposed) ? fallback : null
+            prevActiveOnMount = null
+            mountDepth = 0

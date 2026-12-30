@@ -1,10 +1,13 @@
 package kora.catalog
 
 import:
-    android.graphics: Canvas, Paint, Path
+    android:
+        content.pm: ApplicationInfo, PackageManager
+        graphics: Canvas, Paint, Path
+        os.Bundle
     java:
         lang: Integer, Math, Runnable
-        util.ArrayList
+        util: ArrayList, Iterator, Set
     kora:
         core: HeightBounds, KoraContext, NodeDelegate, NodePool, Size2i, WidthBounds
         gfx: MaterialShapesLib, Symbol
@@ -67,7 +70,7 @@ class AlbumArtDelegate implements NodeDelegate:
         fillPaint.setColor(cs.primaryContainer)
         canvas.drawPath(outerPath, fillPaint)
         canvas.rotate(-angleDeg * 2.4f)
-        innerPaint.setColor(ColorArgb.lerpColor(cs.primary, cs.tertiary, 0.35f))
+        innerPaint.setColor(ColorArgb.lerpOklab(cs.primary, cs.tertiary, 0.35f))
         canvas.drawPath(innerPath, innerPaint)
         canvas.restore()
 
@@ -419,51 +422,51 @@ object ExamplesPage:
                     return 0
         return 0
 
-    static fn readKoraPluginMetrics(ctx: KoraContext) -> String:
+    static fn readKoraPluginStats(ctx: KoraContext) -> [i32]:
+        val totals = [0, 0, 0, 0, 0, 0, 0, 0]
         if ctx == null || ctx.androidContext == null:
-            return ""
+            return totals
         try:
             val actx = ctx.androidContext
-            val res = actx.getResources()
+            val pm = actx.getPackageManager()
             val pkg = actx.getPackageName()
-            if res == null || pkg == null:
-                return ""
-            val mods = [
-                "mainactivity",
-                "home_page",
-                "examples_page",
-                "motion_page",
-                "adaptive_page",
-                "component_detail_page",
-                "catalogcomponents",
-                "catalogbanner"
-            ]
-            var c = 0
-            var p = 0
-            var eb = 0
-            var st = 0
-            var d = 0
-            var m = 0
-            var h = 0
-            var found = 0
-            for i in 0..mods.length:
-                val rid = res.getIdentifier(f"kora_report_{mods[i]}", "string", pkg)
-                if rid != 0:
-                    val raw = res.getString(rid)
+            if pm == null || pkg == null:
+                return totals
+            val ai: ApplicationInfo = pm.getApplicationInfo(pkg, PackageManager.GET_META_DATA)
+            val meta: Bundle = ai != null ? ai.metaData : null
+            if meta == null:
+                return totals
+            val keys: Set = meta.keySet()
+            val it: Iterator = keys != null ? keys.iterator() : null
+            while it != null && it.hasNext():
+                val key = it.next() as? String
+                if key != null && key.startsWith("kora.module."):
+                    val raw = meta.getString(key)
                     if raw != null && raw.length() > 0:
-                        c += parseKoraCount(raw, "c")
-                        p += parseKoraCount(raw, "p")
-                        eb += parseKoraCount(raw, "eb")
-                        st += parseKoraCount(raw, "st")
-                        d += parseKoraCount(raw, "d")
-                        m += parseKoraCount(raw, "m")
-                        h += parseKoraCount(raw, "h")
-                        found += 1
-            if found == 0:
-                return ""
-            return f"{c} components · {p} previews · {eb} guards;{st} states · {d} draw · {m} measure · {h} hot hooks"
+                        totals[0] = totals[0] + parseKoraCount(raw, "c")
+                        totals[1] = totals[1] + parseKoraCount(raw, "p")
+                        totals[2] = totals[2] + parseKoraCount(raw, "eb")
+                        totals[3] = totals[3] + parseKoraCount(raw, "st")
+                        totals[4] = totals[4] + parseKoraCount(raw, "d")
+                        totals[5] = totals[5] + parseKoraCount(raw, "m")
+                        totals[6] = totals[6] + parseKoraCount(raw, "h")
+                        totals[7] = totals[7] + 1
         catch e:
+            pass
+        return totals
+
+    static fn readKoraPluginMetrics(ctx: KoraContext) -> String:
+        val totals = readKoraPluginStats(ctx)
+        if totals[7] == 0:
             return ""
+        val c = totals[0]
+        val p = totals[1]
+        val eb = totals[2]
+        val st = totals[3]
+        val d = totals[4]
+        val m = totals[5]
+        val h = totals[6]
+        return f"{c} components · {p} previews · {eb} guards;{st} states · {d} draw · {m} measure · {h} hot hooks"
 
     @kora_component
     static fn buildMessagesTab(ctx: KoraContext, state: ExamplesPageState) -> i32:

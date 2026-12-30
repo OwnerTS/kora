@@ -8,7 +8,7 @@ import:
     kora:
         core: BoundsConst, CornerRadii, ErrorBoundary, HeightBounds, KoraContext, KoraHostView, NodeDelegate, NodePool, SignalBool, Size2i, WidthBounds
         gfx: CornerMorphState, KoraIcons, MaterialShapesLib, RenderEffects, RippleState, ShapeMorph, Symbol
-        motion: DecayMath, SpringMath
+        motion: FlingController, SpringMath
         text.TextLayoutCache
         tokens: CardTokenVals, ColorArgb, ListTokenVals, ShapeTokenVals
 
@@ -144,6 +144,7 @@ class CardDelegate implements NodeDelegate:
     var shadowPaint: Paint = Paint(Paint.ANTI_ALIAS_FLAG)
     var drawRect: RectF = RectF()
     var clipPath: Path = Path()
+    var strokePath: Path = Path()
     var radiiArr: [f32] = [f32; 8]
     var elevDp: f32 = 0.0f
     var elevVel: f32 = 0.0f
@@ -152,12 +153,14 @@ class CardDelegate implements NodeDelegate:
     var lastOutlineH: i32 = -1
     var lastOutlineCorner: f32 = -1.0f
     var lastOutlineElev: f32 = -1.0f
+    var lastOutlineUniform: bool = true
     var lastPathW: f32 = -1.0f
     var lastPathH: f32 = -1.0f
     var lastPathTL: f32 = -1.0f
     var lastPathTR: f32 = -1.0f
     var lastPathBR: f32 = -1.0f
     var lastPathBL: f32 = -1.0f
+    var lastStrokeBw: f32 = -1.0f
 
     init(variant: i32, baseCornerDp: f32, morphOnPress: bool):
         self.variant = variant
@@ -224,16 +227,26 @@ class CardDelegate implements NodeDelegate:
                 ContainerMeasureUtil.layoutChild(ctx, child, cw > 0 ? cw : 0, ch > 0 ? ch : 0)
                 cursorY = cursorY + (ch as f32) + pool.marB[child] + g
             child = pool.nextSibling[child]
+        corners.syncScheme(ctx.motionScheme)
         val rn = pool.renderNodes.get(nid) as? RenderNode
         if rn != null:
-            val cPx = ctx.dp(corners.curTL)
-            val ePx = ctx.dp(elevDp)
-            if w != lastOutlineW || h != lastOutlineH || cPx != lastOutlineCorner || ePx != lastOutlineElev:
-                lastOutlineW = w
-                lastOutlineH = h
-                lastOutlineCorner = cPx
-                lastOutlineElev = ePx
+            syncElevatedOutline(ctx, rn, w, h)
+
+    fn syncElevatedOutline(ctx: KoraContext, rn: RenderNode, w: i32, h: i32):
+        val uniform = corners.curTL == corners.curTR && corners.curTR == corners.curBR && corners.curBR == corners.curBL
+        val cPx = ctx.dp(corners.curTL)
+        val ePx = ctx.dp(elevDp)
+        if w != lastOutlineW || h != lastOutlineH || cPx != lastOutlineCorner || ePx != lastOutlineElev || uniform != lastOutlineUniform:
+            lastOutlineW = w
+            lastOutlineH = h
+            lastOutlineCorner = cPx
+            lastOutlineElev = ePx
+            lastOutlineUniform = uniform
+            if uniform:
                 RenderEffects.configureElevation(rn, w, h, cPx, ePx, ctx.colors.scrim, true)
+            else:
+                rn.setClipToOutline(false)
+                rn.setElevation(ePx)
 
     override fn onDraw(ctx: KoraContext, nid: i32, canvas: Canvas, w: f32, h: f32) -> void:
         val colors = ctx.colors
@@ -249,8 +262,10 @@ class CardDelegate implements NodeDelegate:
         pool.cornerBR[nid] = br
         pool.cornerBL[nid] = bl
         pool.elevation[nid] = ctx.dp(elevDp)
+        val uniform = tl == tr && tr == br && br == bl
 
-        if w != lastPathW || h != lastPathH || tl != lastPathTL || tr != lastPathTR || br != lastPathBR || bl != lastPathBL:
+        val pathChanged = w != lastPathW || h != lastPathH || tl != lastPathTL || tr != lastPathTR || br != lastPathBR || bl != lastPathBL
+        if pathChanged:
             lastPathW = w
             lastPathH = h
             lastPathTL = tl
@@ -269,41 +284,54 @@ class CardDelegate implements NodeDelegate:
             drawRect.set(0.0f, 0.0f, w, h)
             clipPath.addRoundRect(drawRect, radiiArr, Path.Direction.CW)
 
-        # Fallback soft shadow for non-RenderNode elevated cards
-        if variant == 1 && elevDp > 0.1f && ((pool.flags[nid] & NodePool.NF_HAS_LAYER) == 0):
+        # Fallback soft shadow for non-RenderNode or non-uniform elevated cards
+        if variant == 1 && elevDp > 0.1f && (((pool.flags[nid] & NodePool.NF_HAS_LAYER) == 0) || !uniform):
             val offY = ctx.dp(elevDp * 0.9f)
             shadowPaint.setColor(ColorArgb.withAlpha(colors.scrim, colors.isDark() ? 0.34f : 0.11f))
-            drawRect.set(ctx.dp(0.5f), offY, w - ctx.dp(0.5f), h + offY)
-            canvas.drawRoundRect(drawRect, tl, tl, shadowPaint)
+            val scSh = canvas.save()
+            canvas.translate(ctx.dp(0.5f), offY)
+            canvas.drawPath(clipPath, shadowPaint)
+            canvas.restoreToCount(scSh)
 
         val bg = variant == 1 ? colors.surfaceContainerLow : (variant == 2 ? colors.surface : colors.surfaceContainer)
         bgPaint.setColor(bg)
         canvas.drawPath(clipPath, bgPaint)
 
-        # State layer + ripple
-        val stateCol = colors.onSurface
-        if pressed:
-            ripple.drawStateLayer(canvas, w, h, stateCol, RippleState.STATE_LAYER_PRESS * 0.6f, clipPath)
-        ripple.draw(canvas, w, h, d, stateCol, clipPath)
+        # Single bounded ripple strictly for clickable cards (no double-stacked state layer!)
+        if ctx.pool.getClick(nid) != null:
+            ripple.draw(canvas, w, h, d, colors.onSurface, clipPath)
 
-        # Outlined card border
+        # Outlined card border supporting non-uniform corners
         if variant == 2:
             val bw = ctx.dp(CardTokenVals.OutlinedOutlineWidth)
             val half = bw * 0.5f
+            if pathChanged || bw != lastStrokeBw:
+                lastStrokeBw = bw
+                strokePath.reset()
+                radiiArr[0] = tl > half ? (tl - half) : 0.0f
+                radiiArr[1] = radiiArr[0]
+                radiiArr[2] = tr > half ? (tr - half) : 0.0f
+                radiiArr[3] = radiiArr[2]
+                radiiArr[4] = br > half ? (br - half) : 0.0f
+                radiiArr[5] = radiiArr[4]
+                radiiArr[6] = bl > half ? (bl - half) : 0.0f
+                radiiArr[7] = radiiArr[6]
+                drawRect.set(half, half, w - half, h - half)
+                strokePath.addRoundRect(drawRect, radiiArr, Path.Direction.CW)
             borderPaint.setStrokeWidth(bw)
             borderPaint.setColor(colors.outlineVariant)
-            drawRect.set(half, half, w - half, h - half)
-            canvas.drawRoundRect(drawRect, tl, tl, borderPaint)
+            canvas.drawPath(strokePath, borderPaint)
 
     override fn onTouch(ctx: KoraContext, nid: i32, action: i32, x: f32, y: f32, rawX: f32, rawY: f32) -> bool:
-        if ctx.pool.getClick(nid) == null && !morphOnPress:
+        val isClickable = ctx.pool.getClick(nid) != null
+        if !isClickable && !morphOnPress:
             return false
         if action == MotionEvent.ACTION_DOWN:
             pressed = true
-            ripple.press(x, y)
+            if isClickable:
+                ripple.press(x, y)
             if morphOnPress:
-                corners.stiffness = ctx.motionScheme.fastSpatialStiffness
-                corners.dampingRatio = ctx.motionScheme.fastSpatialDamping
+                corners.syncScheme(ctx.motionScheme)
                 val morphed = baseCornerDp + 8.0f
                 corners.setTarget(morphed, morphed, morphed, morphed)
             if variant == 1:
@@ -312,8 +340,10 @@ class CardDelegate implements NodeDelegate:
             return true
         elif action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL:
             pressed = false
-            ripple.release()
+            if isClickable:
+                ripple.release()
             if morphOnPress:
+                corners.syncScheme(ctx.motionScheme)
                 corners.setTarget(baseCornerDp, baseCornerDp, baseCornerDp, baseCornerDp)
             if variant == 1:
                 elevTargetDp = CardTokenVals.ElevatedContainerElevation
@@ -327,17 +357,32 @@ class CardDelegate implements NodeDelegate:
     @kora_frame_hot
     override fn onTick(ctx: KoraContext, nid: i32, dtSec: f32) -> bool:
         val dt = dtSec <= 0.0f ? 0.0f : (dtSec > 0.05f ? 0.05f : dtSec)
+        corners.syncScheme(ctx.motionScheme)
         var keep = ripple.step(dt)
-        if corners.step(dt):
+        val cornersMoved = corners.step(dt)
+        if cornersMoved:
             keep = true
+        var elevMoved = false
         if !SpringMath.isAtRest(elevDp, elevVel, elevTargetDp, 0.01f, 0.05f):
             val ne = SpringMath.stepSeconds(elevDp, elevVel, elevTargetDp, ctx.motionScheme.fastEffectsStiffness, ctx.motionScheme.fastEffectsDamping, dt)
             elevDp = ne.value
             elevVel = ne.velocity
+            elevMoved = true
             keep = true
         else:
             elevDp = elevTargetDp
             elevVel = 0.0f
+        if cornersMoved || elevMoved:
+            corners.updateCached()
+            val pool = ctx.pool
+            pool.cornerTL[nid] = ctx.dp(corners.curTL)
+            pool.cornerTR[nid] = ctx.dp(corners.curTR)
+            pool.cornerBR[nid] = ctx.dp(corners.curBR)
+            pool.cornerBL[nid] = ctx.dp(corners.curBL)
+            pool.elevation[nid] = ctx.dp(elevDp)
+            val rn = pool.renderNodes.get(nid) as? RenderNode
+            if rn != null:
+                syncElevatedOutline(ctx, rn, pool.w[nid] as i32, pool.h[nid] as i32)
         ctx.markDirty(nid, (NodePool.DF_DRAW | NodePool.DF_LAYER | NodePool.DF_CLIP))
         return keep
 
@@ -515,6 +560,12 @@ class ListItemDelegate implements NodeDelegate:
             return 0.0f
         return ctx.dp(cnt == 2 ? 124.0f : 68.0f)
 
+    fn hasReorderHandle() -> bool:
+        return showDragHandle || onReorderStart != null || onReorderMove != null
+
+    fn isRowClickable() -> bool:
+        return rowClick != null || toggleSwitch != null
+
     fn lineCount() -> i32:
         val hasSup = supporting.length() > 0
         val hasOver = overline.length() > 0
@@ -526,17 +577,60 @@ class ListItemDelegate implements NodeDelegate:
             return 2
         return 1
 
+    fn trailingReservePx(ctx: KoraContext) -> f32:
+        var r = ctx.dp(ListTokenVals.ItemTrailingSpace)
+        if hasReorderHandle():
+            r = r + ctx.dp(24.0f) + ctx.dp(12.0f)
+        if toggleSwitch != null:
+            r = r + ctx.dp(52.0f) + ctx.dp(12.0f)
+        elif trailingIcon >= 0:
+            r = r + ctx.dp(ListTokenVals.ItemTrailingIconSize) + ctx.dp(12.0f)
+        if trailingText.length() > 0:
+            ctx.typeScale.applyToPaint(textPaint, ctx.typeScale.labelSmall, ctx.density, ctx.fontScale)
+            r = r + textPaint.measureText(trailingText) + ctx.dp(12.0f)
+        return r
+
+    fn leadingReservePx(ctx: KoraContext) -> f32:
+        var l = ctx.dp(ListTokenVals.ItemLeadingSpace)
+        if leadingAvatarText.length() > 0:
+            l = l + ctx.dp(ListTokenVals.ItemLeadingAvatarSize) + ctx.dp(ListTokenVals.ItemBetweenSpace)
+        elif leadingIcon >= 0:
+            l = l + ctx.dp(ListTokenVals.ItemLeadingIconSize) + ctx.dp(ListTokenVals.ItemBetweenSpace)
+        return l
+
     @kora_measure
     override fn onMeasure(ctx: KoraContext, nid: i32, wBounds: WidthBounds, hBounds: HeightBounds) -> Size2i:
+        corners.syncScheme(ctx.motionScheme)
         val lines = lineCount()
-        val hDp = lines == 3 ? ListTokenVals.ItemThreeLineContainerHeight : (lines == 2 ? ListTokenVals.ItemTwoLineContainerHeight : ListTokenVals.ItemOneLineContainerHeight)
+        val minHDp = lines == 3 ? ListTokenVals.ItemThreeLineContainerHeight : (lines == 2 ? ListTokenVals.ItemTwoLineContainerHeight : ListTokenVals.ItemOneLineContainerHeight)
         val wPx = wBounds.hasMax() ? wBounds.max : (ctx.dp(320.0f) as i32)
-        val hPx = ctx.dp(hDp) as i32
+        var hPx = ctx.dp(minHDp) as i32
+        # Expand beyond min-height so large fontScale never clips text stack
+        val d = ctx.density
+        val fs = ctx.fontScale
+        val availTextW = ((wPx as f32) - leadingReservePx(ctx) - trailingReservePx(ctx)) as i32
+        val safeW = availTextW > 16 ? availTextW : 16
+        var stackH = 0.0f
+        if overline.length() > 0:
+            ctx.typeScale.applyToPaint(textPaint, ctx.typeScale.labelSmall, d, fs)
+            val ofm = textPaint.getFontMetrics()
+            stackH = stackH + (ofm.descent - ofm.ascent) + ctx.dp(2.0f)
+        ctx.typeScale.applyToPaint(textPaint, ctx.typeScale.bodyLarge, d, fs)
+        val hfm = textPaint.getFontMetrics()
+        stackH = stackH + (hfm.descent - hfm.ascent)
+        if supporting.length() > 0:
+            val sl = TextLayoutCache.getOrBuild(supporting, safeW, ctx.typeScale.bodyMedium.sizeSp, ctx.typeScale.bodyMedium.weight, lines == 3 ? 2 : 1, ctx.colors.onSurfaceVariant, d, fs)
+            if sl != null:
+                stackH = stackH + (sl.getHeight() as f32) + ctx.dp(2.0f)
+        val neededH = (stackH + ctx.dp(lines == 3 ? 24.0f : 16.0f)) as i32
+        if neededH > hPx:
+            hPx = neededH
         return Size2i(wBounds.constrain(wPx), hBounds.constrain(hPx))
 
     override fn onLayout(ctx: KoraContext, nid: i32, w: i32, h: i32) -> void:
         cachedW = w as f32
         cachedH = h as f32
+        corners.syncScheme(ctx.motionScheme)
 
     override fn onDraw(ctx: KoraContext, nid: i32, canvas: Canvas, w: f32, h: f32) -> void:
         val colors = ctx.colors
@@ -573,16 +667,21 @@ class ListItemDelegate implements NodeDelegate:
                 if clampedW >= ctx.dp(24.0f):
                     KoraIcons.draw(canvas, Symbol.ARCHIVE, false, cursorRight - (clampedW * 0.5f), cy, ctx.dp(22.0f), colors.onSecondaryContainer)
 
+        # Vacated drop zone tint while reordering (ListTokenVals.ReorderItemDropZoneColor = SurfaceContainerLow)
+        if draggingReorder:
+            val dropSave = canvas.save()
+            canvas.translate(0.0f, -ctx.pool.transY[nid])
+            bgPaint.setColor(ColorArgb.withAlpha(colors.surfaceContainerLow, 0.9f))
+            drawRect.set(0.0f, 0.0f, w, h)
+            canvas.drawRoundRect(drawRect, tl, tl, bgPaint)
+            strokePaint.setStrokeWidth(ctx.dp(1.0f))
+            strokePaint.setColor(ColorArgb.withAlpha(colors.outlineVariant, 0.65f))
+            canvas.drawRoundRect(drawRect, tl, tl, strokePaint)
+            canvas.restoreToCount(dropSave)
+
         # Foreground item translated by revealOffsetX
         val saveFg = canvas.save()
         canvas.translate(revealOffsetX, 0.0f)
-
-        # Soft drag shadow when reordering
-        if elevDp > 0.2f:
-            val offY = ctx.dp(elevDp * 0.6f)
-            shadowPaint.setColor(ColorArgb.withAlpha(colors.scrim, colors.isDark() ? 0.36f : 0.14f))
-            drawRect.set(0.0f, offY, w, h + offY)
-            canvas.drawRoundRect(drawRect, tl, tl, shadowPaint)
 
         if w != lastPathW || h != lastPathH || tl != lastPathTL || tr != lastPathTR || br != lastPathBR || bl != lastPathBL:
             lastPathW = w
@@ -603,6 +702,15 @@ class ListItemDelegate implements NodeDelegate:
             drawRect.set(0.0f, 0.0f, w, h)
             clipPath.addRoundRect(drawRect, radiiArr, Path.Direction.CW)
 
+        # Soft drag shadow when reordering (exact rounded corner path)
+        if elevDp > 0.2f:
+            val offY = ctx.dp(elevDp * 0.6f)
+            shadowPaint.setColor(ColorArgb.withAlpha(colors.scrim, colors.isDark() ? 0.36f : 0.14f))
+            val shSave = canvas.save()
+            canvas.translate(0.0f, offY)
+            canvas.drawPath(clipPath, shadowPaint)
+            canvas.restoreToCount(shSave)
+
         val bgBase = draggingReorder ? colors.tertiaryContainer : (selected ? colors.secondaryContainer : (isSegmented ? colors.surfaceContainerLow : colors.surface))
         val contentBase = draggingReorder ? colors.onTertiaryContainer : (selected ? colors.onSecondaryContainer : colors.onSurface)
         val subBase = draggingReorder ? colors.onTertiaryContainer : (selected ? colors.onSecondaryContainer : colors.onSurfaceVariant)
@@ -612,9 +720,16 @@ class ListItemDelegate implements NodeDelegate:
         bgPaint.setColor(bgBase)
         canvas.drawPath(clipPath, bgPaint)
 
-        if pressed && !draggingReorder:
-            ripple.drawStateLayer(canvas, w, h, contentBase, RippleState.STATE_LAYER_PRESS * 0.6f, clipPath)
-        ripple.draw(canvas, w, h, d, contentBase, clipPath)
+        # Single bounded ripple strictly for clickable / toggleable rows (no double-stacked state layer!)
+        if isRowClickable() && !draggingReorder:
+            ripple.draw(canvas, w, h, d, contentBase, clipPath)
+
+        # Determine 3-line alignment before placing leading/trailing slots
+        val hasOver = overline.length() > 0
+        val hasSup = supporting.length() > 0
+        val lines = lineCount()
+        val isThreeLine = lines == 3
+        val slotCy = isThreeLine ? ctx.dp(28.0f) : cy
 
         # Leading slot (monogram avatar or Material Symbol)
         var textStartX = ctx.dp(ListTokenVals.ItemLeadingSpace)
@@ -622,34 +737,36 @@ class ListItemDelegate implements NodeDelegate:
         if hasAvatar:
             val avSize = ctx.dp(ListTokenVals.ItemLeadingAvatarSize)
             val avCx = textStartX + (avSize * 0.5f)
+            val avCy = isThreeLine ? (ctx.dp(12.0f) + (avSize * 0.5f)) : cy
             avatarPaint.setColor(enabled ? (selected ? colors.primary : colors.primaryContainer) : ColorArgb.withAlpha(colors.onSurface, 0.12f))
-            canvas.drawCircle(avCx, cy, avSize * 0.5f, avatarPaint)
+            canvas.drawCircle(avCx, avCy, avSize * 0.5f, avatarPaint)
             ctx.typeScale.applyToPaint(textPaint, ctx.typeScale.titleMedium, d, fs)
             textPaint.setTextAlign(Paint.Align.CENTER)
             textPaint.setColor(enabled ? (selected ? colors.onPrimary : colors.onPrimaryContainer) : ColorArgb.withAlpha(colors.onSurface, 0.38f))
             val afm = textPaint.getFontMetrics()
             val mono = leadingAvatarText.length() > 2 ? leadingAvatarText.substring(0, 2) : leadingAvatarText
-            canvas.drawText(mono, avCx, cy - ((afm.ascent + afm.descent) * 0.5f), textPaint)
+            canvas.drawText(mono, avCx, avCy - ((afm.ascent + afm.descent) * 0.5f), textPaint)
             textStartX = textStartX + avSize + ctx.dp(ListTokenVals.ItemBetweenSpace)
         elif leadingIcon >= 0:
             val iconSz = ctx.dp(ListTokenVals.ItemLeadingIconSize)
             val iconCol = enabled ? (selected ? colors.onSecondaryContainer : colors.onSurfaceVariant) : ColorArgb.withAlpha(colors.onSurface, 0.38f)
-            KoraIcons.draw(canvas, leadingIcon, selected, textStartX + (iconSz * 0.5f), cy, iconSz, iconCol)
+            KoraIcons.draw(canvas, leadingIcon, selected, textStartX + (iconSz * 0.5f), slotCy, iconSz, iconCol)
             textStartX = textStartX + iconSz + ctx.dp(ListTokenVals.ItemBetweenSpace)
 
-        # Trailing slot (drag handle / inline switch / icon / meta text)
+        # Trailing slot (drag handle / inline switch / icon / meta text) with 12dp gap
         var textEndX = w - ctx.dp(ListTokenVals.ItemTrailingSpace)
-        if showDragHandle || onReorderStart != null:
+        if hasReorderHandle():
             val handleSz = ctx.dp(24.0f)
             val hCx = textEndX - (handleSz * 0.5f)
             val handleCol = enabled ? (draggingReorder ? colors.onTertiaryContainer : colors.onSurfaceVariant) : ColorArgb.withAlpha(colors.onSurface, 0.38f)
-            KoraIcons.draw(canvas, Symbol.DRAG_INDICATOR, false, hCx, cy, handleSz, handleCol)
-            textEndX = textEndX - handleSz - ctx.dp(8.0f)
+            KoraIcons.draw(canvas, Symbol.DRAG_INDICATOR, false, hCx, slotCy, handleSz, handleCol)
+            textEndX = textEndX - handleSz - ctx.dp(12.0f)
         if toggleSwitch != null:
             val tw = ctx.dp(52.0f)
             val th = ctx.dp(32.0f)
             val tx = textEndX - tw
-            val ty = cy - (th * 0.5f)
+            val swCy = isThreeLine ? (ctx.dp(12.0f) + (th * 0.5f)) : cy
+            val ty = swCy - (th * 0.5f)
             val trR = th * 0.5f
             val tTrackCol = ColorArgb.lerpColor(colors.surfaceContainerHighest, colors.primary, switchProg)
             val tOutlineCol = ColorArgb.lerpColor(colors.outline, colors.primary, switchProg)
@@ -667,36 +784,37 @@ class ListItemDelegate implements NodeDelegate:
             val thumbMaxCx = tx + tw - ctx.dp(16.0f)
             val thumbCx = thumbMinCx + ((thumbMaxCx - thumbMinCx) * switchProg)
             thumbPaint.setColor(enabled ? ColorArgb.lerpColor(colors.outline, colors.onPrimary, switchProg) : ColorArgb.withAlpha(colors.onSurface, 0.38f))
-            canvas.drawCircle(thumbCx, cy, thumbD * 0.5f, thumbPaint)
+            canvas.drawCircle(thumbCx, swCy, thumbD * 0.5f, thumbPaint)
             if switchProg > 0.65f:
                 val checkCol = enabled ? colors.onPrimaryContainer : ColorArgb.withAlpha(colors.onSurface, 0.38f)
-                KoraIcons.draw(canvas, Symbol.CHECK, false, thumbCx, cy, ctx.dp(16.0f), checkCol)
-            textEndX = tx - ctx.dp(ListTokenVals.ItemBetweenSpace)
+                KoraIcons.draw(canvas, Symbol.CHECK, false, thumbCx, swCy, ctx.dp(16.0f), checkCol)
+            textEndX = tx - ctx.dp(12.0f)
         elif trailingIcon >= 0:
             val tIconSz = ctx.dp(ListTokenVals.ItemTrailingIconSize)
-            KoraIcons.draw(canvas, trailingIcon, selected, textEndX - (tIconSz * 0.5f), cy, tIconSz, subColor)
-            textEndX = textEndX - tIconSz - ctx.dp(8.0f)
+            KoraIcons.draw(canvas, trailingIcon, selected, textEndX - (tIconSz * 0.5f), slotCy, tIconSz, subColor)
+            textEndX = textEndX - tIconSz - ctx.dp(12.0f)
         if trailingText.length() > 0:
             ctx.typeScale.applyToPaint(textPaint, ctx.typeScale.labelSmall, d, fs)
             textPaint.setTextAlign(Paint.Align.RIGHT)
             textPaint.setColor(subColor)
             val tfm = textPaint.getFontMetrics()
-            canvas.drawText(trailingText, textEndX, cy - ((tfm.ascent + tfm.descent) * 0.5f), textPaint)
-            textEndX = textEndX - textPaint.measureText(trailingText) - ctx.dp(8.0f)
+            canvas.drawText(trailingText, textEndX, slotCy - ((tfm.ascent + tfm.descent) * 0.5f), textPaint)
+            textEndX = textEndX - textPaint.measureText(trailingText) - ctx.dp(12.0f)
 
         # Center text stack (overline + headline + supporting)
         val availTextW = (textEndX - textStartX) as i32
         val safeW = availTextW > 16 ? availTextW : 16
-        val hasOver = overline.length() > 0
-        val hasSup = supporting.length() > 0
-        val lines = lineCount()
 
-        val overH = hasOver ? ctx.dp(16.0f) : 0.0f
-        val headH = ctx.dp(22.0f)
-        var supLayout = hasSup ? TextLayoutCache.getOrBuild(supporting, safeW, ctx.typeScale.bodyMedium.sizeSp, ctx.typeScale.bodyMedium.weight, lines == 3 ? 2 : 1, subColor, d, fs) : null
+        ctx.typeScale.applyToPaint(textPaint, ctx.typeScale.labelSmall, d, fs)
+        val ofmMeasure = textPaint.getFontMetrics()
+        val overH = hasOver ? ((ofmMeasure.descent - ofmMeasure.ascent) + ctx.dp(2.0f)) : 0.0f
+        ctx.typeScale.applyToPaint(textPaint, ctx.typeScale.bodyLarge, d, fs)
+        val hfmMeasure = textPaint.getFontMetrics()
+        val headH = hfmMeasure.descent - hfmMeasure.ascent
+        var supLayout = hasSup ? TextLayoutCache.getOrBuild(supporting, safeW, ctx.typeScale.bodyMedium.sizeSp, ctx.typeScale.bodyMedium.weight, isThreeLine ? 2 : 1, subColor, d, fs) : null
         val supH = supLayout != null ? (supLayout.getHeight() as f32) : 0.0f
-        val totalTextH = overH + headH + supH
-        var cursorY = cy - (totalTextH * 0.5f)
+        val totalTextH = overH + headH + (hasSup ? (supH + ctx.dp(2.0f)) : 0.0f)
+        var cursorY = isThreeLine ? ctx.dp(12.0f) : (cy - (totalTextH * 0.5f))
 
         textPaint.setTextAlign(Paint.Align.LEFT)
         if availTextW > 0:
@@ -708,19 +826,19 @@ class ListItemDelegate implements NodeDelegate:
                 textPaint.setColor(subColor)
                 val ofm = textPaint.getFontMetrics()
                 val overText = NavDrawUtil.ellipsizeToWidth(overline, maxTextW, textPaint)
-                canvas.drawText(overText, textStartX, cursorY + (overH * 0.5f) - ((ofm.ascent + ofm.descent) * 0.5f), textPaint)
+                canvas.drawText(overText, textStartX, cursorY - ofm.ascent, textPaint)
                 cursorY = cursorY + overH
 
             ctx.typeScale.applyToPaint(textPaint, ctx.typeScale.bodyLarge, d, fs)
             textPaint.setColor(fgColor)
             val hfm = textPaint.getFontMetrics()
             val headText = NavDrawUtil.ellipsizeToWidth(headline, maxTextW, textPaint)
-            canvas.drawText(headText, textStartX, cursorY + (headH * 0.5f) - ((hfm.ascent + hfm.descent) * 0.5f), textPaint)
+            canvas.drawText(headText, textStartX, cursorY - hfm.ascent, textPaint)
             cursorY = cursorY + headH
 
             if supLayout != null:
                 val ss = canvas.save()
-                canvas.translate(textStartX, cursorY + ctx.dp(1.0f))
+                canvas.translate(textStartX, cursorY + ctx.dp(2.0f))
                 supLayout.draw(canvas)
                 canvas.restoreToCount(ss)
             canvas.restoreToCount(textSave)
@@ -742,8 +860,9 @@ class ListItemDelegate implements NodeDelegate:
             return false
         ensureSlop(ctx)
         val hv = ctx.hostView
-        val handleHit = (showDragHandle || onReorderStart != null) && x >= (cachedW - ctx.dp(48.0f)) && !revealOpen
+        val handleHit = hasReorderHandle() && x >= (cachedW - ctx.dp(48.0f)) && !revealOpen
         val actCount = revealActionCount()
+        val clickable = isRowClickable()
 
         if action == MotionEvent.ACTION_DOWN:
             downRawX = rawX
@@ -754,10 +873,12 @@ class ListItemDelegate implements NodeDelegate:
             hasDragged = false
             swipingReveal = false
             draggingReorder = false
+            corners.syncScheme(ctx.motionScheme)
             if handleHit:
                 draggingReorder = true
                 corners.setTarget(16.0f, 16.0f, 16.0f, 16.0f)
                 elevTargetDp = ListTokenVals.ItemDraggedContainerElevation
+                ctx.pool.setFlag(nid, NodePool.NF_HAS_LAYER, true)
                 if hv != null:
                     hv.performHapticFeedback(0)
                     val p: ViewParent = hv.getParent()
@@ -767,14 +888,14 @@ class ListItemDelegate implements NodeDelegate:
                     ErrorBoundary.runSafe(ctx, "reorder_start", onReorderStart)
                 ctx.requestTick(nid)
                 return true
-            pressed = true
-            ripple.press(x - revealOffsetX, y)
-            if isSegmented:
-                corners.stiffness = ctx.motionScheme.fastSpatialStiffness
-                corners.dampingRatio = ctx.motionScheme.fastSpatialDamping
+            pressed = clickable
+            if clickable:
+                ripple.press(x - revealOffsetX, y)
+            if isSegmented && clickable:
                 corners.setTarget(12.0f, 12.0f, 12.0f, 12.0f)
-            ctx.requestTick(nid)
-            return true
+            if clickable || actCount > 0:
+                ctx.requestTick(nid)
+            return clickable || actCount > 0
 
         elif action == MotionEvent.ACTION_MOVE:
             if draggingReorder:
@@ -899,6 +1020,7 @@ class ListItemDelegate implements NodeDelegate:
     override fn onTick(ctx: KoraContext, nid: i32, dtSec: f32) -> bool:
         val dt = dtSec <= 0.0f ? 0.0f : (dtSec > 0.05f ? 0.05f : dtSec)
         val ms = ctx.motionScheme
+        corners.syncScheme(ms)
         var keep = ripple.step(dt)
         if corners.step(dt):
             keep = true
@@ -906,10 +1028,14 @@ class ListItemDelegate implements NodeDelegate:
             val ne = SpringMath.stepSeconds(elevDp, elevVel, elevTargetDp, ms.fastEffectsStiffness, ms.fastEffectsDamping, dt)
             elevDp = ne.value
             elevVel = ne.velocity
+            ctx.pool.elevation[nid] = ctx.dp(elevDp)
             keep = true
         else:
             elevDp = elevTargetDp
             elevVel = 0.0f
+            ctx.pool.elevation[nid] = ctx.dp(elevDp)
+            if elevDp <= 0.01f && !draggingReorder:
+                ctx.pool.setFlag(nid, NodePool.NF_HAS_LAYER, false)
         if !swipingReveal && !SpringMath.isAtRest(revealOffsetX, revealVel, revealTargetX, 0.3f, 1.0f):
             val nr = SpringMath.stepSeconds(revealOffsetX, revealVel, revealTargetX, ms.defaultSpatialStiffness, ms.defaultSpatialDamping, dt)
             revealOffsetX = nr.value
@@ -932,6 +1058,10 @@ class ListItemDelegate implements NodeDelegate:
     override fn onDetach(ctx: KoraContext, nid: i32) -> void:
         pressed = false
         swipingReveal = false
+        if draggingReorder && ctx != null && ctx.pool.isValid(nid):
+            ctx.pool.transY[nid] = 0.0f
+            ctx.pool.elevation[nid] = 0.0f
+            ctx.pool.setFlag(nid, NodePool.NF_HAS_LAYER, false)
         draggingReorder = false
         ripple.cancel()
 
@@ -963,9 +1093,8 @@ object ListItem:
         pool.setSize(id, BoundsConst.SIZE_FILL, BoundsConst.SIZE_WRAP)
         pool.setFlag(id, NodePool.NF_ENABLED, enabled)
         pool.setFlag(id, (NodePool.NF_INTERACTIVE | NodePool.NF_CLICKABLE), onClick != null || toggleSwitch != null)
-        if onClick != null:
-            pool.setClick(id, onClick)
         val d = ListItemDelegate(headline, supporting, overline, leadingIcon, leadingAvatarText, trailingIcon, trailingText, selected, enabled, toggleSwitch, false, CornerRadii.uniform(0.0f))
+        d.rowClick = onClick
         if toggleSwitch != null:
             val targetId = id
             val ctxRef = ctx
@@ -1122,11 +1251,7 @@ class CarouselDelegate implements NodeDelegate:
     var dragRawPx: f32 = 0.0f
     var dragStartPx: f32 = 0.0f
     var flinging: bool = false
-    var flingStartNs: i64 = 0
-    var flingDurMs: i64 = 0
-    var flingInitVelPx: f32 = 0.0f
-    var flingTotalDistPx: f32 = 0.0f
-    var flingStartPx: f32 = 0.0f
+    var flingCtrl: FlingController = FlingController()
     var snapping: bool = false
     var snapTargetPx: f32 = 0.0f
     var velPx: f32 = 0.0f
@@ -1146,8 +1271,6 @@ class CarouselDelegate implements NodeDelegate:
     var klSize: [f32] = [f32; 5]
     var evalLeftOut: f32 = 0.0f
     var evalSizeOut: f32 = 0.0f
-
-    static const CAROUSEL_FRICTION: f32 = 0.024f
 
     var cardPaint: Paint = Paint(Paint.ANTI_ALIAS_FLAG)
     var shapePaint: Paint = Paint(Paint.ANTI_ALIAS_FLAG)
@@ -1205,9 +1328,15 @@ class CarouselDelegate implements NodeDelegate:
         val pos = scrollPx / cachedStepPx
         state.scrollPos = pos == pos ? pos : 0.0f
 
+    fn currentFrameNanos(ctx: KoraContext) -> i64:
+        if ctx != null && ctx.frameClock != null && ctx.frameClock.lastFrameTimeNanos > 0:
+            return ctx.frameClock.lastFrameTimeNanos
+        return System.nanoTime()
+
     fn scrollToPage(page: i32, animate: bool):
         val clamped = state.clampPage(page)
         flinging = false
+        flingCtrl.stop()
         val targetPx = (clamped as f32) * cachedStepPx
         if animate && ctxRef != null && nodeId >= 0 && cachedStepPx > 1.0f:
             snapping = true
@@ -1468,8 +1597,11 @@ class CarouselDelegate implements NodeDelegate:
                 cardPaint.setColor(bgCol)
                 canvas.drawRect(drawRect, cardPaint)
 
-                # Parallax offset: content shifts gently relative to its masked container
-                val parallaxX = -rel * ctx.dp(20.0f)
+                # Aspect-ratio-aware parallax offset: content shifts gently relative to its masked container
+                val aspect = cardH > 1.0f ? (cachedLargeW / cardH) : 1.0f
+                val clampedAspect = aspect < 0.6f ? 0.6f : (aspect > 2.2f ? 2.2f : aspect)
+                val maxPara = Math.min(cachedLargeW * 0.14f, ctx.dp(28.0f) * (clampedAspect * 0.75f))
+                val parallaxX = -rel * maxPara
                 val shapeId = item.shapeId >= 0 ? item.shapeId : ((i * 5 + 14) % 35)
                 shapePaint.setColor(ColorArgb.withAlpha(fgCol, 0.14f))
                 val shapeCx = itemX + (itemW * 0.72f) + (parallaxX * 1.2f)
@@ -1565,6 +1697,7 @@ class CarouselDelegate implements NodeDelegate:
         elif scrollPx >= maxS && entryVel > 0.0f:
             entryVel = 0.0f
         flinging = false
+        flingCtrl.stop()
         snapping = true
         snapTargetPx = targetPx
         velPx = entryVel
@@ -1581,6 +1714,7 @@ class CarouselDelegate implements NodeDelegate:
         if action == MotionEvent.ACTION_DOWN:
             wasAnimatingOnDown = flinging || snapping
             flinging = false
+            flingCtrl.stop()
             snapping = false
             velPx = 0.0f
             dragging = true
@@ -1670,20 +1804,19 @@ class CarouselDelegate implements NodeDelegate:
                 val posItems = scrollPx / cachedStepPx
                 val flickThresh = ctx.dp(180.0f)
                 val absV = scrollVelPx < 0.0f ? -scrollVelPx : scrollVelPx
-                if mode == 1 && absV > flickThresh && scrollPx > 0.0f && scrollPx < maxS:
-                    flingInitVelPx = scrollVelPx
-                    flingStartPx = scrollPx
-                    flingStartNs = nowNs
-                    flingDurMs = DecayMath.flingDurationMs(scrollVelPx, CAROUSEL_FRICTION, ctx.density)
-                    flingTotalDistPx = DecayMath.flingDistance(scrollVelPx, CAROUSEL_FRICTION, ctx.density)
-                    if flingDurMs > 650:
-                        flingDurMs = 650
-                    flinging = flingDurMs > 0
-                    snapping = false
-                    if flinging:
+                if mode == 1:
+                    # MODE_UNCONTAINED: noSnapFlingBehavior — coast freely via FlingController without snapping to page
+                    if absV > flickThresh && scrollPx > 0.0f && scrollPx < maxS:
+                        flingCtrl.start(scrollPx, scrollVelPx, ctx.density, currentFrameNanos(ctx))
+                        flinging = true
+                        snapping = false
                         ctx.requestTick(nid)
+                    elif scrollPx < 0.0f:
+                        startSnapTo(ctx, nid, 0, scrollVelPx)
+                    elif scrollPx > maxS:
+                        startSnapTo(ctx, nid, n - 1, scrollVelPx)
                     else:
-                        startSnapTo(ctx, nid, Math.round(posItems as f64) as i32, scrollVelPx)
+                        updateCurrentPage(Math.round(posItems as f64) as i32)
                 else:
                     var targetPage = Math.round(posItems as f64) as i32
                     if absV > flickThresh:
@@ -1696,7 +1829,10 @@ class CarouselDelegate implements NodeDelegate:
                     startSnapTo(ctx, nid, targetPage, scrollVelPx)
             elif wasCatch:
                 # Suppress accidental click when user tapped just to catch momentum.
-                startSnapTo(ctx, nid, Math.round((scrollPx / cachedStepPx) as f64) as i32, 0.0f)
+                if mode == 1 && scrollPx >= 0.0f && scrollPx <= maxScrollPx():
+                    updateCurrentPage(Math.round((scrollPx / cachedStepPx) as f64) as i32)
+                else:
+                    startSnapTo(ctx, nid, Math.round((scrollPx / cachedStepPx) as f64) as i32, 0.0f)
             else:
                 val hPx = ctx.pool.h[nid] > 0.0f ? ctx.pool.h[nid] : ctx.dp(heightDp)
                 val cardH = hPx - (showDots ? ctx.dp(20.0f) : 0.0f)
@@ -1705,11 +1841,37 @@ class CarouselDelegate implements NodeDelegate:
                     val dotH = ctx.dp(6.0f)
                     val dotGap = ctx.dp(6.0f)
                     val activeW = ctx.dp(20.0f)
-                    val totalDotsW = (activeW + ((n - 1) as f32) * dotH) + (((n - 1) as f32) * dotGap)
+                    val maxPageF = (n - 1) as f32
+                    val rawItems = scrollPx / cachedStepPx
+                    val clampedItems = rawItems < 0.0f ? 0.0f : (rawItems > maxPageF ? maxPageF : rawItems)
+                    var totalDotsW = 0.0f
+                    var djIdx = 0
+                    while djIdx < n:
+                        val dj = (djIdx as f32) - clampedItems
+                        val ad = dj < 0.0f ? -dj : dj
+                        val frac = ad >= 1.0f ? 0.0f : (1.0f - ad)
+                        totalDotsW = totalDotsW + dotH + ((activeW - dotH) * frac)
+                        if djIdx < n - 1:
+                            totalDotsW = totalDotsW + dotGap
+                        djIdx = djIdx + 1
                     val dotsL = (wPx - totalDotsW) * 0.5f
-                    if totalDotsW > 1.0f:
-                        val dotPage = Math.floor((((x - dotsL) / totalDotsW) * (n as f32)) as f64) as i32
-                        scrollToPage(dotPage, true)
+                    var dxCur = dotsL
+                    var picked = -1
+                    djIdx = 0
+                    while djIdx < n:
+                        val dj = (djIdx as f32) - clampedItems
+                        val ad = dj < 0.0f ? -dj : dj
+                        val frac = ad >= 1.0f ? 0.0f : (1.0f - ad)
+                        val dw = dotH + ((activeW - dotH) * frac)
+                        val segL = djIdx == 0 ? (dotsL - dotGap) : (dxCur - (dotGap * 0.5f))
+                        val segR = djIdx == (n - 1) ? (dxCur + dw + dotGap) : (dxCur + dw + (dotGap * 0.5f))
+                        if x >= segL && x <= segR:
+                            picked = djIdx
+                            break
+                        dxCur = dxCur + dw + dotGap
+                        djIdx = djIdx + 1
+                    if picked >= 0:
+                        scrollToPage(picked, true)
                 elif y >= 0.0f && y <= cardH:
                     val focalLeft = useKeylines ? (mode == 2 ? klLeft[2] : klLeft[1]) : cachedPadPx
                     val focalRight = focalLeft + cachedLargeW
@@ -1746,45 +1908,55 @@ class CarouselDelegate implements NodeDelegate:
         val n = state.count()
         if n <= 0 || cachedStepPx <= 1.0f:
             flinging = false
+            flingCtrl.stop()
             snapping = false
             velPx = 0.0f
             return false
         val maxS = maxScrollPx()
         var keep = false
         if flinging:
-            val elapsedMs = (System.nanoTime() - flingStartNs) / 1000000
-            val frac: f32 = elapsedMs <= 0 ? 0.0f : (elapsedMs >= flingDurMs ? 1.0f : (((elapsedMs as f64) / (flingDurMs as f64)) as f32))
-            val s = DecayMath.sampleSpline(frac)
-            val candPx = flingStartPx + (flingTotalDistPx * s.distanceCoef)
-            val curVelPx = flingDurMs > 0 ? (s.velocityCoef * (flingTotalDistPx / (flingDurMs as f32)) * 1000.0f) : 0.0f
+            val frameNs = currentFrameNanos(ctx)
+            val candPx = flingCtrl.sample(frameNs)
+            val curVelPx = flingCtrl.velocity(frameNs)
+            val done = flingCtrl.isFinished(frameNs)
             if candPx <= 0.0f:
                 scrollPx = 0.0f
                 flinging = false
+                flingCtrl.stop()
                 velPx = 0.0f
                 syncStateScrollPos()
                 updateCurrentPage(0)
             elif candPx >= maxS:
                 scrollPx = maxS
                 flinging = false
+                flingCtrl.stop()
                 velPx = 0.0f
                 syncStateScrollPos()
                 updateCurrentPage(n - 1)
-            elif elapsedMs >= flingDurMs:
+            elif done:
                 scrollPx = candPx
                 flinging = false
-                val target = state.clampPage(Math.round((scrollPx / cachedStepPx) as f64) as i32)
-                startSnapTo(ctx, nid, target, curVelPx)
-                keep = true
+                flingCtrl.stop()
+                velPx = 0.0f
+                if mode == 1:
+                    updateCurrentPage(Math.round((scrollPx / cachedStepPx) as f64) as i32)
+                else:
+                    val target = state.clampPage(Math.round((scrollPx / cachedStepPx) as f64) as i32)
+                    startSnapTo(ctx, nid, target, curVelPx)
+                    keep = true
             else:
                 scrollPx = candPx
                 velPx = curVelPx
+                updateCurrentPage(Math.round((scrollPx / cachedStepPx) as f64) as i32)
                 keep = true
             syncStateScrollPos()
             ctx.markDirty(nid, (NodePool.DF_DRAW | NodePool.DF_LAYER))
             return keep
         if snapping:
-            # Critically damped spring (stiffness=400 matching Compose Spring.StiffnessMediumLow, damping=1.0 zero overshoot!).
-            val next = SpringMath.stepSeconds(scrollPx, velPx, snapTargetPx, 400.0f, 1.0f, dt)
+            val ms = ctx.motionScheme
+            val stiff = ms != null ? ms.defaultSpatialStiffness : 400.0f
+            val damp = ms != null ? ms.defaultSpatialDamping : 1.0f
+            val next = SpringMath.stepSeconds(scrollPx, velPx, snapTargetPx, stiff, damp, dt)
             var nv = next.value
             var nvel = next.velocity
             if nv < 0.0f:
@@ -1809,11 +1981,15 @@ class CarouselDelegate implements NodeDelegate:
     override fn onDetach(ctx: KoraContext, nid: i32) -> void:
         dragging = false
         flinging = false
+        flingCtrl.stop()
         snapping = false
         axisLocked = 0
         hasDragged = false
         wasAnimatingOnDown = false
         velEst.reset()
+        if state != null && state.delegateRef == self:
+            state.delegateRef = null
+            state.nodeId = -1
         ctxRef = null
 
 object Carousel:
@@ -1881,6 +2057,7 @@ object Carousel:
 @kora_state
 class PullToRefreshState:
     var isRefreshing: bool = false
+    var enabled: bool = true
     var pullFraction: f32 = 0.0f
     var onRefresh: Runnable = null
     var signal: SignalBool = null
@@ -1888,9 +2065,10 @@ class PullToRefreshState:
     var ctxRef: KoraContext = null
     var delegateRef: PullToRefreshDelegate = null
 
-    init(isRefreshing: bool = false, onRefresh: Runnable = null):
+    init(isRefreshing: bool = false, onRefresh: Runnable = null, enabled: bool = true):
         self.isRefreshing = isRefreshing
         self.onRefresh = onRefresh
+        self.enabled = enabled
         self.pullFraction = isRefreshing ? 1.0f : 0.0f
 
     fn bindSignal(sig: SignalBool):
@@ -1957,6 +2135,8 @@ class PullToRefreshDelegate implements NodeDelegate:
     var rawPull: f32 = 0.0f
     var morphPhase: f32 = 0.0f
     var spinDeg: f32 = 0.0f
+    var pendingRefreshConfirm: bool = false
+    var pendingConfirmFrames: i32 = 0
 
     var morphs: [ShapeMorph]
     var containerPaint: Paint = Paint(Paint.ANTI_ALIAS_FLAG)
@@ -1967,7 +2147,7 @@ class PullToRefreshDelegate implements NodeDelegate:
     init(state: PullToRefreshState, thresholdDp: f32, maxPullDp: f32, indicatorSizeDp: f32):
         self.state = state
         self.thresholdDp = thresholdDp > 40.0f ? thresholdDp : 80.0f
-        self.maxPullDp = maxPullDp > self.thresholdDp ? maxPullDp : 128.0f
+        self.maxPullDp = maxPullDp > self.thresholdDp ? maxPullDp : 240.0f
         self.indicatorSizeDp = indicatorSizeDp > 24.0f ? indicatorSizeDp : 44.0f
         # Official 7-polygon expressive loading sequence
         val seq = [i32; 7]
@@ -1986,6 +2166,8 @@ class PullToRefreshDelegate implements NodeDelegate:
         self.morphs = ms
 
     fn onRefreshingChanged(ctx: KoraContext, nid: i32, refreshing: bool):
+        pendingRefreshConfirm = false
+        pendingConfirmFrames = 0
         targetPullPx = refreshing ? ctx.dp(thresholdDp) : 0.0f
         ctx.requestTick(nid)
 
@@ -2032,17 +2214,9 @@ class PullToRefreshDelegate implements NodeDelegate:
 
     @kora_draw
     override fn onDraw(ctx: KoraContext, nid: i32, canvas: Canvas, w: f32, h: f32) -> void:
-        val pool = ctx.pool
         val threshPx = ctx.dp(thresholdDp)
         val frac = threshPx > 1.0f ? (pullPx / threshPx) : 0.0f
         state.pullFraction = frac < 0.0f ? 0.0f : frac
-
-        # Translate content children slightly downward for tactile rubber-band feedback
-        var child = pool.firstChild[nid]
-        while child >= 0:
-            if child != indicatorNodeId:
-                pool.transY[child] = pullPx * 0.25f
-            child = pool.nextSibling[child]
         if indicatorNodeId < 0:
             drawIndicatorOverlay(ctx, canvas, w)
 
@@ -2055,16 +2229,17 @@ class PullToRefreshDelegate implements NodeDelegate:
         val indSz = ctx.dp(indicatorSizeDp)
         val scale = frac >= 1.0f ? 1.0f : (frac < 0.0f ? 0.0f : frac)
         val cx = w * 0.5f
-        val cy = pullPx - (indSz * 0.45f)
-        val safeCy = cy < ctx.dp(24.0f) ? ctx.dp(24.0f) : cy
+        # Slide smoothly from above top edge (-height) instead of popping at 24dp
+        val startCy = -indSz
+        val cy = startCy + pullPx
         val drawR = (indSz * 0.5f) * (0.4f + (0.6f * scale))
 
         # Elevated circular container
         val shOff = ctx.dp(3.0f)
         shadowPaint.setColor(ColorArgb.withAlpha(colors.scrim, colors.isDark() ? 0.4f : 0.16f))
-        canvas.drawCircle(cx, safeCy + shOff, drawR, shadowPaint)
+        canvas.drawCircle(cx, cy + shOff, drawR, shadowPaint)
         containerPaint.setColor(colors.surfaceContainerHigh)
-        canvas.drawCircle(cx, safeCy, drawR, containerPaint)
+        canvas.drawCircle(cx, cy, drawR, containerPaint)
 
         # Morphed MaterialShapes polygon indicator
         val phaseIdx = (Math.floor(morphPhase as f64) as i32) % 7
@@ -2072,7 +2247,7 @@ class PullToRefreshDelegate implements NodeDelegate:
         val localT = morphPhase - (Math.floor(morphPhase as f64) as f32)
         val rot = state.isRefreshing ? spinDeg : (frac * 270.0f)
         polyPaint.setColor(colors.primary)
-        morphs[safeIdx].writeMorphedPath(localT, polyPath, cx, safeCy, drawR * 1.18f, rot)
+        morphs[safeIdx].writeMorphedPath(localT, polyPath, cx, cy, drawR * 1.18f, rot)
         canvas.drawPath(polyPath, polyPaint)
 
     fn isSubtreeScrolled(pool: NodePool, nid: i32, depth: i32) -> bool:
@@ -2109,6 +2284,8 @@ class PullToRefreshDelegate implements NodeDelegate:
             touchSlopPx = ctx.dp(8.0f)
 
     override fn onTouch(ctx: KoraContext, nid: i32, action: i32, x: f32, y: f32, rawX: f32, rawY: f32) -> bool:
+        if !state.enabled:
+            return false
         ensureSlop(ctx)
         val hv = ctx.hostView
         if action == MotionEvent.ACTION_DOWN:
@@ -2143,7 +2320,7 @@ class PullToRefreshDelegate implements NodeDelegate:
                         if p != null:
                             p.requestDisallowInterceptTouchEvent(true)
                 else:
-                    return false
+                    return true
             val effDy = dy - touchSlopPx
             if effDy <= 0.0f:
                 pulling = false
@@ -2155,13 +2332,22 @@ class PullToRefreshDelegate implements NodeDelegate:
                         p.requestDisallowInterceptTouchEvent(false)
                 ctx.markDirty(nid, (NodePool.DF_DRAW | NodePool.DF_LAYER))
                 return false
+            # Upstream Compose PullToRefresh: DragMultiplier=0.5f, linear to thresholdDp (80dp),
+            # then quadratic tension (linearTension - linearTension^2 / 4) up to +200% (240dp).
             val threshPx = ctx.dp(thresholdDp)
             val maxPx = ctx.dp(maxPullDp)
-            val norm = effDy / (threshPx * 2.2f)
-            val clampedN = norm > 1.0f ? 1.0f : norm
-            # Damped rubber-band curve (1 - (1 - n)^2)
-            val inv = 1.0f - clampedN
-            pullPx = (1.0f - (inv * inv)) * maxPx
+            val adjusted = effDy * 0.5f
+            val distFrac = threshPx > 1.0f ? (adjusted / threshPx) : 0.0f
+            val clampedFrac = distFrac < 0.0f ? 0.0f : distFrac
+            if clampedFrac <= 1.0f:
+                pullPx = adjusted
+            else:
+                val rawLin = clampedFrac - 1.0f
+                val linearTension = rawLin > 2.0f ? 2.0f : rawLin
+                val tensionPct = linearTension - ((linearTension * linearTension) / 4.0f)
+                pullPx = threshPx + (threshPx * 2.0f * tensionPct)
+            if pullPx > maxPx:
+                pullPx = maxPx
             targetPullPx = pullPx
             morphPhase = (pullPx / threshPx) * 2.5f
             ctx.markDirty(nid, (NodePool.DF_DRAW | NodePool.DF_LAYER))
@@ -2181,12 +2367,19 @@ class PullToRefreshDelegate implements NodeDelegate:
                 return false
             val threshPx = ctx.dp(thresholdDp)
             if action == MotionEvent.ACTION_UP && pullPx >= threshPx:
-                state.isRefreshing = true
+                # Let onRefresh control isRefreshing; if not confirmed within 1 frame, settle back to 0.
                 targetPullPx = threshPx
-                if state.signal != null && !state.signal.get():
-                    state.signal.set(true)
                 if state.onRefresh != null:
+                    pendingRefreshConfirm = true
+                    pendingConfirmFrames = 1
                     ErrorBoundary.runSafe(ctx, "pull_refresh", state.onRefresh)
+                    if state.isRefreshing:
+                        pendingRefreshConfirm = false
+                        pendingConfirmFrames = 0
+                elif state.signal != null:
+                    state.setRefreshing(true)
+                else:
+                    targetPullPx = 0.0f
             else:
                 targetPullPx = state.isRefreshing ? threshPx : 0.0f
             ctx.requestTick(nid)
@@ -2201,9 +2394,21 @@ class PullToRefreshDelegate implements NodeDelegate:
         val dt = dtSec <= 0.0f ? 0.0f : (dtSec > 0.05f ? 0.05f : dtSec)
         val ms = ctx.motionScheme
         var keep = false
+        if pendingRefreshConfirm:
+            if state.isRefreshing:
+                pendingRefreshConfirm = false
+                pendingConfirmFrames = 0
+            elif pendingConfirmFrames > 0:
+                pendingConfirmFrames = pendingConfirmFrames - 1
+                keep = true
+            else:
+                pendingRefreshConfirm = false
+                targetPullPx = 0.0f
         if !dragging:
+            val stiff = ms != null ? ms.defaultSpatialStiffness : 380.0f
+            val damp = ms != null ? ms.defaultSpatialDamping : 1.0f
             if !SpringMath.isAtRest(pullPx, pullVel, targetPullPx, 0.3f, 1.0f):
-                val np = SpringMath.stepSeconds(pullPx, pullVel, targetPullPx, ms.defaultSpatialStiffness, 1.0f, dt)
+                val np = SpringMath.stepSeconds(pullPx, pullVel, targetPullPx, stiff, damp, dt)
                 pullPx = np.value
                 pullVel = np.velocity
                 keep = true
@@ -2223,6 +2428,12 @@ class PullToRefreshDelegate implements NodeDelegate:
         dragging = false
         pulling = false
         axisLocked = 0
+        pendingRefreshConfirm = false
+        pendingConfirmFrames = 0
+        if state != null && state.delegateRef == self:
+            state.delegateRef = null
+            state.ctxRef = null
+            state.nodeId = -1
         ctxRef = null
 
 object PullToRefresh:
@@ -2230,11 +2441,13 @@ object PullToRefresh:
         ctx: KoraContext,
         state: PullToRefreshState,
         thresholdDp: f32 = 80.0f,
-        maxPullDp: f32 = 128.0f,
+        maxPullDp: f32 = 240.0f,
         indicatorSizeDp: f32 = 44.0f,
-        body: Runnable = null
+        body: Runnable = null,
+        enabled: bool = true
     ) -> i32:
-        val safeState = state != null ? state : PullToRefreshState(false, null)
+        val safeState = state != null ? state : PullToRefreshState(false, null, enabled)
+        safeState.enabled = enabled
         val pool = ctx.pool
         val id = pool.alloc(NodePool.NK_BOX)
         pool.setSize(id, BoundsConst.SIZE_FILL, BoundsConst.SIZE_WRAP)
@@ -2327,6 +2540,7 @@ class SwipeToDismissDelegate implements NodeDelegate:
     var cachedW: f32 = 300.0f
     var targetX: f32 = 0.0f
     var velX: f32 = 0.0f
+    var pendingDismissDir: i32 = 0
     var iconScale: f32 = 0.85f
     var iconScaleVel: f32 = 0.0f
     var wasPastThreshold: bool = false
@@ -2334,6 +2548,7 @@ class SwipeToDismissDelegate implements NodeDelegate:
     var bgPaint: Paint = Paint(Paint.ANTI_ALIAS_FLAG)
     var textPaint: Paint = Paint(Paint.ANTI_ALIAS_FLAG)
     var drawRect: RectF = RectF()
+    var clipPath: Path = Path()
 
     init(
         state: SwipeToDismissState,
@@ -2358,22 +2573,33 @@ class SwipeToDismissDelegate implements NodeDelegate:
         self.startLabel = startLabel != null ? startLabel : ""
         self.endLabel = endLabel != null ? endLabel : ""
         self.cornerDp = cornerDp
-        self.thresholdFraction = thresholdFraction > 0.1f ? thresholdFraction : 0.38f
+        # <= 0 uses upstream Compose 56dp positional threshold; > 0 honors caller fraction
+        self.thresholdFraction = thresholdFraction > 0.0f ? thresholdFraction : 0.0f
+
+    fn threshPx(ctx: KoraContext, w: f32) -> f32:
+        if thresholdFraction > 0.0f:
+            return w * thresholdFraction
+        return ctx.dp(56.0f)
+
+    fn syncChildOffset(ctx: KoraContext, nid: i32):
+        val pool = ctx.pool
+        val off = state.offsetX
+        var child = pool.firstChild[nid]
+        while child >= 0:
+            pool.transX[child] = off
+            child = pool.nextSibling[child]
 
     fn animateToDir(ctx: KoraContext, nid: i32, dir: i32):
         state.currentDir = dir
         if dir == 1:
             targetX = cachedW * 1.05f
-            state.dismissed = true
-            if state.onDismissStartToEnd != null:
-                ErrorBoundary.runSafe(ctx, "swipe_start_end", state.onDismissStartToEnd)
+            pendingDismissDir = 1
         elif dir == 2:
             targetX = -(cachedW * 1.05f)
-            state.dismissed = true
-            if state.onDismissEndToStart != null:
-                ErrorBoundary.runSafe(ctx, "swipe_end_start", state.onDismissEndToStart)
+            pendingDismissDir = 2
         else:
             targetX = 0.0f
+            pendingDismissDir = 0
             state.dismissed = false
         ctx.requestTick(nid)
 
@@ -2407,22 +2633,15 @@ class SwipeToDismissDelegate implements NodeDelegate:
             child = pool.nextSibling[child]
 
     override fn onDraw(ctx: KoraContext, nid: i32, canvas: Canvas, w: f32, h: f32) -> void:
-        val pool = ctx.pool
         val colors = ctx.colors
         val d = ctx.density
         val fs = ctx.fontScale
         val cornerR = ctx.dp(cornerDp)
         val off = state.offsetX
         val absOff = off < 0.0f ? -off : off
-        val threshPx = w * thresholdFraction
-        val prog = threshPx > 1.0f ? (absOff / threshPx) : 0.0f
+        val tPx = threshPx(ctx, w)
+        val prog = tPx > 1.0f ? (absOff / tPx) : 0.0f
         val clampedP = prog > 1.0f ? 1.0f : prog
-
-        # Apply live horizontal translation to foreground child
-        var child = pool.firstChild[nid]
-        while child >= 0:
-            pool.transX[child] = off
-            child = pool.nextSibling[child]
 
         if absOff <= 0.5f:
             return
@@ -2432,13 +2651,16 @@ class SwipeToDismissDelegate implements NodeDelegate:
         val activeBg = isStartToEnd ? colors.primary : colors.error
         val fgRest = isStartToEnd ? colors.onSecondaryContainer : colors.onErrorContainer
         val fgActive = isStartToEnd ? colors.onPrimary : colors.onError
-        val blendT = clampedP < 0.8f ? (clampedP * 0.25f) : 1.0f
-        val bgCol = ColorArgb.lerpColor(baseBg, activeBg, blendT)
-        val fgCol = ColorArgb.lerpColor(fgRest, fgActive, clampedP >= 0.8f ? 1.0f : 0.0f)
+        val bgCol = ColorArgb.lerpOklab(baseBg, activeBg, clampedP)
+        val fgCol = ColorArgb.lerpOklab(fgRest, fgActive, clampedP)
 
         drawRect.set(0.0f, 0.0f, w, h)
+        clipPath.reset()
+        clipPath.addRoundRect(drawRect, cornerR, cornerR, Path.Direction.CW)
+        val sc = canvas.save()
+        canvas.clipPath(clipPath)
         bgPaint.setColor(bgCol)
-        canvas.drawRoundRect(drawRect, cornerR, cornerR, bgPaint)
+        canvas.drawRect(drawRect, bgPaint)
 
         val iconId = isStartToEnd ? startIcon : endIcon
         val labelTxt = isStartToEnd ? startLabel : endLabel
@@ -2455,6 +2677,7 @@ class SwipeToDismissDelegate implements NodeDelegate:
             textPaint.setTextAlign(isStartToEnd ? Paint.Align.LEFT : Paint.Align.RIGHT)
             val tx = isStartToEnd ? (pad + ctx.dp(22.0f)) : (w - pad - ctx.dp(22.0f))
             canvas.drawText(labelTxt, tx, cy - ((fm.ascent + fm.descent) * 0.5f), textPaint)
+        canvas.restoreToCount(sc)
 
     fn ensureConfig(ctx: KoraContext):
         if touchSlopPx > 0.0f && maxFlingVelPx > 0.0f:
@@ -2472,6 +2695,10 @@ class SwipeToDismissDelegate implements NodeDelegate:
             maxFlingVelPx = capDp
 
     override fn onTouch(ctx: KoraContext, nid: i32, action: i32, x: f32, y: f32, rawX: f32, rawY: f32) -> bool:
+        if state.dismissed || pendingDismissDir != 0:
+            return false
+        if !enableStartToEnd && !enableEndToStart:
+            return false
         ensureConfig(ctx)
         val nowNs = System.nanoTime()
         val hv = ctx.hostView
@@ -2507,7 +2734,8 @@ class SwipeToDismissDelegate implements NodeDelegate:
                         if p != null:
                             p.requestDisallowInterceptTouchEvent(true)
                 else:
-                    return false
+                    velEst.add(rawX, nowNs)
+                    return true
             velEst.add(rawX, nowNs)
             val effDx = dxTotal > 0.0f ? (dxTotal - touchSlopPx) : (dxTotal + touchSlopPx)
             var nextOff = dragStartOffsetX + effDx
@@ -2518,8 +2746,9 @@ class SwipeToDismissDelegate implements NodeDelegate:
                 nextOff = -((over * 0.15f) / (1.0f + ((over * 0.15f) / (cachedW * 0.25f))))
             state.offsetX = nextOff
             targetX = nextOff
+            syncChildOffset(ctx, nid)
             val absOff = nextOff < 0.0f ? -nextOff : nextOff
-            val past = absOff >= (cachedW * thresholdFraction)
+            val past = absOff >= threshPx(ctx, cachedW)
             if past != wasPastThreshold:
                 wasPastThreshold = past
                 iconScale = past ? 1.25f : 0.85f
@@ -2546,11 +2775,11 @@ class SwipeToDismissDelegate implements NodeDelegate:
                 velEst.add(rawX, nowNs)
                 releaseVel = velEst.compute(nowNs, maxFlingVelPx)
             velEst.reset()
-            val threshPx = cachedW * thresholdFraction
-            val fastV = ctx.dp(600.0f)
-            if action == MotionEvent.ACTION_UP && enableStartToEnd && (state.offsetX >= threshPx || releaseVel > fastV):
+            val tPx = threshPx(ctx, cachedW)
+            val fastV = ctx.dp(125.0f)
+            if action == MotionEvent.ACTION_UP && enableStartToEnd && (state.offsetX >= tPx || releaseVel > fastV):
                 animateToDir(ctx, nid, 1)
-            elif action == MotionEvent.ACTION_UP && enableEndToStart && (state.offsetX <= -threshPx || releaseVel < -fastV):
+            elif action == MotionEvent.ACTION_UP && enableEndToStart && (state.offsetX <= -tPx || releaseVel < -fastV):
                 animateToDir(ctx, nid, 2)
             else:
                 animateToDir(ctx, nid, 0)
@@ -2567,14 +2796,28 @@ class SwipeToDismissDelegate implements NodeDelegate:
         val ms = ctx.motionScheme
         var keep = false
         if !dragging:
+            val stiff = ms != null ? ms.defaultSpatialStiffness : 380.0f
+            val damp = ms != null ? ms.defaultSpatialDamping : 1.0f
             if !SpringMath.isAtRest(state.offsetX, velX, targetX, 0.5f, 4.0f):
-                val nx = SpringMath.stepSeconds(state.offsetX, velX, targetX, ms.defaultSpatialStiffness, 1.0f, dt)
+                val nx = SpringMath.stepSeconds(state.offsetX, velX, targetX, stiff, damp, dt)
                 state.offsetX = nx.value
                 velX = nx.velocity
+                syncChildOffset(ctx, nid)
                 keep = true
             else:
                 state.offsetX = targetX
                 velX = 0.0f
+                syncChildOffset(ctx, nid)
+                if pendingDismissDir == 1:
+                    pendingDismissDir = 0
+                    state.dismissed = true
+                    if state.onDismissStartToEnd != null:
+                        ErrorBoundary.runSafe(ctx, "swipe_start_end", state.onDismissStartToEnd)
+                elif pendingDismissDir == 2:
+                    pendingDismissDir = 0
+                    state.dismissed = true
+                    if state.onDismissEndToStart != null:
+                        ErrorBoundary.runSafe(ctx, "swipe_end_start", state.onDismissEndToStart)
         val iconTarget = wasPastThreshold ? 1.08f : 0.85f
         if !SpringMath.isAtRest(iconScale, iconScaleVel, iconTarget, 0.005f, 0.02f):
             val ns = SpringMath.stepSeconds(iconScale, iconScaleVel, iconTarget, ms.fastSpatialStiffness, ms.fastSpatialDamping, dt)
@@ -2591,7 +2834,12 @@ class SwipeToDismissDelegate implements NodeDelegate:
         dragging = false
         axisLocked = 0
         hasDragged = false
+        pendingDismissDir = 0
         velEst.reset()
+        if state != null && state.delegateRef == self:
+            state.delegateRef = null
+            state.ctxRef = null
+            state.nodeId = -1
 
 object SwipeToDismissBox:
     static const DIR_SETTLED: i32 = 0
@@ -2610,7 +2858,7 @@ object SwipeToDismissBox:
         startLabel: String = "Archive",
         endLabel: String = "Delete",
         cornerDp: f32 = 16.0f,
-        thresholdFraction: f32 = 0.38f,
+        thresholdFraction: f32 = 0.0f,
         body: Runnable = null
     ) -> i32:
         val safeState = state != null ? state : SwipeToDismissState(null, null, null)

@@ -19,6 +19,8 @@ class KeyedGridState:
     var vGapPx: f32 = 0.0f
     var overscanPx: f32 = 240.0f
     var estRowH: f32 = 120.0f
+    var measuredRowSum: f32 = 0.0f
+    var measuredRowCount: i32 = 0
     var innerW: i32 = 0
     var viewportH: i32 = 0
     var lastLayoutW: i32 = -1
@@ -48,6 +50,22 @@ class KeyedGridState:
     # Recycle pools by view kind
     var recyclePools: IntObjMap = IntObjMap(8)
     var recycleKinds: IntList = IntList(8)
+
+    # Exact integer column-edge math eliminates 1px seams and 1px overflow on spanned items.
+    fn colStartPx(c: i32) -> i32:
+        if c <= 0 || columns <= 0:
+            return 0
+        if c >= columns:
+            return innerW
+        val step = ((innerW as f32) + hGapPx) / (columns as f32)
+        return Math.round(((c as f32) * step) as f64) as i32
+
+    fn colEndPx(cStart: i32, span: i32) -> i32:
+        val cEnd = cStart + span
+        if cEnd >= columns:
+            return innerW
+        val nextStart = colStartPx(cEnd)
+        return LayoutHelper.maxI(colStartPx(cStart) + 1, nextStart - (Math.round(hGapPx as f64) as i32))
 
     fn resolveSpan(idx: i32) -> i32:
         if spanLookup == null:
@@ -130,7 +148,7 @@ class KeyedGridState:
         return padT + rowOffsets.get(last) + rowHeights.get(last) + padB
 
     fn pushToPool(kind: i32, nodeId: i32):
-        var list = recyclePools.get(kind) as IntList
+        var list = recyclePools.get(kind) as? IntList
         if list == null:
             list = IntList(16)
             recyclePools.put(kind, list)
@@ -138,7 +156,7 @@ class KeyedGridState:
         list.add(nodeId)
 
     fn popFromPool(kind: i32) -> i32:
-        val list = recyclePools.get(kind) as IntList
+        val list = recyclePools.get(kind) as? IntList
         if list == null || list.isEmpty():
             return -1
         return list.pop() orelse -1
@@ -147,7 +165,7 @@ class KeyedGridState:
         var total = 0
         val nk = recycleKinds.len()
         for i in 0..nk:
-            val list = recyclePools.get(recycleKinds.get(i)) as IntList
+            val list = recyclePools.get(recycleKinds.get(i)) as? IntList
             if list != null:
                 total = total + list.len()
         return total
@@ -228,6 +246,11 @@ class KeyedGridState:
             physics.syncPoolScroll(ctx, gridId)
             return
 
+        # Capture visual row anchor before measuring variable-height rows.
+        val anchorTargetY = LayoutHelper.maxF(0.0f, physics.scrollPos - pt)
+        val anchorRow = binarySearchFirstRow(anchorTargetY)
+        val anchorOldOffset = (anchorRow >= 0 && anchorRow < rowCount) ? rowOffsets.get(anchorRow) : 0.0f
+
         val visTop = LayoutHelper.maxF(0.0f, physics.scrollPos - pt - overscanPx)
         val visBot = LayoutHelper.maxF(0.0f, physics.scrollPos - pt + (viewportH as f32) + overscanPx)
         var firstRow = binarySearchFirstRow(visTop)
@@ -265,9 +288,8 @@ class KeyedGridState:
                 activeKinds.pop() orelse -1
             ai = ai - 1
 
-        val totalHGaps = columns > 1 ? (hGapPx * ((columns - 1) as f32)) : 0.0f
-        val colW = LayoutHelper.maxF(1.0f, ((innerW as f32) - totalHGaps) / (columns as f32))
         val widthChanged = innerW != lastLayoutW
+        val rtl = LayoutHelper.isRtl(ctx)
 
         # 2. Bind & measure only newly attached, dirty, unmeasured, or resized nodes
         var earliestChangedRow = rowCount
@@ -302,10 +324,13 @@ class KeyedGridState:
 
                 if pool.isValid(nid):
                     if newlyBound || widthChanged || !rowMeasured[r] || ((pool.dirtyFlags[nid] & NodePool.DF_MEASURE) != 0):
+                        val cStart = itemColStart[idx]
                         val sp = itemColSpan[idx]
-                        val marX = pool.marL[nid] + pool.marR[nid]
-                        val spanW = (colW * (sp as f32) + hGapPx * ((sp - 1) as f32) - marX) as i32
-                        LayoutHelper.measureNode(ctx, nid, WidthBounds.exact(spanW > 0 ? spanW : 1), chb)
+                        val marX = (pool.marL[nid] + pool.marR[nid]) as i32
+                        val leftPx = colStartPx(cStart)
+                        val rightPx = colEndPx(cStart, sp)
+                        val spanW = LayoutHelper.maxI(1, rightPx - leftPx - marX)
+                        LayoutHelper.measureNode(ctx, nid, WidthBounds.exact(spanW), chb)
                         rowNeedsMeasure = true
                     val ihRaw = (pool.measuredH[nid] as f32) + pool.marT[nid] + pool.marB[nid]
                     val ih = ihRaw > 0.0f ? ihRaw : 0.0f
@@ -314,15 +339,27 @@ class KeyedGridState:
             if rowNeedsMeasure:
                 val prevRH = rowHeights.get(r)
                 if !rowMeasured[r] || LayoutHelper.absF(maxH - prevRH) > 0.5f:
-                    rowMeasured[r] = true
+                    if !rowMeasured[r]:
+                        rowMeasured[r] = true
+                        measuredRowSum = measuredRowSum + maxH
+                        measuredRowCount = measuredRowCount + 1
+                        if measuredRowCount > 0 && measuredRowSum > 1.0f:
+                            estRowH = measuredRowSum / (measuredRowCount as f32)
+                    else:
+                        measuredRowSum = measuredRowSum + (maxH - prevRH)
                     rowHeights.set(r, maxH)
                     if r < earliestChangedRow:
                         earliestChangedRow = r
 
         if earliestChangedRow < rowCount:
             rebuildRowOffsetsFrom(earliestChangedRow)
+            # Compensate scroll position so anchored visible row never jumps when rows above resize!
+            if physics.scrollPos > 0.001f && anchorRow >= 0 && anchorRow < rowCount && earliestChangedRow <= anchorRow:
+                val anchorDelta = rowOffsets.get(anchorRow) - anchorOldOffset
+                if LayoutHelper.absF(anchorDelta) > 0.5f:
+                    physics.shiftBy(anchorDelta)
 
-        # 3. Position/layout only active nodes whose slot or offset changed
+        # 3. Position/layout active nodes with exact integer edges (zero seam/overflow)
         val actN = activeIndices.len()
         for i in 0..actN:
             val idx = activeIndices.get(i)
@@ -331,15 +368,18 @@ class KeyedGridState:
                 val r = itemRow[idx]
                 val cStart = itemColStart[idx]
                 val sp = itemColSpan[idx]
-                val marX = pool.marL[nid] + pool.marR[nid]
-                val spanW = (colW * (sp as f32) + hGapPx * ((sp - 1) as f32) - marX) as i32
-                val nx = pl + ((cStart as f32) * (colW + hGapPx)) + pool.marL[nid]
+                val marX = (pool.marL[nid] + pool.marR[nid]) as i32
+                val leftPx = colStartPx(cStart)
+                val rightPx = colEndPx(cStart, sp)
+                val spanW = LayoutHelper.maxI(1, rightPx - leftPx - marX)
+                val colX = rtl ? (innerW - rightPx) : leftPx
+                val nx = pl + (colX as f32) + pool.marL[nid]
                 val ny = pt + rowOffsets.get(r) + pool.marT[nid]
                 val posChanged = (pool.x[nid] != nx) || (pool.y[nid] != ny)
                 pool.x[nid] = nx
                 pool.y[nid] = ny
                 if widthChanged || posChanged || r >= earliestChangedRow || ((pool.dirtyFlags[nid] & NodePool.DF_LAYOUT) != 0):
-                    LayoutHelper.layoutNode(ctx, nid, spanW > 0 ? spanW : 1, pool.measuredH[nid])
+                    LayoutHelper.layoutNode(ctx, nid, spanW, pool.measuredH[nid])
 
         lastLayoutW = innerW
         lastLayoutH = viewportH
@@ -359,12 +399,15 @@ class KeyedGridState:
         val pool = ctx.pool
         val nk = recycleKinds.len()
         for i in 0..nk:
-            val list = recyclePools.get(recycleKinds.get(i)) as IntList
+            val list = recyclePools.get(recycleKinds.get(i)) as? IntList
             if list != null:
                 val m = list.len()
                 for j in 0..m:
                     val nid = list.get(j)
                     if pool.isValid(nid):
+                        val d = pool.getDelegate(nid)
+                        if d != null:
+                            d.onDetach(ctx, nid)
                         pool.free(nid)
                 list.clear()
         recyclePools.clear()
@@ -382,7 +425,7 @@ class KeyedGridDelegate implements NodeDelegate:
     @kora_measure
     override fn onMeasure(ctx: KoraContext, nodeId: i32, wBounds: WidthBounds, hBounds: HeightBounds) -> Size2i:
         val pool = ctx.pool
-        val st = pool.getPayload(nodeId) as KeyedGridState
+        val st = pool.getPayload(nodeId) as? KeyedGridState
         var outW = wBounds.hasMax() ? wBounds.max : (ctx.dp(360.0f) as i32)
         var outH = hBounds.hasMax() ? hBounds.max : (ctx.dp(400.0f) as i32)
         if pool.prefW[nodeId] >= 0.0f:
@@ -401,7 +444,7 @@ class KeyedGridDelegate implements NodeDelegate:
 
     override fn onLayout(ctx: KoraContext, nodeId: i32, w: i32, h: i32):
         val pool = ctx.pool
-        val st = pool.getPayload(nodeId) as KeyedGridState
+        val st = pool.getPayload(nodeId) as? KeyedGridState
         if st == null:
             return
         st.innerW = LayoutHelper.maxI(0, w - ((pool.padL[nodeId] + pool.padR[nodeId]) as i32))
@@ -414,12 +457,12 @@ class KeyedGridDelegate implements NodeDelegate:
     @kora_draw
     override fn onDraw(ctx: KoraContext, nodeId: i32, canvas: Canvas, w: f32, h: f32):
         LayoutHelper.drawBoxDecor(ctx, nodeId, canvas, w, h)
-        val st = ctx.pool.getPayload(nodeId) as KeyedGridState
+        val st = ctx.pool.getPayload(nodeId) as? KeyedGridState
         if st != null:
-            st.physics.applyStretchCanvas(canvas, w, h)
+            st.physics.drawEdges(ctx, canvas, w, h)
 
     override fn onTouch(ctx: KoraContext, nodeId: i32, action: i32, x: f32, y: f32, rawX: f32, rawY: f32) -> bool:
-        val st = ctx.pool.getPayload(nodeId) as KeyedGridState
+        val st = ctx.pool.getPayload(nodeId) as? KeyedGridState
         if st == null:
             return false
         val prevPos = st.physics.scrollPos
@@ -433,7 +476,7 @@ class KeyedGridDelegate implements NodeDelegate:
 
     @kora_frame_hot
     override fn onTick(ctx: KoraContext, nodeId: i32, dtSec: f32) -> bool:
-        val st = ctx.pool.getPayload(nodeId) as KeyedGridState
+        val st = ctx.pool.getPayload(nodeId) as? KeyedGridState
         if st == null:
             return false
         val prevPos = st.physics.scrollPos
@@ -443,7 +486,7 @@ class KeyedGridDelegate implements NodeDelegate:
         return alive
 
     override fn onDetach(ctx: KoraContext, nodeId: i32):
-        val st = ctx.pool.getPayload(nodeId) as KeyedGridState
+        val st = ctx.pool.getPayload(nodeId) as? KeyedGridState
         if st != null:
             st.detach(ctx)
 
@@ -472,17 +515,38 @@ object KeyedGrid:
         return id
 
     static fn notifyDataChanged(ctx: KoraContext, gridId: i32):
-        val st = ctx.pool.getPayload(gridId) as KeyedGridState
+        val st = ctx.pool.getPayload(gridId) as? KeyedGridState
         if st == null:
             return
         st.recycleAll(ctx.pool)
         st.dataDirty = true
+        st.measuredRowSum = 0.0f
+        st.measuredRowCount = 0
         if st.innerW > 0 && st.viewportH > 0:
             st.syncWindow(ctx, gridId)
         ctx.markDirty(gridId, (NodePool.DF_MEASURE | NodePool.DF_LAYOUT | NodePool.DF_DRAW))
 
+    static fn contentPadding(ctx: KoraContext, gridId: i32, startDp: f32, topDp: f32, endDp: f32, bottomDp: f32):
+        val pool = ctx.pool
+        if !pool.isValid(gridId):
+            return
+        val rtl = LayoutHelper.isRtl(ctx)
+        pool.padL[gridId] = ctx.dp(rtl ? endDp : startDp)
+        pool.padT[gridId] = ctx.dp(topDp)
+        pool.padR[gridId] = ctx.dp(rtl ? startDp : endDp)
+        pool.padB[gridId] = ctx.dp(bottomDp)
+        val st = pool.getPayload(gridId) as? KeyedGridState
+        if st != null:
+            st.lastLayoutW = -1
+        ctx.markDirty(gridId, (NodePool.DF_MEASURE | NodePool.DF_LAYOUT | NodePool.DF_DRAW))
+
+    static fn setOnScrollChanged(ctx: KoraContext, gridId: i32, listener: Runnable):
+        val st = ctx.pool.getPayload(gridId) as? KeyedGridState
+        if st != null:
+            st.physics.onScrollChanged = listener
+
     static fn scrollTo(ctx: KoraContext, gridId: i32, pos: f32):
-        val st = ctx.pool.getPayload(gridId) as KeyedGridState
+        val st = ctx.pool.getPayload(gridId) as? KeyedGridState
         if st == null:
             return
         st.physics.stopFling()
@@ -490,24 +554,41 @@ object KeyedGrid:
         st.syncWindow(ctx, gridId)
         ctx.markDirty(gridId, (NodePool.DF_DRAW | NodePool.DF_LAYER))
 
+    static fn scrollToIndex(ctx: KoraContext, gridId: i32, index: i32, offsetPx: f32 = 0.0f):
+        val st = ctx.pool.getPayload(gridId) as? KeyedGridState
+        if st == null || st.itemCount <= 0 || st.rowCount <= 0:
+            return
+        val clamped = LayoutHelper.clampI(index, 0, st.itemCount - 1)
+        val r = st.itemRow[clamped]
+        if r >= 0 && r < st.rowCount:
+            scrollTo(ctx, gridId, st.rowOffsets.get(r) + offsetPx)
+
+    static fn getFirstVisibleItemIndex(ctx: KoraContext, gridId: i32) -> i32:
+        val st = ctx.pool.getPayload(gridId) as? KeyedGridState
+        if st == null || st.rowCount <= 0:
+            return 0
+        val pt = ctx.pool.padT[gridId]
+        val r = st.binarySearchFirstRow(LayoutHelper.maxF(0.0f, st.physics.scrollPos - pt))
+        return st.rowStartIdx.get(r)
+
     static fn getScrollOffset(ctx: KoraContext, gridId: i32) -> f32:
-        val st = ctx.pool.getPayload(gridId) as KeyedGridState
+        val st = ctx.pool.getPayload(gridId) as? KeyedGridState
         return st != null ? st.physics.scrollPos : 0.0f
 
     static fn getMaxScroll(ctx: KoraContext, gridId: i32) -> f32:
-        val st = ctx.pool.getPayload(gridId) as KeyedGridState
+        val st = ctx.pool.getPayload(gridId) as? KeyedGridState
         return st != null ? st.physics.maxScroll : 0.0f
 
     static fn getScrollProgress(ctx: KoraContext, gridId: i32) -> f32:
-        val st = ctx.pool.getPayload(gridId) as KeyedGridState
+        val st = ctx.pool.getPayload(gridId) as? KeyedGridState
         if st == null || st.physics.maxScroll <= 0.0f:
             return 0.0f
         return LayoutHelper.clampF(st.physics.scrollPos / st.physics.maxScroll, 0.0f, 1.0f)
 
     static fn getActiveCount(ctx: KoraContext, gridId: i32) -> i32:
-        val st = ctx.pool.getPayload(gridId) as KeyedGridState
+        val st = ctx.pool.getPayload(gridId) as? KeyedGridState
         return st != null ? st.activeNodes.len() : 0
 
     static fn getPooledCount(ctx: KoraContext, gridId: i32) -> i32:
-        val st = ctx.pool.getPayload(gridId) as KeyedGridState
+        val st = ctx.pool.getPayload(gridId) as? KeyedGridState
         return st != null ? st.pooledTotal() : 0

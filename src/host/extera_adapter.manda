@@ -3,19 +3,32 @@ package kora.host
 import:
     android:
         content.Context
+        os: Handler, Looper
         view.ViewGroup
     kora:
         core: KoraContext, KoraHostView
         tokens: ColorArgb, DynamicColor, HctColor
 
+interface KoraRootFactory:
+    fn build(ctx: KoraContext) -> i32
+
+class DetachDisposeRunnable implements Runnable:
+    var target: KoraContext = null
+
+    init(ctx: KoraContext):
+        target = ctx
+
+    override fn run():
+        KoraExteraAdapter.detachAndDisposeOnMain(target)
+
 # Strictly optional drop-in bridge for embedding Kora inside third-party host apps (e.g. exteraGram).
 # ZERO dependency on com.exteragram.* or org.telegram.* so every DEX stays universally portable.
 object KoraExteraAdapter:
+    static fn clampTone(t: f32) -> f32 = t < 0.0f ? 0.0f : (t > 100.0f ? 100.0f : t)
+
     static fn createContext(ctx: Context, seedColor: i32, dark: bool) -> KoraContext:
-        val koraCtx = KoraContext(ctx)
         val scheme = DynamicColor.fromSeed(seedColor, dark)
-        koraCtx.setColors(scheme)
-        return koraCtx
+        return KoraContext.createWithColors(ctx, scheme)
 
     static fn mountInto(parent: ViewGroup, koraCtx: KoraContext, rootId: i32) -> KoraHostView:
         if parent == null || koraCtx == null || koraCtx.isDisposed:
@@ -29,10 +42,39 @@ object KoraExteraAdapter:
         parent.addView(hv, lp)
         return hv
 
+    static fn mountWith(parent: ViewGroup, koraCtx: KoraContext, factory: KoraRootFactory) -> KoraHostView:
+        if parent == null || koraCtx == null || koraCtx.isDisposed || factory == null:
+            return null
+        val prev = KoraContext.setActive(koraCtx)
+        defer KoraContext.setActive(prev)
+        val rootId = factory.build(koraCtx)
+        if rootId < 0 || koraCtx.isDisposed:
+            return null
+        return mountInto(parent, koraCtx, rootId)
+
+    static fn updateRoot(koraCtx: KoraContext, rootId: i32) -> bool:
+        if koraCtx == null || koraCtx.isDisposed || rootId < 0:
+            return false
+        val hv = koraCtx.hostView
+        if hv == null || !(hv is KoraHostView):
+            return false
+        val khv = hv as KoraHostView
+        khv.mountRoot(rootId)
+        return true
+
+    static fn onPause(koraCtx: KoraContext):
+        if koraCtx != null && !koraCtx.isDisposed && koraCtx.frameClock != null:
+            koraCtx.frameClock.pause()
+
+    static fn onResume(koraCtx: KoraContext):
+        if koraCtx != null && !koraCtx.isDisposed && koraCtx.frameClock != null:
+            koraCtx.frameClock.resume()
+
     static fn syncThemeSeed(koraCtx: KoraContext, accentArgb: i32, bgArgb: i32):
         if koraCtx == null || koraCtx.isDisposed:
             return
-        val dark = bgArgb != 0 ? (ColorArgb.luminance(bgArgb) < 0.22f) : koraCtx.dark
+        # Match ColorScheme.isDark() / HCT tone < 50 threshold (~0.184 relative luminance).
+        val dark = bgArgb != 0 ? (ColorArgb.luminance(bgArgb) < 0.184f) : koraCtx.dark
         syncFromColors(koraCtx, accentArgb, bgArgb, dark)
 
     static fn syncFromColors(koraCtx: KoraContext, primaryArgb: i32, surfaceArgb: i32, dark: bool):
@@ -41,14 +83,49 @@ object KoraExteraAdapter:
         val seed = primaryArgb != 0 ? primaryArgb : 0xFF6750A4
         val scheme = DynamicColor.fromSeed(seed, dark)
         if surfaceArgb != 0:
+            val surfHue = HctColor.argbToHue(surfaceArgb)
+            val rawChroma = HctColor.argbToChroma(surfaceArgb)
+            val nChroma = rawChroma > 6.0f ? 6.0f : rawChroma
+            val nvChroma = rawChroma > 8.0f ? 8.0f : rawChroma
             val surfTone = HctColor.argbToTone(surfaceArgb)
+            val isDarkSurface = surfTone < 50.0f
             scheme.background = surfaceArgb
             scheme.surface = surfaceArgb
-            scheme.onBackground = surfTone < 50.0f ? 0xFFE6E0E9 : 0xFF1D1B20
-            scheme.onSurface = scheme.onBackground
+            if isDarkSurface:
+                scheme.surfaceDim = surfaceArgb
+                scheme.surfaceContainerLowest = HctColor.hctToArgb(surfHue, nChroma, clampTone(surfTone - 2.0f))
+                scheme.surfaceContainerLow = HctColor.hctToArgb(surfHue, nChroma, clampTone(surfTone + 4.0f))
+                scheme.surfaceContainer = HctColor.hctToArgb(surfHue, nChroma, clampTone(surfTone + 6.0f))
+                scheme.surfaceContainerHigh = HctColor.hctToArgb(surfHue, nChroma, clampTone(surfTone + 11.0f))
+                scheme.surfaceContainerHighest = HctColor.hctToArgb(surfHue, nChroma, clampTone(surfTone + 16.0f))
+                scheme.surfaceBright = HctColor.hctToArgb(surfHue, nChroma, clampTone(surfTone + 18.0f))
+                scheme.surfaceVariant = HctColor.hctToArgb(surfHue, nvChroma, clampTone(surfTone + 22.0f))
+                scheme.onBackground = HctColor.hctToArgb(surfHue, nChroma, 90.0f)
+                scheme.onSurface = scheme.onBackground
+                scheme.onSurfaceVariant = HctColor.hctToArgb(surfHue, nvChroma, 80.0f)
+                scheme.outline = HctColor.hctToArgb(surfHue, nvChroma, 60.0f)
+                scheme.outlineVariant = HctColor.hctToArgb(surfHue, nvChroma, clampTone(surfTone + 24.0f))
+                scheme.inverseSurface = HctColor.hctToArgb(surfHue, nChroma, 90.0f)
+                scheme.inverseOnSurface = HctColor.hctToArgb(surfHue, nChroma, 20.0f)
+            else:
+                scheme.surfaceBright = surfaceArgb
+                scheme.surfaceDim = HctColor.hctToArgb(surfHue, nChroma, clampTone(surfTone - 11.0f))
+                scheme.surfaceContainerLowest = HctColor.hctToArgb(surfHue, nChroma, clampTone(surfTone + 2.0f))
+                scheme.surfaceContainerLow = HctColor.hctToArgb(surfHue, nChroma, clampTone(surfTone - 2.0f))
+                scheme.surfaceContainer = HctColor.hctToArgb(surfHue, nChroma, clampTone(surfTone - 4.0f))
+                scheme.surfaceContainerHigh = HctColor.hctToArgb(surfHue, nChroma, clampTone(surfTone - 6.0f))
+                scheme.surfaceContainerHighest = HctColor.hctToArgb(surfHue, nChroma, clampTone(surfTone - 8.0f))
+                scheme.surfaceVariant = HctColor.hctToArgb(surfHue, nvChroma, clampTone(surfTone - 8.0f))
+                scheme.onBackground = HctColor.hctToArgb(surfHue, nChroma, 10.0f)
+                scheme.onSurface = scheme.onBackground
+                scheme.onSurfaceVariant = HctColor.hctToArgb(surfHue, nvChroma, 30.0f)
+                scheme.outline = HctColor.hctToArgb(surfHue, nvChroma, 50.0f)
+                scheme.outlineVariant = HctColor.hctToArgb(surfHue, nvChroma, clampTone(surfTone - 18.0f))
+                scheme.inverseSurface = HctColor.hctToArgb(surfHue, nChroma, 20.0f)
+                scheme.inverseOnSurface = HctColor.hctToArgb(surfHue, nChroma, 95.0f)
         koraCtx.setColors(scheme)
 
-    static fn detachAndDispose(koraCtx: KoraContext):
+    static fn detachAndDisposeOnMain(koraCtx: KoraContext):
         if koraCtx == null:
             return
         val hv = koraCtx.hostView
@@ -62,3 +139,12 @@ object KoraExteraAdapter:
                 vg.removeView(hv)
         if !koraCtx.isDisposed:
             koraCtx.dispose()
+
+    static fn detachAndDispose(koraCtx: KoraContext):
+        if koraCtx == null:
+            return
+        val mainLooper = Looper.getMainLooper()
+        if mainLooper != null && Looper.myLooper() != mainLooper:
+            Handler(mainLooper).post(DetachDisposeRunnable(koraCtx))
+            return
+        detachAndDisposeOnMain(koraCtx)

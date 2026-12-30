@@ -1,0 +1,274 @@
+package kora.tests
+
+import:
+    java.lang.Float
+    kora.core:
+        BoundsConst, ComputedF32, ComputedI32, ErrorBoundary, FloatComputer
+        IntComputer, KoraContext, KoraHaptics, NodePool, SignalBool, SignalF32
+        SignalI32, SignalObj, SignalStr
+
+class CounterRunnable implements Runnable:
+    var count: i32 = 0
+    var throwOnRun: bool = false
+
+    override fn run():
+        count = count + 1
+        if throwOnRun:
+            throw RuntimeException("boom")
+
+class ConstFloatComputer implements FloatComputer:
+    var source: SignalI32
+    var calls: i32 = 0
+
+    init(s: SignalI32):
+        source = s
+
+    override fn compute() -> f32:
+        calls = calls + 1
+        val v = source.get()
+        return v > 0 ? 10.0f : 20.0f
+
+class ConstIntComputer implements IntComputer:
+    var source: SignalI32
+    var calls: i32 = 0
+
+    init(s: SignalI32):
+        source = s
+
+    override fn compute() -> i32:
+        calls = calls + 1
+        return source.get() > 0 ? 1 : 2
+
+class DisposeCtxRunnable implements Runnable:
+    var target: KoraContext
+    var ran: i32 = 0
+
+    init(ctx: KoraContext):
+        target = ctx
+
+    override fn run():
+        ran = ran + 1
+        target.dispose()
+
+fn glueApprox(a: f32, b: f32, eps: f32) -> bool:
+    val d = a - b
+    return (d < 0.0f ? -d : d) <= eps
+
+test "node pool free clears state cancels springs blocks disabled hitTest and transforms":
+    val ctx = KoraContext(null)
+    val pool = ctx.pool
+    val root = pool.alloc(NodePool.NK_BOX)
+    val back = pool.alloc(NodePool.NK_SURFACE)
+    val disabledFront = pool.alloc(NodePool.NK_SURFACE)
+
+    pool.x[root] = 0.0f
+    pool.y[root] = 0.0f
+    pool.w[root] = 300.0f
+    pool.h[root] = 300.0f
+
+    pool.x[back] = 10.0f
+    pool.y[back] = 10.0f
+    pool.w[back] = 100.0f
+    pool.h[back] = 100.0f
+    pool.setFlag(back, NodePool.NF_CLICKABLE, true)
+
+    pool.x[disabledFront] = 20.0f
+    pool.y[disabledFront] = 20.0f
+    pool.w[disabledFront] = 80.0f
+    pool.h[disabledFront] = 80.0f
+    pool.setFlag(disabledFront, NodePool.NF_CLICKABLE, true)
+    pool.setFlag(disabledFront, NodePool.NF_ENABLED, false)
+
+    pool.appendChild(root, back)
+    pool.appendChild(root, disabledFront)
+
+    # Disabled front node must block hitTest so taps cannot fall through to back sibling
+    assert pool.hitTest(root, 40.0f, 40.0f) == disabledFront
+    assert pool.hitTest(root, 15.0f, 15.0f) == back
+
+    # localToRootOffset accounts for scaleX/scaleY around node center
+    val scaled = pool.alloc(NodePool.NK_BOX)
+    pool.x[scaled] = 10.0f
+    pool.y[scaled] = 20.0f
+    pool.w[scaled] = 100.0f
+    pool.h[scaled] = 50.0f
+    pool.scaleX[scaled] = 2.0f
+    pool.scaleY[scaled] = 2.0f
+    val sOff = pool.localToRootOffset(scaled)
+    assert glueApprox(sOff.x, -40.0f, 0.01f)
+    assert glueApprox(sOff.y, -5.0f, 0.01f)
+
+    # Free cancels active springs on that node and clears links/scroll before ID reuse
+    val h = ctx.springs.animate(disabledFront, 0, 0.0f, 50.0f, 400.0f, 0.9f)
+    assert !ctx.springs.isSettled(h)
+    pool.scrollX[disabledFront] = 33.0f
+    pool.free(disabledFront)
+    assert !pool.isValid(disabledFront)
+    assert ctx.springs.isSettled(h)
+    assert pool.scrollX[disabledFront] == 0.0f
+    assert pool.parent[disabledFront] == -1
+    val reused = pool.alloc(NodePool.NK_TEXT)
+    assert reused == disabledFront
+    assert pool.isValid(reused)
+
+    # Dialog role class name
+    assert NodePool.roleCodeToClassName(NodePool.A11Y_ROLE_DIALOG) == "android.app.Dialog"
+    ctx.dispose()
+
+test "signals unsubscribe dedup nan safety and computed change suppression":
+    val si = SignalI32(1)
+    val cb1 = CounterRunnable()
+    val cb2 = CounterRunnable()
+    cb1.throwOnRun = true
+
+    si.subscribe(10, NodePool.DF_DRAW)
+    si.subscribe(10, NodePool.DF_LAYOUT)
+    assert si.subNodes.len() == 1
+    assert si.subMasks.get(0) == (NodePool.DF_DRAW | NodePool.DF_LAYOUT)
+
+    si.subscribeCallback(cb1)
+    si.subscribeCallback(cb1)
+    si.subscribeCallback(cb2)
+    assert si.callbacks.size() == 2
+
+    # Throwing cb1 must not prevent cb2 from running
+    si.set(2)
+    assert cb1.count == 1
+    assert cb2.count == 1
+
+    si.unsubscribeCallback(cb1)
+    si.unsubscribe(10)
+    assert si.subNodes.len() == 0
+    si.set(3)
+    assert cb1.count == 1
+    assert cb2.count == 2
+
+    # SignalF32 NaN safety: consecutive NaN sets do not trigger repeated notifications
+    val sf = SignalF32(0.0f)
+    val fcb = CounterRunnable()
+    sf.subscribeCallback(fcb)
+    val nan = Float.intBitsToFloat(0x7FC00000)
+    sf.set(nan)
+    val vAfterFirstNan = sf.version
+    sf.set(nan)
+    assert sf.version == vAfterFirstNan
+    assert fcb.count == 1
+
+    # ComputedF32 / ComputedI32 dedup nodeIds and suppress unchanged notifications
+    val csrc = SignalI32(1)
+    val cfb = CounterRunnable()
+    val cf = ComputedF32(ConstFloatComputer(csrc))
+    cf.subscribe(5, NodePool.DF_DRAW)
+    cf.subscribe(5, NodePool.DF_LAYER)
+    assert cf.subNodes.len() == 1
+    cf.subscribeCallback(cfb)
+    assert glueApprox(cf.get(), 10.0f, 0.001f)
+    csrc.set(2)
+    cf.invalidate()
+    assert cfb.count == 0
+    csrc.set(-1)
+    cf.invalidate()
+    assert cfb.count == 1
+    assert glueApprox(cf.get(), 20.0f, 0.001f)
+    cf.unsubscribe(5)
+    cf.unsubscribeCallback(cfb)
+    assert cf.subNodes.len() == 0 && cf.callbacks.size() == 0
+
+    val cib = CounterRunnable()
+    val ci = ComputedI32(ConstIntComputer(csrc))
+    ci.subscribe(7, NodePool.DF_DRAW)
+    ci.subscribe(7, NodePool.DF_LAYOUT)
+    assert ci.subNodes.len() == 1
+    ci.subscribeCallback(cib)
+    assert ci.get() == 2
+    csrc.set(-5)
+    ci.invalidate()
+    assert cib.count == 0
+    csrc.set(5)
+    ci.invalidate()
+    assert cib.count == 1
+    assert ci.get() == 1
+    ci.unsubscribe(7)
+    ci.unsubscribeCallback(cib)
+    assert ci.subNodes.len() == 0 && ci.callbacks.size() == 0
+
+    # Other signal types support unsubscribe
+    val sb = SignalBool(false)
+    sb.subscribe(1, NodePool.DF_DRAW)
+    sb.unsubscribe(1)
+    assert sb.subNodes.len() == 0
+    val ss = SignalStr("a")
+    ss.subscribe(2, NodePool.DF_DRAW)
+    ss.unsubscribe(2)
+    assert ss.subNodes.len() == 0
+    val so = SignalObj(null)
+    so.subscribe(3, NodePool.DF_DRAW)
+    so.unsubscribe(3)
+    assert so.subNodes.len() == 0
+
+test "kora context nested interleaved mount and theme listener safety":
+    KoraContext.setActive(null)
+    val a = KoraContext(null)
+    val b = KoraContext(null)
+
+    # Interleaved beginMount/endMount: A -> B -> end A -> end B
+    a.beginMount(1)
+    assert KoraContext.active() == a
+    b.beginMount(2)
+    assert KoraContext.active() == b
+    a.endMount()
+    assert KoraContext.active() == b
+    b.endMount()
+    assert KoraContext.active() == null
+
+    # Nested mount with disposed previous active context must not restore disposed ctx
+    KoraContext.setActive(a)
+    b.beginMount(3)
+    a.dispose()
+    b.endMount()
+    assert KoraContext.active() == null
+
+    # Theme listener dedup, removal, and mid-notification dispose guard
+    val c = KoraContext(null)
+    val t1 = CounterRunnable()
+    val tDisposer = DisposeCtxRunnable(c)
+    c.onThemeChanged(t1)
+    c.onThemeChanged(t1)
+    assert c.activeThemeListeners.size() == 1
+    c.removeThemeListener(t1)
+    assert c.activeThemeListeners.size() == 0
+    c.onThemeChanged(tDisposer)
+    c.onThemeChanged(t1)
+    c.notifyThemeChanged()
+    assert tDisposer.ran == 1
+    assert t1.count == 0
+    assert c.isDisposed
+    b.dispose()
+
+test "error boundary isolation bounds constants and haptics null safety":
+    val c1 = KoraContext(null)
+    val c2 = KoraContext(null)
+    val bad1 = CounterRunnable()
+    bad1.throwOnRun = true
+    assert !ErrorBoundary.runSafe(c1, "test_c1", bad1)
+    assert c1.errorCount == 1
+    assert c2.errorCount == 0
+    assert ErrorBoundary.getLastError(c1).length() > 0
+    assert ErrorBoundary.getLastError(c2).length() == 0
+    ErrorBoundary.clearError(c1)
+    assert ErrorBoundary.getLastError(c1).length() == 0
+
+    assert BoundsConst.INF == 0x3FFFFFFF
+    assert BoundsConst.SIZE_WRAP == -1.0f
+    assert BoundsConst.SIZE_FILL == -2.0f
+
+    assert !KoraHaptics.dragStart(null)
+    assert !KoraHaptics.gestureStart(null)
+    assert !KoraHaptics.gestureEnd(null)
+    assert !KoraHaptics.clockTick(null)
+    assert !KoraHaptics.contextClick(null)
+    assert !KoraHaptics.virtualKey(null)
+    assert !KoraHaptics.textHandleMove(null)
+
+    c1.dispose()
+    c2.dispose()

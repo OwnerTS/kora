@@ -14,7 +14,7 @@ value struct WidthBounds:
         val p = px < 0 ? 0 : px
         return WidthBounds(0, p)
 
-    static fn unbounded() -> WidthBounds = WidthBounds(0, 0x3FFFFFFF)
+    static fn unbounded() -> WidthBounds = WidthBounds(0, BoundsConst.INF)
 
     static fn of(minPx: i32, maxPx: i32) -> WidthBounds:
         val lo = minPx < 0 ? 0 : minPx
@@ -22,7 +22,7 @@ value struct WidthBounds:
         return WidthBounds(lo, hi)
 
     inline fn isFixed() -> bool = min == max
-    inline fn hasMax() -> bool = max < 0x3FFFFFFF
+    inline fn hasMax() -> bool = max < BoundsConst.INF
 
     inline fn constrain(v: i32) -> i32:
         if v < min:
@@ -48,7 +48,7 @@ value struct HeightBounds:
         val p = px < 0 ? 0 : px
         return HeightBounds(0, p)
 
-    static fn unbounded() -> HeightBounds = HeightBounds(0, 0x3FFFFFFF)
+    static fn unbounded() -> HeightBounds = HeightBounds(0, BoundsConst.INF)
 
     static fn of(minPx: i32, maxPx: i32) -> HeightBounds:
         val lo = minPx < 0 ? 0 : minPx
@@ -56,7 +56,7 @@ value struct HeightBounds:
         return HeightBounds(lo, hi)
 
     inline fn isFixed() -> bool = min == max
-    inline fn hasMax() -> bool = max < 0x3FFFFFFF
+    inline fn hasMax() -> bool = max < BoundsConst.INF
 
     inline fn constrain(v: i32) -> i32:
         if v < min:
@@ -121,6 +121,6 @@ value struct CornerRadii:
     inline fn isUniform() -> bool = tl == tr && tr == br && br == bl
 
 object BoundsConst:
-    const INF: i32 = 0x3FFFFFFF
-    const SIZE_WRAP: f32 = -1.0f
-    const SIZE_FILL: f32 = -2.0f
+    static const INF: i32 = 0x3FFFFFFF
+    static const SIZE_WRAP: f32 = -1.0f
+    static const SIZE_FILL: f32 = -2.0f

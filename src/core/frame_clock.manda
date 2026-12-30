@@ -1,21 +1,39 @@
 package kora.core
 
 import:
-    android.view.Choreographer
+    android:
+        animation.ValueAnimator
+        content.Context
+        os.Build
+        provider.Settings
+        view: Choreographer, WindowManager
+    java.util.ArrayList
+    kora.motion: InfiniteTransitionManager, SharedElementState
     std: bench, col
 
 # Single Choreographer frame loop per KoraContext.
-# Auto-stops when springs, tickNodes, and pending invalidations are all idle (0% CPU!).
+# Auto-stops when springs, tickNodes, infinite transitions, shared elements, and invalidations are idle (0% CPU!).
 
 class FrameClock implements Choreographer.FrameCallback:
+    static var cachedDurationScale: f32 = 1.0f
+    static var scaleInitialized: bool = false
+
     var ctx: KoraContext = null
     var choreographer: Choreographer = null
     var scheduled: bool = false
+    var paused: bool = false
     var inDoFrame: bool = false
     var frameRequested: bool = false
     var lastFrameNanos: i64 = 0
+    var lastFrameTimeNanos: i64 = 0
+    var cachedRefreshHz: f32 = 0.0f
+    var cachedFrameDtSec: f32 = 0.016667f
     var tickNodes: IntList = IntList(16)
     var parkedTickNodes: IntList = IntList(16)
+    var tickSnapshot: IntList = IntList(16)
+    var selfDirtyTickNodes: IntList = IntList(8)
+    var infiniteTransitions: InfiniteTransitionManager = null
+    var sharedElements: ArrayList = null
 
     # Frame profiler metrics (120Hz budget = 8333us, 60Hz budget = 16666us)
     var lastFrameUs: i32 = 0
@@ -28,6 +46,129 @@ class FrameClock implements Choreographer.FrameCallback:
 
     init(owner: KoraContext):
         ctx = owner
+        if owner != null && owner.androidContext != null:
+            refreshDurationScale(owner.androidContext)
+
+    static fn refreshDurationScale(androidCtx: Context) -> f32:
+        try:
+            if !ValueAnimator.areAnimatorsEnabled():
+                cachedDurationScale = 0.0f
+                scaleInitialized = true
+                return 0.0f
+        catch e:
+            pass
+        if api >= 33:
+            if Build.VERSION.SDK_INT >= 33:
+                try:
+                    val s = ValueAnimator.getDurationScale()
+                    val safe = ((s - s) == 0.0f && s >= 0.0f) ? s : 0.0f
+                    cachedDurationScale = safe
+                    scaleInitialized = true
+                    return safe
+                catch e:
+                    pass
+        if androidCtx != null:
+            try:
+                val cr = androidCtx.getContentResolver()
+                if cr != null:
+                    val s = Settings.Global.getFloat(cr, Settings.Global.ANIMATOR_DURATION_SCALE, 1.0f)
+                    val safe = ((s - s) == 0.0f && s >= 0.0f) ? s : 0.0f
+                    cachedDurationScale = safe
+                    scaleInitialized = true
+                    return safe
+            catch e:
+                pass
+        scaleInitialized = true
+        return cachedDurationScale
+
+    static fn getDurationScale() -> f32:
+        try:
+            if !ValueAnimator.areAnimatorsEnabled():
+                cachedDurationScale = 0.0f
+                return 0.0f
+        catch e:
+            pass
+        if api >= 33:
+            if Build.VERSION.SDK_INT >= 33:
+                try:
+                    val s = ValueAnimator.getDurationScale()
+                    val safe = ((s - s) == 0.0f && s >= 0.0f) ? s : 0.0f
+                    cachedDurationScale = safe
+                    return safe
+                catch e:
+                    pass
+        return cachedDurationScale
+
+    static fn areAnimatorsEnabled() -> bool = getDurationScale() > 0.0f
+
+    fn ensureInfiniteTransitions() -> InfiniteTransitionManager:
+        if infiniteTransitions == null:
+            infiniteTransitions = InfiniteTransitionManager()
+        return infiniteTransitions
+
+    fn setInfiniteTransitions(mgr: InfiniteTransitionManager) -> void:
+        infiniteTransitions = mgr
+        if mgr != null && mgr.activeCount() > 0:
+            requestFrame()
+
+    fn registerSharedElement(st: SharedElementState) -> void:
+        if st == null:
+            return
+        if sharedElements == null:
+            sharedElements = ArrayList()
+        if !sharedElements.contains(st):
+            sharedElements.add(st)
+        if st.isActive:
+            requestFrame()
+
+    fn unregisterSharedElement(st: SharedElementState) -> void:
+        if st != null && sharedElements != null:
+            sharedElements.remove(st)
+
+    fn hasActiveExtraAnims() -> bool:
+        if infiniteTransitions != null && infiniteTransitions.activeCount() > 0:
+            return true
+        if sharedElements != null:
+            val n = sharedElements.size()
+            for i in 0..n:
+                val st = sharedElements.get(i) as? SharedElementState
+                if st != null && st.isActive:
+                    return true
+        return false
+
+    fn setSelfDirtyTick(nodeId: i32, selfMarksDirty: bool) -> void:
+        val idx = selfDirtyTickNodes.indexOf(nodeId)
+        if selfMarksDirty:
+            if idx < 0:
+                selfDirtyTickNodes.add(nodeId)
+        elif idx >= 0:
+            val last = selfDirtyTickNodes.len() - 1
+            if idx < last:
+                selfDirtyTickNodes.set(idx, selfDirtyTickNodes.get(last))
+            selfDirtyTickNodes.pop() orelse -1
+
+    fn refreshDisplayRate() -> void:
+        var hz: f32 = 0.0f
+        if ctx != null && ctx.hostView != null:
+            try:
+                val d = ctx.hostView.getDisplay()
+                if d != null:
+                    hz = d.getRefreshRate()
+            catch e:
+                hz = 0.0f
+        if hz <= 0.0f && ctx != null && ctx.androidContext != null:
+            try:
+                val wm = ctx.androidContext.getSystemService(Context.WINDOW_SERVICE) as? WindowManager
+                if wm != null:
+                    val d = wm.getDefaultDisplay()
+                    if d != null:
+                        hz = d.getRefreshRate()
+            catch e:
+                hz = 0.0f
+        if (hz - hz) == 0.0f && hz >= 24.0f && hz <= 240.0f:
+            cachedRefreshHz = hz
+            val dt = 1.0f / hz
+            cachedFrameDtSec = dt < 0.004f ? 0.004f : (dt > 0.041667f ? 0.041667f : dt)
 
     fn ensureChoreographer() -> bool:
         if choreographer != null:
@@ -60,8 +201,19 @@ class FrameClock implements Choreographer.FrameCallback:
             else:
                 i = i + 1
 
-    fn requestFrame():
+    fn hasVisiblePendingSpring() -> bool:
         if ctx == null || ctx.isDisposed:
+            return false
+        val pool = ctx.pool
+        val springs = ctx.springs
+        for s in 0..springs.activeCount:
+            val nid = springs.getActiveNodeId(s)
+            if pool.isValid(nid) && pool.isEffectivelyVisible(nid):
+                return true
+        return false
+
+    fn requestFrame():
+        if ctx == null || ctx.isDisposed || paused:
             return
         wakeParkedTicks()
         frameRequested = true
@@ -99,15 +251,38 @@ class FrameClock implements Choreographer.FrameCallback:
                 parkedTickNodes.set(pidx, parkedTickNodes.get(plast))
             parkedTickNodes.pop() orelse -1
 
+    fn pause() -> void:
+        paused = true
+        if scheduled && choreographer != null:
+            try:
+                choreographer.removeFrameCallback(self)
+            catch e:
+                pass
+        scheduled = false
+        lastFrameNanos = 0
+        lastFrameTimeNanos = 0
+
+    fn resume() -> void:
+        if ctx == null || ctx.isDisposed:
+            return
+        paused = false
+        refreshDurationScale(ctx.androidContext)
+        refreshDisplayRate()
+        wakeParkedTicks()
+        if frameRequested || hasVisiblePendingSpring() || tickNodes.len() > 0 || hasActiveExtraAnims():
+            if !scheduled && !inDoFrame && ensureChoreographer():
+                scheduled = true
+                choreographer.postFrameCallback(self)
+
     override fn doFrame(frameTimeNanos: i64):
         if inDoFrame:
             return
         scheduled = false
-        if ctx == null || ctx.isDisposed:
+        if ctx == null || ctx.isDisposed || paused:
             return
         # Guard against duplicate Choreographer deliveries for the same vsync timestamp
         if lastFrameNanos > 0 && frameTimeNanos == lastFrameNanos:
-            if (ctx.springs.activeCount > 0 || tickNodes.len() > 0 || frameRequested) && ensureChoreographer():
+            if (hasVisiblePendingSpring() || tickNodes.len() > 0 || hasActiveExtraAnims() || frameRequested) && ensureChoreographer():
                 scheduled = true
                 choreographer.postFrameCallback(self)
             return
@@ -116,11 +291,9 @@ class FrameClock implements Choreographer.FrameCallback:
         defer inDoFrame = false
 
         val startNs = Bench.nowNs()
-        var dtSec: f32 = (fps > 75.0f ? (1.0f / fps) : 0.016667f)
-        if dtSec < 0.004f:
-            dtSec = 0.004f
-        elif dtSec > 0.016667f:
-            dtSec = 0.016667f
+        if cachedRefreshHz <= 0.0f:
+            refreshDisplayRate()
+        var dtSec: f32 = cachedFrameDtSec
         if lastFrameNanos > 0 && frameTimeNanos > lastFrameNanos:
             val deltaNs = frameTimeNanos - lastFrameNanos
             val rawDt = ((deltaNs as f64) / 1.0e9) as f32
@@ -128,24 +301,59 @@ class FrameClock implements Choreographer.FrameCallback:
             val instFps = 1.0f / dtSec
             fps = fps <= 0.0f ? instFps : (fps * 0.85f + instFps * 0.15f)
         lastFrameNanos = frameTimeNanos
+        lastFrameTimeNanos = frameTimeNanos
 
-        # 1. Mark visible active spring nodes dirty before ticking so settled frame renders final value
+        if !scaleInitialized:
+            refreshDurationScale(ctx.androidContext)
+        val durScale = FrameClock.getDurationScale()
+
+        # 1. Tick only visible springs (hidden springs stay parked so Choreographer goes idle!)
+        #    and mark dirty only nodes whose spring value actually moved or settled.
         val pool = ctx.pool
         val springs = ctx.springs
         val springCount = springs.activeCount
-        var hasVisibleSpring = false
         for s in 0..springCount:
             val nid = springs.getActiveNodeId(s)
+            val vis = pool.isValid(nid) && pool.isEffectivelyVisible(nid)
+            springs.setSlotVisible(s, vis)
+        val springsActive = springs.tickAllScaled(dtSec, durScale)
+        var hasVisibleSpring = false
+        for m in 0..springs.lastMovedCount:
+            val nid = springs.lastMovedNodeIds[m]
             if pool.isValid(nid) && pool.isEffectivelyVisible(nid):
-                pool.markDirty(nid, (NodePool.DF_DRAW | NodePool.DF_LAYER))
+                val dirtyMask = (NodePool.DF_DRAW | NodePool.DF_LAYER)
+                if ((pool.dirtyFlags[nid] & dirtyMask) != dirtyMask):
+                    pool.markDirty(nid, dirtyMask)
                 hasVisibleSpring = true
-        val springsActive = springs.tickAll(dtSec)
 
-        # 2. Tick registered animated nodes; park hidden ones so invisible tabs use 0% CPU
-        var i = 0
+        # 2. Tick InfiniteTransitionManager & SharedElementState instances honoring durationScale
+        var extraActive = false
+        var hasExtraMoved = false
+        if infiniteTransitions != null:
+            infiniteTransitions.durationScale = durScale
+            if infiniteTransitions.tickAll(dtSec):
+                extraActive = true
+                hasExtraMoved = true
+        if sharedElements != null:
+            val sn = sharedElements.size()
+            for si in 0..sn:
+                val st = sharedElements.get(si) as? SharedElementState
+                if st != null && st.isActive:
+                    hasExtraMoved = true
+                    if st.tickScaled(dtSec, durScale):
+                        extraActive = true
+
+        # 3. Tick registered animated nodes via snapshot (prevents swap-remove skip bugs!)
+        tickSnapshot.clear()
+        val tn = tickNodes.len()
+        for k in 0..tn:
+            tickSnapshot.add(tickNodes.get(k))
         var hasVisibleTick = false
-        while i < tickNodes.len():
-            val nid = tickNodes.get(i)
+        val dirtyMask = (NodePool.DF_DRAW | NodePool.DF_LAYER)
+        for ti in 0..tickSnapshot.len():
+            val nid = tickSnapshot.get(ti)
+            if !tickNodes.contains(nid):
+                continue
             var keep = false
             var parked = false
             if pool.isValid(nid):
@@ -156,25 +364,27 @@ class FrameClock implements Choreographer.FrameCallback:
                 else:
                     val d = pool.getDelegate(nid)
                     if d != null:
+                        val beforeFlags = pool.dirtyFlags[nid]
                         try:
                             keep = d.onTick(ctx, nid, dtSec)
                         catch e:
                             ctx.errorCount = ctx.errorCount + 1
                             keep = false
+                        val selfDirty = selfDirtyTickNodes.contains(nid)
                         if pool.isValid(nid):
-                            pool.markDirty(nid, (NodePool.DF_DRAW | NodePool.DF_LAYER))
-                        hasVisibleTick = true
-            if i < tickNodes.len() && tickNodes.get(i) == nid:
-                if keep && !parked:
-                    i = i + 1
-                else:
-                    val last = tickNodes.len() - 1
-                    if i < last:
-                        tickNodes.set(i, tickNodes.get(last))
-                    tickNodes.pop() orelse -1
+                            val afterFlags = pool.dirtyFlags[nid]
+                            if selfDirty:
+                                if afterFlags != beforeFlags:
+                                    hasVisibleTick = true
+                            else:
+                                if ((afterFlags & dirtyMask) != dirtyMask):
+                                    pool.markDirty(nid, dirtyMask)
+                                hasVisibleTick = true
+            if !keep || parked:
+                removeTick(nid)
 
-        # 3. Flush dirty measure/layout/draw to hostView only when something visible changed
-        val shouldInvalidate = frameRequested || hasVisibleSpring || hasVisibleTick
+        # 4. Flush dirty measure/layout/draw to hostView only when something visible changed
+        val shouldInvalidate = frameRequested || hasVisibleSpring || hasVisibleTick || hasExtraMoved
         frameRequested = false
         val hv = ctx.hostView
         if hv != null && shouldInvalidate:
@@ -182,7 +392,7 @@ class FrameClock implements Choreographer.FrameCallback:
                 hv.requestLayout()
             hv.invalidate()
 
-        # 4. Track frame timing stats with zero per-frame allocations or logging
+        # 5. Track frame timing stats with zero per-frame allocations or logging
         val elapsedUs = ((Bench.nowNs() - startNs) / 1000) as i32
         lastFrameUs = elapsedUs
         frameCount = frameCount + 1
@@ -193,13 +403,14 @@ class FrameClock implements Choreographer.FrameCallback:
         if elapsedUs > 16666:
             jank60Count = jank60Count + 1
 
-        # 5. Auto-stop when idle (0% CPU!), and never double-post callbacks
-        if springsActive || tickNodes.len() > 0 || frameRequested:
-            if !scheduled && ensureChoreographer():
+        # 6. Auto-stop when idle (0% CPU!), and never double-post callbacks
+        if springsActive || tickNodes.len() > 0 || extraActive || frameRequested:
+            if !paused && !scheduled && ensureChoreographer():
                 scheduled = true
                 choreographer.postFrameCallback(self)
         else:
             lastFrameNanos = 0
+            lastFrameTimeNanos = 0
 
     fn stop():
         if scheduled && choreographer != null:
@@ -208,9 +419,15 @@ class FrameClock implements Choreographer.FrameCallback:
             catch e:
                 pass
         scheduled = false
+        paused = false
         inDoFrame = false
         frameRequested = false
         lastFrameNanos = 0
+        lastFrameTimeNanos = 0
         tickNodes.clear()
         parkedTickNodes.clear()
+        tickSnapshot.clear()
+        selfDirtyTickNodes.clear()
+        if sharedElements != null:
+            sharedElements.clear()
         choreographer = null

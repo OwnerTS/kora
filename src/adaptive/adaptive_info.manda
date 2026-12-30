@@ -5,37 +5,87 @@ import:
         content.Context
         graphics.Rect
         view.WindowManager
+    java.util.ArrayList
     kora.core.KoraContext
 
-# Foldable posture metadata (hinge orientation and separating bounds in window pixels).
+# Individual display hinge / fold feature descriptor in window pixels.
+class HingeInfo:
+    var boundsPx: Rect = Rect()
+    var isVertical: bool = false
+    var isSeparating: bool = false
+    var isOccluding: bool = false
+    var isHalfOpened: bool = false
+
+    init(
+        boundsPx: Rect,
+        isVertical: bool,
+        isSeparating: bool,
+        isOccluding: bool = false,
+        isHalfOpened: bool = false
+    ):
+        if boundsPx != null:
+            self.boundsPx = Rect(boundsPx)
+        self.isVertical = isVertical
+        self.isSeparating = isSeparating
+        self.isOccluding = isOccluding
+        self.isHalfOpened = isHalfOpened
+
+    fn isHorizontal() -> bool = !isVertical
+
+    fn widthPx() -> i32:
+        val w = boundsPx.width()
+        return w > 0 ? w : 0
+
+    fn heightPx() -> i32:
+        val h = boundsPx.height()
+        return h > 0 ? h : 0
+
+# Foldable posture metadata (hinge orientation, separation flag, and full hinge list).
 class Posture:
     var isTabletop: bool = false
     var isBook: bool = false
     var hasVerticalHinge: bool = false
     var hasHorizontalHinge: bool = false
+    var isSeparating: bool = false
     var hingeBoundsPx: Rect = null
+    var hingeList: ArrayList = ArrayList()
 
     init(
         isTabletop: bool = false,
         isBook: bool = false,
         hasVerticalHinge: bool = false,
         hasHorizontalHinge: bool = false,
-        hingeBoundsPx: Rect = null
+        hingeBoundsPx: Rect = null,
+        isSeparating: bool = false
     ):
         self.isTabletop = isTabletop
         self.isBook = isBook
         self.hasVerticalHinge = hasVerticalHinge
         self.hasHorizontalHinge = hasHorizontalHinge
+        self.isSeparating = isSeparating || isTabletop || isBook
         if hingeBoundsPx != null:
-            self.hingeBoundsPx = Rect(hingeBoundsPx)
+            val copy = Rect(hingeBoundsPx)
+            self.hingeBoundsPx = copy
+            val vertical = hasVerticalHinge || (!hasHorizontalHinge && copy.height() >= copy.width())
+            self.hingeList.add(HingeInfo(copy, vertical, self.isSeparating, false, isTabletop || isBook))
 
-    static fn flat() -> Posture = Posture(false, false, false, false, null)
+    static fn flat() -> Posture = Posture(false, false, false, false, null, false)
 
-    static fn book(hingeBoundsPx: Rect, isHalfOpened: bool = true) -> Posture:
-        return Posture(false, isHalfOpened, true, false, hingeBoundsPx)
+    static fn book(hingeBoundsPx: Rect, isHalfOpened: bool = true, isSeparating: bool = true, isOccluding: bool = false) -> Posture:
+        val p = Posture(false, isHalfOpened, true, false, hingeBoundsPx, isSeparating || isHalfOpened || isOccluding)
+        if p.hingeList.size() > 0:
+            val info = p.hingeList.get(0) as? HingeInfo
+            if info != null:
+                info.isOccluding = isOccluding
+        return p
 
-    static fn tabletop(hingeBoundsPx: Rect, isHalfOpened: bool = true) -> Posture:
-        return Posture(isHalfOpened, false, false, true, hingeBoundsPx)
+    static fn tabletop(hingeBoundsPx: Rect, isHalfOpened: bool = true, isSeparating: bool = true, isOccluding: bool = false) -> Posture:
+        val p = Posture(isHalfOpened, false, false, true, hingeBoundsPx, isSeparating || isHalfOpened || isOccluding)
+        if p.hingeList.size() > 0:
+            val info = p.hingeList.get(0) as? HingeInfo
+            if info != null:
+                info.isOccluding = isOccluding
+        return p
 
     static fn fromHinge(hingeBoundsPx: Rect, isHalfOpened: bool, viewportWidthPx: i32, viewportHeightPx: i32) -> Posture:
         if hingeBoundsPx == null:
@@ -45,13 +95,76 @@ class Posture:
         val isVertical = hh >= hw
         if isVertical:
             val valid = viewportWidthPx <= 0 || (hingeBoundsPx.left > 0 && hingeBoundsPx.right < viewportWidthPx)
-            return Posture(false, isHalfOpened && valid, valid, false, hingeBoundsPx)
+            val sep = isHalfOpened && valid
+            return Posture(false, sep, valid, false, hingeBoundsPx, sep)
         val validH = viewportHeightPx <= 0 || (hingeBoundsPx.top > 0 && hingeBoundsPx.bottom < viewportHeightPx)
-        return Posture(isHalfOpened && validH, false, false, validH, hingeBoundsPx)
+        val sepH = isHalfOpened && validH
+        return Posture(sepH, false, false, validH, hingeBoundsPx, sepH)
 
-    fn hasHinge() -> bool = hasVerticalHinge || hasHorizontalHinge
+    static fn fromHinges(hinges: ArrayList) -> Posture:
+        if hinges == null || hinges.size() == 0:
+            return Posture.flat()
+        val p = Posture.flat()
+        val n = hinges.size()
+        for i in 0..n:
+            val info = hinges.get(i) as? HingeInfo
+            if info != null:
+                p.hingeList.add(info)
+                if p.hingeBoundsPx == null:
+                    p.hingeBoundsPx = Rect(info.boundsPx)
+                if info.isVertical:
+                    p.hasVerticalHinge = true
+                    if info.isHalfOpened:
+                        p.isBook = true
+                else:
+                    p.hasHorizontalHinge = true
+                    if info.isHalfOpened:
+                        p.isTabletop = true
+                if info.isSeparating || info.isOccluding:
+                    p.isSeparating = true
+        return p
 
-    fn hasSeparatingHinge() -> bool = (isBook && hasVerticalHinge) || (isTabletop && hasHorizontalHinge)
+    fn hasHinge() -> bool = hasVerticalHinge || hasHorizontalHinge || hingeList.size() > 0
+
+    fn hasSeparatingHinge() -> bool:
+        if isSeparating:
+            return true
+        val n = hingeList.size()
+        for i in 0..n:
+            val info = hingeList.get(i) as? HingeInfo
+            if info != null && (info.isSeparating || info.isOccluding):
+                return true
+        return false
+
+    fn hasSeparatingVerticalHinge() -> bool:
+        val n = hingeList.size()
+        if n > 0:
+            for i in 0..n:
+                val info = hingeList.get(i) as? HingeInfo
+                if info != null && info.isVertical && (info.isSeparating || info.isOccluding):
+                    return true
+        return hasVerticalHinge && isSeparating
+
+    fn hasSeparatingHorizontalHinge() -> bool:
+        val n = hingeList.size()
+        if n > 0:
+            for i in 0..n:
+                val info = hingeList.get(i) as? HingeInfo
+                if info != null && !info.isVertical && (info.isSeparating || info.isOccluding):
+                    return true
+        return hasHorizontalHinge && isSeparating
+
+    fn firstSeparatingHingeBounds(vertical: bool) -> Rect:
+        val n = hingeList.size()
+        for i in 0..n:
+            val info = hingeList.get(i) as? HingeInfo
+            if info != null && info.isVertical == vertical && (info.isSeparating || info.isOccluding):
+                return info.boundsPx
+        if vertical && hasSeparatingVerticalHinge():
+            return hingeBoundsPx
+        if !vertical && hasSeparatingHorizontalHinge():
+            return hingeBoundsPx
+        return null
 
     fn hingeWidthPx() -> i32:
         if hingeBoundsPx == null:
@@ -103,9 +216,9 @@ class WindowAdaptiveInfo:
         val sc = WindowSizeClass.calculateFromDp(wDp, hDp)
         return WindowAdaptiveInfo(sc, posture, 0, 0)
 
-    static fn fromContext(ctx: KoraContext) -> WindowAdaptiveInfo:
+    static fn fromContextWithPosture(ctx: KoraContext, posture: Posture) -> WindowAdaptiveInfo:
         if ctx == null:
-            return WindowAdaptiveInfo.fromMetrics(null, 0, 0)
+            return WindowAdaptiveInfo.fromMetricsWithPosture(null, 0, 0, posture)
         var wPx = 0
         var hPx = 0
         if ctx.hostView != null:
@@ -122,7 +235,7 @@ class WindowAdaptiveInfo:
                 if dm != null:
                     wPx = dm.widthPixels
                     hPx = dm.heightPixels
-            if api >= 31:
+            if api >= 30:
                 try:
                     val wm = androidCtx.getSystemService(Context.WINDOW_SERVICE) as WindowManager
                     if wm != null:
@@ -134,7 +247,10 @@ class WindowAdaptiveInfo:
                                 hPx = b.height()
                 catch e:
                     wPx = wPx
-        return WindowAdaptiveInfo.fromMetrics(ctx, wPx, hPx)
+        return WindowAdaptiveInfo.fromMetricsWithPosture(ctx, wPx, hPx, posture)
+
+    static fn fromContext(ctx: KoraContext) -> WindowAdaptiveInfo:
+        return WindowAdaptiveInfo.fromContextWithPosture(ctx, Posture.flat())
 
     fn isCompactWidth() -> bool = sizeClass.widthClass == WindowSizeClass.WIDTH_COMPACT
 
@@ -146,7 +262,7 @@ class WindowAdaptiveInfo:
 
     fn isExtraLargeWidth() -> bool = sizeClass.isAtLeastWidth(WindowSizeClass.WIDTH_EXTRA_LARGE)
 
-    fn isSinglePane() -> bool = sizeClass.widthClass == WindowSizeClass.WIDTH_COMPACT && !posture.hasVerticalHinge
+    fn isSinglePane() -> bool = !sizeClass.isAtLeastWidth(WindowSizeClass.WIDTH_EXPANDED) && !posture.hasSeparatingVerticalHinge()
 
     fn isTriplePane() -> bool = sizeClass.isAtLeastWidth(WindowSizeClass.WIDTH_LARGE)
 

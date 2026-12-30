@@ -2,9 +2,9 @@ package kora.adaptive
 
 import:
     android:
-        graphics: Canvas, Paint, Rect, RectF
+        graphics: Canvas, Paint, Path, Rect, RectF
         os.SystemClock
-        view.MotionEvent
+        view: MotionEvent, View, ViewConfiguration
     kora:
         core: HeightBounds, KoraContext, NodeDelegate, NodePool, Size2i, WidthBounds
         motion.MotionScheme
@@ -31,29 +31,33 @@ object AdaptStrategy:
 # Draggable split-pane expansion state with spring-snapping anchors (0.33 / 0.5 / 0.67).
 @kora_state
 class PaneExpansionState:
-    static const MIN_FRACTION: f32 = 0.25f
-    static const MAX_FRACTION: f32 = 0.75f
+    static const MIN_FRACTION: f32 = 0.20f
+    static const MAX_FRACTION: f32 = 0.80f
     static const ANCHOR_ONE_THIRD: f32 = 0.33f
     static const ANCHOR_HALF: f32 = 0.5f
     static const ANCHOR_TWO_THIRDS: f32 = 0.67f
     static const DEFAULT_FRACTION: f32 = 0.5f
     static const SLOT_FRACTION: i32 = 701
+    static const SLOT_FRACTION_EXTRA: i32 = 702
     static const VELOCITY_SNAP_THRESHOLD: f32 = 0.35f
 
     var fraction: f32 = PaneExpansionState.DEFAULT_FRACTION
     var targetFraction: f32 = PaneExpansionState.DEFAULT_FRACTION
     var isDragging: bool = false
     var springHandle: i32 = -1
-    var dragStartRawX: f32 = 0.0f
+    var slotId: i32 = PaneExpansionState.SLOT_FRACTION
+    var dragStartRawPos: f32 = 0.0f
     var dragStartFraction: f32 = PaneExpansionState.DEFAULT_FRACTION
-    var availableWidthPx: f32 = 0.0f
+    var availableSpanPx: f32 = 0.0f
+    var dragReversed: bool = false
     var hostNodeId: i32 = -1
     var anchors: [f32] = [f32; 3]
 
-    init(initialFraction: f32 = PaneExpansionState.DEFAULT_FRACTION):
+    init(initialFraction: f32 = PaneExpansionState.DEFAULT_FRACTION, slotKey: i32 = PaneExpansionState.SLOT_FRACTION):
         val clamped = PaneExpansionState.clampFraction(initialFraction)
         self.fraction = clamped
         self.targetFraction = clamped
+        self.slotId = slotKey
         self.anchors[0] = PaneExpansionState.ANCHOR_ONE_THIRD
         self.anchors[1] = PaneExpansionState.ANCHOR_HALF
         self.anchors[2] = PaneExpansionState.ANCHOR_TWO_THIRDS
@@ -90,7 +94,7 @@ class PaneExpansionState:
         fraction = clamped
         targetFraction = clamped
         if ctx != null && hostNodeId >= 0:
-            ctx.springs.snapTo(hostNodeId, PaneExpansionState.SLOT_FRACTION, clamped)
+            ctx.springs.snapTo(hostNodeId, slotId, clamped)
             ctx.markDirty(hostNodeId, (NodePool.DF_MEASURE | NodePool.DF_LAYOUT | NodePool.DF_DRAW))
 
     fn animateToFraction(ctx: KoraContext, goalFraction: f32, initialVelocity: f32 = 0.0f):
@@ -103,7 +107,7 @@ class PaneExpansionState:
         if initialVelocity != 0.0f:
             springHandle = ctx.springs.animateWithVelocity(
                 hostNodeId,
-                PaneExpansionState.SLOT_FRACTION,
+                slotId,
                 fraction,
                 initialVelocity,
                 clamped,
@@ -113,7 +117,7 @@ class PaneExpansionState:
         else:
             springHandle = ctx.springs.animate(
                 hostNodeId,
-                PaneExpansionState.SLOT_FRACTION,
+                slotId,
                 fraction,
                 clamped,
                 ms.defaultSpatialStiffness,
@@ -163,19 +167,21 @@ class PaneExpansionState:
         val anchor = nearestAnchor(fraction, velocityFracPerSec)
         animateToFraction(ctx, anchor, velocityFracPerSec)
 
-    fn beginDrag(ctx: KoraContext, rawX: f32, widthPx: f32):
+    fn beginDrag(ctx: KoraContext, rawPos: f32, spanPx: f32, reversed: bool = false):
         isDragging = true
-        dragStartRawX = rawX
+        dragStartRawPos = rawPos
         dragStartFraction = fraction
-        availableWidthPx = widthPx > 1.0f ? widthPx : 1.0f
+        availableSpanPx = spanPx > 1.0f ? spanPx : 1.0f
+        dragReversed = reversed
         if ctx != null && hostNodeId >= 0:
-            ctx.springs.snapTo(hostNodeId, PaneExpansionState.SLOT_FRACTION, fraction)
+            ctx.springs.snapTo(hostNodeId, slotId, fraction)
 
-    fn updateDrag(ctx: KoraContext, rawX: f32):
+    fn updateDrag(ctx: KoraContext, rawPos: f32):
         if !isDragging:
             return
-        val span = availableWidthPx > 1.0f ? availableWidthPx : 1.0f
-        val deltaFrac = (rawX - dragStartRawX) / span
+        val span = availableSpanPx > 1.0f ? availableSpanPx : 1.0f
+        val delta = dragReversed ? (dragStartRawPos - rawPos) : (rawPos - dragStartRawPos)
+        val deltaFrac = delta / span
         val next = PaneExpansionState.clampFraction(dragStartFraction + deltaFrac)
         fraction = next
         targetFraction = next
@@ -186,8 +192,9 @@ class PaneExpansionState:
         if !isDragging:
             return
         isDragging = false
-        val span = availableWidthPx > 1.0f ? availableWidthPx : 1.0f
-        val velFrac = velocityPxPerSec / span
+        val span = availableSpanPx > 1.0f ? availableSpanPx : 1.0f
+        val signedVel = dragReversed ? -velocityPxPerSec : velocityPxPerSec
+        val velFrac = signedVel / span
         snapToNearestAnchor(ctx, velFrac)
 
     fn stepSpring(ctx: KoraContext) -> bool:
@@ -204,12 +211,29 @@ class PaneExpansionState:
 
 # Shared math & child layout helpers internal to kora.adaptive.
 object PaneLayoutMath:
+    static var shadowRect: RectF = RectF()
+    static var surfacePath: Path = Path()
+    static var surfaceRadii: [f32] = [f32; 8]
+
     static fn clampF(v: f32, lo: f32, hi: f32) -> f32 = v < lo ? lo : (v > hi ? hi : v)
     static fn clamp01(v: f32) -> f32 = v < 0.0f ? 0.0f : (v > 1.0f ? 1.0f : v)
     static fn absF(v: f32) -> f32 = v < 0.0f ? -v : v
     static fn lerpF(a: f32, b: f32, t: f32) -> f32 = a + ((b - a) * t)
     static fn minI(a: i32, b: i32) -> i32 = a <= b ? a : b
     static fn maxI(a: i32, b: i32) -> i32 = a >= b ? a : b
+
+    static fn isRtl(ctx: KoraContext) -> bool:
+        if ctx == null:
+            return false
+        if ctx.hostView != null && ctx.hostView.getLayoutDirection() == View.LAYOUT_DIRECTION_RTL:
+            return true
+        if ctx.androidContext != null:
+            val res = ctx.androidContext.getResources()
+            if res != null:
+                val cfg = res.getConfiguration()
+                if cfg != null && cfg.getLayoutDirection() == View.LAYOUT_DIRECTION_RTL:
+                    return true
+        return false
 
     static fn motionOrDefault(ctx: KoraContext) -> MotionScheme:
         if ctx != null && ctx.motionScheme != null:
@@ -276,50 +300,134 @@ object PaneLayoutMath:
         pool.transY[childId] = ty
         pool.alpha[childId] = alpha
 
-    # Computes left-pane width respecting separating vertical hinge when present.
+    # Computes left/start-pane width respecting separating vertical hinge when present.
     static fn splitLeftWidth(totalW: i32, dividerW: i32, fraction: f32, posture: Posture) -> i32:
         val usable = PaneLayoutMath.maxI(0, totalW - dividerW)
-        if posture != null && posture.hasVerticalHinge && posture.hingeBoundsPx != null:
-            val hb: Rect = posture.hingeBoundsPx
-            val center = (hb.left + hb.right) / 2
-            val leftW = center - (dividerW / 2)
-            if leftW >= 80 && leftW <= (usable - 80):
-                return leftW
+        if posture != null && posture.hasSeparatingVerticalHinge():
+            val hb: Rect = posture.firstSeparatingHingeBounds(true)
+            if hb != null:
+                val center = (hb.left + hb.right) / 2
+                val leftW = center - (dividerW / 2)
+                if leftW >= 80 && leftW <= (usable - 80):
+                    return leftW
         val raw = ((usable as f32) * PaneExpansionState.clampFraction(fraction)) as i32
         return PaneLayoutMath.maxI(0, PaneLayoutMath.minI(usable, raw))
 
-    static fn createDividerNode(ctx: KoraContext, scaffoldId: i32, state: PaneExpansionState) -> i32:
+    # Computes top-pane height respecting separating horizontal hinge (tabletop posture).
+    static fn splitTopHeight(totalH: i32, dividerH: i32, fraction: f32, posture: Posture) -> i32:
+        val usable = PaneLayoutMath.maxI(0, totalH - dividerH)
+        if posture != null && posture.hasSeparatingHorizontalHinge():
+            val hb: Rect = posture.firstSeparatingHingeBounds(false)
+            if hb != null:
+                val center = (hb.top + hb.bottom) / 2
+                val topH = center - (dividerH / 2)
+                if topH >= 80 && topH <= (usable - 80):
+                    return topH
+        val raw = ((usable as f32) * PaneExpansionState.clampFraction(fraction)) as i32
+        return PaneLayoutMath.maxI(0, PaneLayoutMath.minI(usable, raw))
+
+    # Places a divider node centered on the visual spacer gap with a >=48dp touch target.
+    static fn layoutDividerCentered(ctx: KoraContext, divId: i32, gapStartPx: i32, gapSizePx: i32, crossSizePx: i32, vertical: bool):
+        val touchPx = (PaneDividerDelegate.TOUCH_WIDTH_DP * ctx.density) as i32
+        val overhang = (touchPx - gapSizePx) / 2
+        if vertical:
+            PaneLayoutMath.layoutChildAt(ctx, divId, (gapStartPx - overhang) as f32, 0.0f, touchPx, crossSizePx)
+        else:
+            PaneLayoutMath.layoutChildAt(ctx, divId, 0.0f, (gapStartPx - overhang) as f32, crossSizePx, touchPx)
+
+    # Applies M3 surface color, corner radius, and elevation styling onto a levitating pane node.
+    static fn styleLevitatePane(pool: NodePool, paneId: i32, fillColor: i32, cornerPx: f32, elevationPx: f32, tl: f32, tr: f32, br: f32, bl: f32):
+        if !pool.isValid(paneId):
+            return
+        pool.bgColor[paneId] = fillColor
+        pool.cornerTL[paneId] = tl * cornerPx
+        pool.cornerTR[paneId] = tr * cornerPx
+        pool.cornerBR[paneId] = br * cornerPx
+        pool.cornerBL[paneId] = bl * cornerPx
+        pool.elevation[paneId] = elevationPx
+        pool.setFlag(paneId, NodePool.NF_CLIP, true)
+
+    static fn drawElevatedSurfaceBehind(canvas: Canvas, l: f32, top: f32, r: f32, b: f32, tl: f32, tr: f32, br: f32, bl: f32, elevDp: f32, density: f32, fillColor: i32, shadowBase: i32, paint: Paint):
+        if canvas == null || r <= l || b <= top:
+            return
+        val e = elevDp * density
+        surfaceRadii[0] = tl
+        surfaceRadii[1] = tl
+        surfaceRadii[2] = tr
+        surfaceRadii[3] = tr
+        surfaceRadii[4] = br
+        surfaceRadii[5] = br
+        surfaceRadii[6] = bl
+        surfaceRadii[7] = bl
+        if e > 0.5f:
+            paint.setStyle(Paint.Style.FILL)
+            paint.setColor(ColorArgb.withAlpha(shadowBase, 0.045f))
+            shadowRect.set(l - (e * 0.14f), top + (e * 0.14f), r + (e * 0.14f), b + (e * 0.45f))
+            surfacePath.reset()
+            surfacePath.addRoundRect(shadowRect, surfaceRadii, Path.Direction.CW)
+            canvas.drawPath(surfacePath, paint)
+
+            paint.setColor(ColorArgb.withAlpha(shadowBase, 0.075f))
+            shadowRect.set(l - (e * 0.05f), top + (e * 0.20f), r + (e * 0.05f), b + (e * 0.28f))
+            surfacePath.reset()
+            surfacePath.addRoundRect(shadowRect, surfaceRadii, Path.Direction.CW)
+            canvas.drawPath(surfacePath, paint)
+
+        paint.setColor(fillColor)
+        shadowRect.set(l, top, r, b)
+        surfacePath.reset()
+        surfacePath.addRoundRect(shadowRect, surfaceRadii, Path.Direction.CW)
+        canvas.drawPath(surfacePath, paint)
+
+    static fn createDividerNode(ctx: KoraContext, scaffoldId: i32, state: PaneExpansionState, vertical: bool = true) -> i32:
         val pool = ctx.pool
         val id = pool.alloc(NodePool.NK_CUSTOM)
-        val del = PaneDividerDelegate(scaffoldId, state)
+        val del = PaneDividerDelegate(scaffoldId, state, vertical)
         del.nodeRef = id
         pool.setDelegate(id, del)
         pool.setFlag(id, (NodePool.NF_INTERACTIVE | NodePool.NF_CLICKABLE), true)
-        pool.setA11y(id, "button", "Pane resize handle")
+        pool.setA11y(id, "button", vertical ? "Pane resize handle" : "Vertical pane resize handle")
         pool.appendChild(scaffoldId, id)
         return id
 
-# Interactive vertical drag handle dividing adjacent panes in dual/triple-pane layouts.
+# Interactive drag handle dividing adjacent panes in dual/triple/tabletop layouts.
+# Visual spacer is 24dp while touch target spans >=48dp with proper touch-slop arbitration.
 class PaneDividerDelegate implements NodeDelegate:
     static const SLOT_ACTIVE: i32 = 711
-    static const TOUCH_WIDTH_DP: f32 = 24.0f
+    static const VISUAL_GAP_DP: f32 = 24.0f
+    static const TOUCH_WIDTH_DP: f32 = 48.0f
 
     var scaffoldId: i32 = -1
     var state: PaneExpansionState = null
+    var vertical: bool = true
     var nodeRef: i32 = -1
     var active: bool = false
+    var dragging: bool = false
     var activeHandle: i32 = -1
     var activeT: f32 = 0.0f
-    var lastRawX: f32 = 0.0f
+    var downRawPos: f32 = 0.0f
+    var lastRawPos: f32 = 0.0f
     var lastTimeMs: i64 = 0
     var estVelPxPerSec: f32 = 0.0f
+    var touchSlopPx: f32 = 0.0f
     var paint: Paint = Paint(Paint.ANTI_ALIAS_FLAG)
     var pillRect: RectF = RectF()
 
-    init(scaffoldId: i32, state: PaneExpansionState):
+    init(scaffoldId: i32, state: PaneExpansionState, vertical: bool = true):
         self.scaffoldId = scaffoldId
         self.state = state
+        self.vertical = vertical
         paint.setStyle(Paint.Style.FILL)
+
+    fn ensureSlop(ctx: KoraContext):
+        if touchSlopPx > 0.0f:
+            return
+        if ctx != null && ctx.androidContext != null:
+            val vc = ViewConfiguration.get(ctx.androidContext)
+            if vc != null:
+                touchSlopPx = vc.getScaledTouchSlop() as f32
+        if touchSlopPx <= 0.0f:
+            touchSlopPx = 8.0f * (ctx != null ? ctx.density : 1.0f)
 
     fn setActive(ctx: KoraContext, nodeId: i32, nextActive: bool):
         if active == nextActive:
@@ -333,9 +441,12 @@ class PaneDividerDelegate implements NodeDelegate:
     @kora_measure
     override fn onMeasure(ctx: KoraContext, nodeId: i32, wBounds: WidthBounds, hBounds: HeightBounds) -> Size2i:
         val d = ctx.density
-        val w = (PaneDividerDelegate.TOUCH_WIDTH_DP * d) as i32
-        val h = hBounds.hasMax() ? hBounds.max : 0
-        return Size2i(wBounds.constrain(w), hBounds.constrain(h))
+        val touchPx = (PaneDividerDelegate.TOUCH_WIDTH_DP * d) as i32
+        if vertical:
+            val h = hBounds.hasMax() ? hBounds.max : 0
+            return Size2i(wBounds.constrain(touchPx), hBounds.constrain(h))
+        val w = wBounds.hasMax() ? wBounds.max : 0
+        return Size2i(wBounds.constrain(w), hBounds.constrain(touchPx))
 
     override fn onLayout(ctx: KoraContext, nodeId: i32, w: i32, h: i32) -> void:
         nodeRef = nodeId
@@ -348,67 +459,97 @@ class PaneDividerDelegate implements NodeDelegate:
             activeT = PaneLayoutMath.clamp01(ctx.springs.getValue(activeHandle, active ? 1.0f : 0.0f))
         val d = ctx.density
         val cs = ctx.colors
-        val cx = w * 0.5f
-
-        # Full-height subtle divider hairline
         val lineW = (1.0f * d) > 1.0f ? (1.0f * d) : 1.0f
         val lineColor = ColorArgb.lerpColor(ColorArgb.withAlpha(cs.outlineVariant, 0.48f), ColorArgb.withAlpha(cs.primary, 0.55f), activeT)
-        paint.setColor(lineColor)
-        canvas.drawRect(cx - (lineW * 0.5f), 0.0f, cx + (lineW * 0.5f), h, paint)
-
-        # Vertical MD3e drag handle pill (grows gently on press/drag)
-        val pillW = PaneLayoutMath.lerpF(4.0f, 6.0f, activeT) * d
-        val pillH = PaneLayoutMath.lerpF(44.0f, 56.0f, activeT) * d
-        val cy = h * 0.5f
         val pillColor = ColorArgb.lerpColor(ColorArgb.withAlpha(cs.onSurfaceVariant, 0.42f), cs.primary, activeT)
-        paint.setColor(pillColor)
-        pillRect.set(cx - (pillW * 0.5f), cy - (pillH * 0.5f), cx + (pillW * 0.5f), cy + (pillH * 0.5f))
-        val r = pillW * 0.5f
-        canvas.drawRoundRect(pillRect, r, r, paint)
+
+        if vertical:
+            val cx = w * 0.5f
+            paint.setColor(lineColor)
+            canvas.drawRect(cx - (lineW * 0.5f), 0.0f, cx + (lineW * 0.5f), h, paint)
+            val pillW = PaneLayoutMath.lerpF(4.0f, 6.0f, activeT) * d
+            val pillH = PaneLayoutMath.lerpF(44.0f, 56.0f, activeT) * d
+            val cy = h * 0.5f
+            paint.setColor(pillColor)
+            pillRect.set(cx - (pillW * 0.5f), cy - (pillH * 0.5f), cx + (pillW * 0.5f), cy + (pillH * 0.5f))
+            val r = pillW * 0.5f
+            canvas.drawRoundRect(pillRect, r, r, paint)
+        else:
+            val cy = h * 0.5f
+            paint.setColor(lineColor)
+            canvas.drawRect(0.0f, cy - (lineW * 0.5f), w, cy + (lineW * 0.5f), paint)
+            val pillW = PaneLayoutMath.lerpF(44.0f, 56.0f, activeT) * d
+            val pillH = PaneLayoutMath.lerpF(4.0f, 6.0f, activeT) * d
+            val cx = w * 0.5f
+            paint.setColor(pillColor)
+            pillRect.set(cx - (pillW * 0.5f), cy - (pillH * 0.5f), cx + (pillW * 0.5f), cy + (pillH * 0.5f))
+            val r = pillH * 0.5f
+            canvas.drawRoundRect(pillRect, r, r, paint)
 
     override fn onTouch(ctx: KoraContext, nodeId: i32, action: i32, x: f32, y: f32, rawX: f32, rawY: f32) -> bool:
         if state == null:
             return false
+        ensureSlop(ctx)
         val nowMs = SystemClock.uptimeMillis()
+        val rawPos = vertical ? rawX : rawY
         if action == MotionEvent.ACTION_DOWN:
-            val parentW = (scaffoldId >= 0 && ctx.pool.isValid(scaffoldId)) ? ctx.pool.w[scaffoldId] : 1.0f
-            lastRawX = rawX
+            downRawPos = rawPos
+            lastRawPos = rawPos
             lastTimeMs = nowMs
             estVelPxPerSec = 0.0f
-            state.beginDrag(ctx, rawX, parentW)
+            dragging = false
             setActive(ctx, nodeId, true)
             return true
         elif action == MotionEvent.ACTION_MOVE:
+            if !dragging:
+                if PaneLayoutMath.absF(rawPos - downRawPos) <= touchSlopPx:
+                    return true
+                dragging = true
+                val parentSpan = (scaffoldId >= 0 && ctx.pool.isValid(scaffoldId)) ? (vertical ? ctx.pool.w[scaffoldId] : ctx.pool.h[scaffoldId]) : 1.0f
+                val reversed = vertical && PaneLayoutMath.isRtl(ctx)
+                state.beginDrag(ctx, rawPos, parentSpan, reversed)
+                lastRawPos = rawPos
+                lastTimeMs = nowMs
+                return true
             val dtMs = nowMs - lastTimeMs
             if dtMs > 0:
-                val instVel = ((rawX - lastRawX) * 1000.0f) / (dtMs as f32)
+                val instVel = ((rawPos - lastRawPos) * 1000.0f) / (dtMs as f32)
                 estVelPxPerSec = (estVelPxPerSec * 0.4f) + (instVel * 0.6f)
-                lastRawX = rawX
+                lastRawPos = rawPos
                 lastTimeMs = nowMs
-            state.updateDrag(ctx, rawX)
+            state.updateDrag(ctx, rawPos)
             return true
         elif action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL:
             setActive(ctx, nodeId, false)
-            val v = action == MotionEvent.ACTION_UP ? estVelPxPerSec : 0.0f
-            state.endDrag(ctx, v)
+            if dragging:
+                dragging = false
+                val v = action == MotionEvent.ACTION_UP ? estVelPxPerSec : 0.0f
+                state.endDrag(ctx, v)
             return true
         return false
 
     override fn onClick(ctx: KoraContext, nodeId: i32) -> void:
-        if state != null:
+        if state != null && !dragging:
             state.cycleNextAnchor(ctx)
 
     @kora_frame_hot
     override fn onTick(ctx: KoraContext, nodeId: i32, dtSec: f32) -> bool:
         if activeHandle >= 0:
             activeT = PaneLayoutMath.clamp01(ctx.springs.getValue(activeHandle, active ? 1.0f : 0.0f))
-            return !ctx.springs.isSettled(activeHandle)
+            val alive = !ctx.springs.isSettled(activeHandle)
+            if !alive:
+                activeHandle = -1
+            return alive
         return false
 
     override fn onDetach(ctx: KoraContext, nodeId: i32) -> void:
         ctx.springs.cancelNode(nodeId)
+        activeHandle = -1
+        dragging = false
+        if state != null && state.hostNodeId == scaffoldId:
+            state.hostNodeId = -1
 
-# Dim scrim + soft edge shadow layer placed underneath a levitating supporting pane.
+# Dim scrim + soft edge shadow layer placed underneath a levitating pane.
 class LevitateScrimDelegate implements NodeDelegate:
     var scaffoldId: i32 = -1
     var progress: f32 = 0.0f
@@ -453,14 +594,29 @@ class LevitateScrimDelegate implements NodeDelegate:
 # ListDetailPaneScaffold
 # ============================================================================
 
+class ListDetailDismissAction implements Runnable:
+    var ctx: KoraContext = null
+    var scaffoldId: i32 = -1
+
+    init(ctx: KoraContext, scaffoldId: i32):
+        self.ctx = ctx
+        self.scaffoldId = scaffoldId
+
+    override fn run():
+        ListDetailPaneScaffold.setShowDetail(ctx, scaffoldId, false)
+
 class ListDetailPaneDelegate implements NodeDelegate:
     static const SLOT_DETAIL_TRANS: i32 = 721
 
     var listPaneId: i32 = -1
     var detailPaneId: i32 = -1
     var extraPaneId: i32 = -1
+    var scrimNodeId: i32 = -1
     var dividerNodeId: i32 = -1
+    var extraDividerNodeId: i32 = -1
+    var hDividerNodeId: i32 = -1
     var expansionState: PaneExpansionState = null
+    var extraExpansionState: PaneExpansionState = null
     var posture: Posture = null
     var showDetail: bool = false
     var detailStrategy: i32 = AdaptStrategy.EXPAND
@@ -471,6 +627,9 @@ class ListDetailPaneDelegate implements NodeDelegate:
     var transProgress: f32 = 0.0f
     var nodeRef: i32 = -1
     var bgPaint: Paint = Paint(Paint.ANTI_ALIAS_FLAG)
+    var levitateRect: RectF = RectF()
+    var hasLevitateRect: bool = false
+    var levitateRtl: bool = false
 
     init(
         listPaneId: i32,
@@ -487,17 +646,22 @@ class ListDetailPaneDelegate implements NodeDelegate:
         self.extraPaneId = extraPaneId
         self.showDetail = showDetail
         self.transProgress = showDetail ? 1.0f : 0.0f
-        self.expansionState = expansionState != null ? expansionState : PaneExpansionState(0.38f)
+        self.expansionState = expansionState != null ? expansionState : PaneExpansionState(0.38f, PaneExpansionState.SLOT_FRACTION)
+        self.extraExpansionState = PaneExpansionState(0.67f, PaneExpansionState.SLOT_FRACTION_EXTRA)
         self.posture = posture != null ? posture : Posture.flat()
         self.detailStrategy = AdaptStrategy.isValid(detailStrategy) ? detailStrategy : AdaptStrategy.EXPAND
         self.extraStrategy = AdaptStrategy.isValid(extraStrategy) ? extraStrategy : AdaptStrategy.HIDE
         bgPaint.setStyle(Paint.Style.FILL)
 
+    # Upstream PaneScaffoldDirective.kt:61-75: 2 panes at WIDTH_EXPANDED (840dp) or separating vertical hinge.
     fn isDualMode() -> bool:
-        return sizeClass.isAtLeastWidth(WindowSizeClass.WIDTH_MEDIUM) || posture.hasVerticalHinge
+        return sizeClass.isAtLeastWidth(WindowSizeClass.WIDTH_EXPANDED) || posture.hasSeparatingVerticalHinge()
 
     fn isTripleMode() -> bool:
         return extraPaneId >= 0 && sizeClass.isAtLeastWidth(WindowSizeClass.WIDTH_LARGE)
+
+    fn isTabletopMode() -> bool:
+        return !isDualMode() && !isTripleMode() && posture.hasSeparatingHorizontalHinge()
 
     fn setShowDetail(ctx: KoraContext, nextShow: bool):
         if showDetail == nextShow:
@@ -512,34 +676,96 @@ class ListDetailPaneDelegate implements NodeDelegate:
         else:
             transProgress = goal
 
+    fn updateScrimProgress(ctx: KoraContext, p: f32):
+        if scrimNodeId >= 0:
+            val scDel = ctx.pool.getDelegate(scrimNodeId) as? LevitateScrimDelegate
+            if scDel != null:
+                scDel.progress = p
+
+    fn computeTripleWidths(w: i32, gapW: i32, density: f32) -> [i32]:
+        val out = [i32; 3]
+        val usable = PaneLayoutMath.maxI(0, w - (gapW * 2))
+        val minPane = (200.0f * density) as i32
+        val rawFirst = ((usable as f32) * expansionState.fraction) as i32
+        var listW = PaneLayoutMath.maxI(minPane, PaneLayoutMath.minI((usable * 45) / 100, rawFirst))
+        val rawRightStart = ((usable as f32) * extraExpansionState.fraction) as i32
+        val minRightStart = listW + minPane
+        val maxRightStart = usable - minPane
+        var rightStart = PaneLayoutMath.maxI(minRightStart, PaneLayoutMath.minI(maxRightStart, rawRightStart))
+        if minRightStart > maxRightStart:
+            listW = usable / 3
+            rightStart = (usable * 2) / 3
+        val detailW = PaneLayoutMath.maxI(0, rightStart - listW)
+        val extraW = PaneLayoutMath.maxI(0, usable - listW - detailW)
+        out[0] = listW
+        out[1] = detailW
+        out[2] = extraW
+        return out
+
     @kora_measure
     override fn onMeasure(ctx: KoraContext, nodeId: i32, wBounds: WidthBounds, hBounds: HeightBounds) -> Size2i:
         nodeRef = nodeId
         expansionState.hostNodeId = nodeId
+        extraExpansionState.hostNodeId = nodeId
         val w = wBounds.hasMax() ? wBounds.max : ((360.0f * ctx.density) as i32)
         val h = hBounds.hasMax() ? hBounds.max : ((640.0f * ctx.density) as i32)
         sizeClass = WindowSizeClass.calculateFromPx(ctx, w, h)
         val pool = ctx.pool
         val d = ctx.density
-        val divW = (PaneDividerDelegate.TOUCH_WIDTH_DP * d) as i32
+        val gapW = (PaneDividerDelegate.VISUAL_GAP_DP * d) as i32
+        val touchW = (PaneDividerDelegate.TOUCH_WIDTH_DP * d) as i32
+        val p = PaneLayoutMath.clamp01(transProgress)
+
+        PaneLayoutMath.setVisible(pool, hDividerNodeId, false)
+        PaneLayoutMath.setVisible(pool, extraDividerNodeId, false)
+        PaneLayoutMath.setVisible(pool, scrimNodeId, false)
 
         if isTripleMode():
-            val usable = PaneLayoutMath.maxI(0, w - divW)
-            val listRaw = ((usable as f32) * expansionState.fraction * 0.85f) as i32
-            val listW = PaneLayoutMath.maxI((220.0f * d) as i32, PaneLayoutMath.minI((usable * 40) / 100, listRaw))
-            val rem = PaneLayoutMath.maxI(0, usable - listW)
-            val extraW = PaneLayoutMath.maxI((220.0f * d) as i32, (rem * 32) / 100)
-            val detailW = PaneLayoutMath.maxI(0, rem - extraW)
-            PaneLayoutMath.measureChild(ctx, listPaneId, WidthBounds.exact(listW), HeightBounds.exact(h))
-            PaneLayoutMath.measureChild(ctx, dividerNodeId, WidthBounds.exact(divW), HeightBounds.exact(h))
-            PaneLayoutMath.measureChild(ctx, detailPaneId, WidthBounds.exact(detailW), HeightBounds.exact(h))
-            PaneLayoutMath.measureChild(ctx, extraPaneId, WidthBounds.exact(extraW), HeightBounds.exact(h))
+            val widths = computeTripleWidths(w, gapW, d)
+            PaneLayoutMath.measureChild(ctx, listPaneId, WidthBounds.exact(widths[0]), HeightBounds.exact(h))
+            PaneLayoutMath.measureChild(ctx, dividerNodeId, WidthBounds.exact(touchW), HeightBounds.exact(h))
+            PaneLayoutMath.measureChild(ctx, detailPaneId, WidthBounds.exact(widths[1]), HeightBounds.exact(h))
+            PaneLayoutMath.measureChild(ctx, extraDividerNodeId, WidthBounds.exact(touchW), HeightBounds.exact(h))
+            PaneLayoutMath.measureChild(ctx, extraPaneId, WidthBounds.exact(widths[2]), HeightBounds.exact(h))
         elif isDualMode():
-            val listW = PaneLayoutMath.splitLeftWidth(w, divW, expansionState.fraction, posture)
-            val detailW = PaneLayoutMath.maxI(0, w - listW - divW)
+            val listW = PaneLayoutMath.splitLeftWidth(w, gapW, expansionState.fraction, posture)
+            val detailW = PaneLayoutMath.maxI(0, w - listW - gapW)
             PaneLayoutMath.measureChild(ctx, listPaneId, WidthBounds.exact(listW), HeightBounds.exact(h))
-            PaneLayoutMath.measureChild(ctx, dividerNodeId, WidthBounds.exact(divW), HeightBounds.exact(h))
+            PaneLayoutMath.measureChild(ctx, dividerNodeId, WidthBounds.exact(touchW), HeightBounds.exact(h))
             PaneLayoutMath.measureChild(ctx, detailPaneId, WidthBounds.exact(detailW), HeightBounds.exact(h))
+            if extraPaneId >= 0 && pool.isValid(extraPaneId):
+                if extraStrategy == AdaptStrategy.LEVITATE && showDetail:
+                    val ew = PaneLayoutMath.minI(w, (360.0f * d) as i32)
+                    PaneLayoutMath.measureChild(ctx, scrimNodeId, WidthBounds.exact(w), HeightBounds.exact(h))
+                    PaneLayoutMath.measureChild(ctx, extraPaneId, WidthBounds.exact(ew), HeightBounds.exact(h))
+                else:
+                    PaneLayoutMath.setVisible(pool, extraPaneId, false)
+        elif isTabletopMode():
+            val topH = PaneLayoutMath.splitTopHeight(h, gapW, expansionState.fraction, posture)
+            val botH = PaneLayoutMath.maxI(0, h - topH - gapW)
+            PaneLayoutMath.setVisible(pool, dividerNodeId, false)
+            PaneLayoutMath.measureChild(ctx, listPaneId, WidthBounds.exact(w), HeightBounds.exact(topH))
+            PaneLayoutMath.measureChild(ctx, hDividerNodeId, WidthBounds.exact(w), HeightBounds.exact(touchW))
+            PaneLayoutMath.measureChild(ctx, detailPaneId, WidthBounds.exact(w), HeightBounds.exact(botH))
+            if extraPaneId >= 0 && pool.isValid(extraPaneId):
+                PaneLayoutMath.setVisible(pool, extraPaneId, false)
+        elif detailStrategy == AdaptStrategy.LEVITATE:
+            PaneLayoutMath.setVisible(pool, dividerNodeId, false)
+            PaneLayoutMath.measureChild(ctx, listPaneId, WidthBounds.exact(w), HeightBounds.exact(h))
+            PaneLayoutMath.measureChild(ctx, scrimNodeId, WidthBounds.exact(w), HeightBounds.exact(h))
+            val isMed = sizeClass.isAtLeastWidth(WindowSizeClass.WIDTH_MEDIUM)
+            val detW = isMed ? PaneLayoutMath.minI(w, (400.0f * d) as i32) : w
+            val detH = isMed ? h : ((h * 75) / 100)
+            PaneLayoutMath.measureChild(ctx, detailPaneId, WidthBounds.exact(detW), HeightBounds.exact(detH))
+            if extraPaneId >= 0 && pool.isValid(extraPaneId):
+                PaneLayoutMath.setVisible(pool, extraPaneId, false)
+        elif detailStrategy == AdaptStrategy.REFLOW:
+            PaneLayoutMath.setVisible(pool, dividerNodeId, false)
+            val detMaxH = (h * 55) / 100
+            val detH = ((detMaxH as f32) * p) as i32
+            val listH = PaneLayoutMath.maxI(0, h - detH)
+            PaneLayoutMath.measureChild(ctx, listPaneId, WidthBounds.exact(w), HeightBounds.exact(listH))
+            PaneLayoutMath.measureChild(ctx, detailPaneId, WidthBounds.exact(w), HeightBounds.exact(detMaxH))
             if extraPaneId >= 0 && pool.isValid(extraPaneId):
                 PaneLayoutMath.setVisible(pool, extraPaneId, false)
         else:
@@ -553,46 +779,150 @@ class ListDetailPaneDelegate implements NodeDelegate:
     override fn onLayout(ctx: KoraContext, nodeId: i32, w: i32, h: i32) -> void:
         nodeRef = nodeId
         expansionState.hostNodeId = nodeId
-        expansionState.availableWidthPx = w as f32
+        expansionState.availableSpanPx = w as f32
+        extraExpansionState.hostNodeId = nodeId
+        extraExpansionState.availableSpanPx = w as f32
         val pool = ctx.pool
         val d = ctx.density
-        val divW = (PaneDividerDelegate.TOUCH_WIDTH_DP * d) as i32
+        val rtl = PaneLayoutMath.isRtl(ctx)
+        val gapW = (PaneDividerDelegate.VISUAL_GAP_DP * d) as i32
+        val p = PaneLayoutMath.clamp01(transProgress)
         sizeClass = WindowSizeClass.calculateFromPx(ctx, w, h)
+        hasLevitateRect = false
+        levitateRtl = rtl
+
+        PaneLayoutMath.setVisible(pool, hDividerNodeId, false)
+        PaneLayoutMath.setVisible(pool, extraDividerNodeId, false)
+        PaneLayoutMath.setVisible(pool, scrimNodeId, false)
+        updateScrimProgress(ctx, 0.0f)
 
         if isTripleMode():
-            val usable = PaneLayoutMath.maxI(0, w - divW)
-            val listRaw = ((usable as f32) * expansionState.fraction * 0.85f) as i32
-            val listW = PaneLayoutMath.maxI((220.0f * d) as i32, PaneLayoutMath.minI((usable * 40) / 100, listRaw))
-            val rem = PaneLayoutMath.maxI(0, usable - listW)
-            val extraW = PaneLayoutMath.maxI((220.0f * d) as i32, (rem * 32) / 100)
-            val detailW = PaneLayoutMath.maxI(0, rem - extraW)
+            val widths = computeTripleWidths(w, gapW, d)
             PaneLayoutMath.setVisible(pool, listPaneId, true)
             PaneLayoutMath.setVisible(pool, dividerNodeId, true)
             PaneLayoutMath.setVisible(pool, detailPaneId, true)
+            PaneLayoutMath.setVisible(pool, extraDividerNodeId, true)
             PaneLayoutMath.setVisible(pool, extraPaneId, true)
             PaneLayoutMath.setAlphaTransX(pool, listPaneId, 0.0f, 1.0f)
             PaneLayoutMath.setAlphaTransX(pool, detailPaneId, 0.0f, 1.0f)
             PaneLayoutMath.setAlphaTransX(pool, extraPaneId, 0.0f, 1.0f)
-            PaneLayoutMath.layoutChildAt(ctx, listPaneId, 0.0f, 0.0f, listW, h)
-            PaneLayoutMath.layoutChildAt(ctx, dividerNodeId, listW as f32, 0.0f, divW, h)
-            PaneLayoutMath.layoutChildAt(ctx, detailPaneId, (listW + divW) as f32, 0.0f, detailW, h)
-            PaneLayoutMath.layoutChildAt(ctx, extraPaneId, (listW + divW + detailW) as f32, 0.0f, extraW, h)
+            if rtl:
+                val extraX = 0
+                val div2Gap = widths[2]
+                val detailX = div2Gap + gapW
+                val div1Gap = detailX + widths[1]
+                val listX = div1Gap + gapW
+                PaneLayoutMath.layoutChildAt(ctx, extraPaneId, extraX as f32, 0.0f, widths[2], h)
+                PaneLayoutMath.layoutChildAt(ctx, detailPaneId, detailX as f32, 0.0f, widths[1], h)
+                PaneLayoutMath.layoutChildAt(ctx, listPaneId, listX as f32, 0.0f, widths[0], h)
+                PaneLayoutMath.layoutDividerCentered(ctx, dividerNodeId, div1Gap, gapW, h, true)
+                PaneLayoutMath.layoutDividerCentered(ctx, extraDividerNodeId, div2Gap, gapW, h, true)
+            else:
+                val div1Gap = widths[0]
+                val detailX = div1Gap + gapW
+                val div2Gap = detailX + widths[1]
+                val extraX = div2Gap + gapW
+                PaneLayoutMath.layoutChildAt(ctx, listPaneId, 0.0f, 0.0f, widths[0], h)
+                PaneLayoutMath.layoutChildAt(ctx, detailPaneId, detailX as f32, 0.0f, widths[1], h)
+                PaneLayoutMath.layoutChildAt(ctx, extraPaneId, extraX as f32, 0.0f, widths[2], h)
+                PaneLayoutMath.layoutDividerCentered(ctx, dividerNodeId, div1Gap, gapW, h, true)
+                PaneLayoutMath.layoutDividerCentered(ctx, extraDividerNodeId, div2Gap, gapW, h, true)
         elif isDualMode():
-            val listW = PaneLayoutMath.splitLeftWidth(w, divW, expansionState.fraction, posture)
-            val detailW = PaneLayoutMath.maxI(0, w - listW - divW)
+            val listW = PaneLayoutMath.splitLeftWidth(w, gapW, expansionState.fraction, posture)
+            val detailW = PaneLayoutMath.maxI(0, w - listW - gapW)
             PaneLayoutMath.setVisible(pool, listPaneId, true)
             PaneLayoutMath.setVisible(pool, dividerNodeId, true)
             PaneLayoutMath.setVisible(pool, detailPaneId, true)
+            PaneLayoutMath.setAlphaTransX(pool, listPaneId, 0.0f, 1.0f)
+            PaneLayoutMath.setAlphaTransX(pool, detailPaneId, 0.0f, 1.0f)
+            if rtl:
+                val detailX = 0
+                val divGap = detailW
+                val listX = detailW + gapW
+                PaneLayoutMath.layoutChildAt(ctx, detailPaneId, detailX as f32, 0.0f, detailW, h)
+                PaneLayoutMath.layoutChildAt(ctx, listPaneId, listX as f32, 0.0f, listW, h)
+                PaneLayoutMath.layoutDividerCentered(ctx, dividerNodeId, divGap, gapW, h, true)
+            else:
+                PaneLayoutMath.layoutChildAt(ctx, listPaneId, 0.0f, 0.0f, listW, h)
+                PaneLayoutMath.layoutChildAt(ctx, detailPaneId, (listW + gapW) as f32, 0.0f, detailW, h)
+                PaneLayoutMath.layoutDividerCentered(ctx, dividerNodeId, listW, gapW, h, true)
+            if extraPaneId >= 0:
+                if extraStrategy == AdaptStrategy.LEVITATE && showDetail:
+                    val ew = PaneLayoutMath.minI(w, (360.0f * d) as i32)
+                    val ex = rtl ? 0.0f : ((w - ew) as f32)
+                    PaneLayoutMath.setVisible(pool, scrimNodeId, true)
+                    PaneLayoutMath.setVisible(pool, extraPaneId, true)
+                    updateScrimProgress(ctx, 1.0f)
+                    PaneLayoutMath.layoutChildAt(ctx, scrimNodeId, 0.0f, 0.0f, w, h)
+                    PaneLayoutMath.layoutChildAt(ctx, extraPaneId, ex, 0.0f, ew, h)
+                    PaneLayoutMath.styleLevitatePane(pool, extraPaneId, ctx.colors.surfaceContainerHigh, 24.0f * d, 6.0f * d, rtl ? 0.0f : 1.0f, rtl ? 1.0f : 0.0f, rtl ? 1.0f : 0.0f, rtl ? 0.0f : 1.0f)
+                    levitateRect.set(ex, 0.0f, ex + (ew as f32), h as f32)
+                    hasLevitateRect = true
+                else:
+                    PaneLayoutMath.setVisible(pool, extraPaneId, false)
+        elif isTabletopMode():
+            val topH = PaneLayoutMath.splitTopHeight(h, gapW, expansionState.fraction, posture)
+            val botH = PaneLayoutMath.maxI(0, h - topH - gapW)
+            expansionState.availableSpanPx = h as f32
+            PaneLayoutMath.setVisible(pool, dividerNodeId, false)
+            PaneLayoutMath.setVisible(pool, hDividerNodeId, true)
+            PaneLayoutMath.setVisible(pool, listPaneId, true)
+            PaneLayoutMath.setVisible(pool, detailPaneId, true)
+            if extraPaneId >= 0:
+                PaneLayoutMath.setVisible(pool, extraPaneId, false)
+            PaneLayoutMath.setAlphaTransY(pool, listPaneId, 0.0f, 1.0f)
+            PaneLayoutMath.setAlphaTransY(pool, detailPaneId, 0.0f, 1.0f)
+            PaneLayoutMath.layoutChildAt(ctx, listPaneId, 0.0f, 0.0f, w, topH)
+            PaneLayoutMath.layoutChildAt(ctx, detailPaneId, 0.0f, (topH + gapW) as f32, w, botH)
+            PaneLayoutMath.layoutDividerCentered(ctx, hDividerNodeId, topH, gapW, w, false)
+        elif detailStrategy == AdaptStrategy.LEVITATE:
+            val isMed = sizeClass.isAtLeastWidth(WindowSizeClass.WIDTH_MEDIUM)
+            val detW = isMed ? PaneLayoutMath.minI(w, (400.0f * d) as i32) : w
+            val detH = isMed ? h : ((h * 75) / 100)
+            PaneLayoutMath.setVisible(pool, dividerNodeId, false)
+            PaneLayoutMath.setVisible(pool, listPaneId, true)
+            PaneLayoutMath.setVisible(pool, scrimNodeId, p > 0.002f)
+            PaneLayoutMath.setVisible(pool, detailPaneId, p > 0.002f)
+            if extraPaneId >= 0:
+                PaneLayoutMath.setVisible(pool, extraPaneId, false)
+            updateScrimProgress(ctx, p)
+            PaneLayoutMath.setAlphaTransX(pool, listPaneId, 0.0f, 1.0f)
+            PaneLayoutMath.layoutChildAt(ctx, listPaneId, 0.0f, 0.0f, w, h)
+            PaneLayoutMath.layoutChildAt(ctx, scrimNodeId, 0.0f, 0.0f, w, h)
+            if isMed:
+                val dx = rtl ? 0.0f : ((w - detW) as f32)
+                val slide = (detW as f32) * (1.0f - p) * (rtl ? -1.0f : 1.0f)
+                PaneLayoutMath.layoutChildAt(ctx, detailPaneId, dx, 0.0f, detW, detH)
+                PaneLayoutMath.setAlphaTransX(pool, detailPaneId, slide, 1.0f)
+                PaneLayoutMath.styleLevitatePane(pool, detailPaneId, ctx.colors.surfaceContainerHigh, 24.0f * d, 6.0f * d, rtl ? 0.0f : 1.0f, rtl ? 1.0f : 0.0f, rtl ? 1.0f : 0.0f, rtl ? 0.0f : 1.0f)
+                if p > 0.002f:
+                    levitateRect.set(dx + slide, 0.0f, dx + slide + (detW as f32), detH as f32)
+                    hasLevitateRect = true
+            else:
+                val dy = (h - detH) as f32
+                val slideY = (detH as f32) * (1.0f - p)
+                PaneLayoutMath.layoutChildAt(ctx, detailPaneId, 0.0f, dy, detW, detH)
+                PaneLayoutMath.setAlphaTransY(pool, detailPaneId, slideY, 1.0f)
+                PaneLayoutMath.styleLevitatePane(pool, detailPaneId, ctx.colors.surfaceContainerHigh, 24.0f * d, 6.0f * d, 1.0f, 1.0f, 0.0f, 0.0f)
+                if p > 0.002f:
+                    levitateRect.set(0.0f, dy + slideY, detW as f32, dy + slideY + (detH as f32))
+                    hasLevitateRect = true
+        elif detailStrategy == AdaptStrategy.REFLOW:
+            val detMaxH = (h * 55) / 100
+            val detH = ((detMaxH as f32) * p) as i32
+            val listH = PaneLayoutMath.maxI(0, h - detH)
+            PaneLayoutMath.setVisible(pool, dividerNodeId, false)
+            PaneLayoutMath.setVisible(pool, listPaneId, true)
+            PaneLayoutMath.setVisible(pool, detailPaneId, p > 0.002f)
             if extraPaneId >= 0:
                 PaneLayoutMath.setVisible(pool, extraPaneId, false)
             PaneLayoutMath.setAlphaTransX(pool, listPaneId, 0.0f, 1.0f)
-            PaneLayoutMath.setAlphaTransX(pool, detailPaneId, 0.0f, 1.0f)
-            PaneLayoutMath.layoutChildAt(ctx, listPaneId, 0.0f, 0.0f, listW, h)
-            PaneLayoutMath.layoutChildAt(ctx, dividerNodeId, listW as f32, 0.0f, divW, h)
-            PaneLayoutMath.layoutChildAt(ctx, detailPaneId, (listW + divW) as f32, 0.0f, detailW, h)
+            PaneLayoutMath.layoutChildAt(ctx, listPaneId, 0.0f, 0.0f, w, listH)
+            PaneLayoutMath.layoutChildAt(ctx, detailPaneId, 0.0f, listH as f32, w, detMaxH)
+            PaneLayoutMath.setAlphaTransY(pool, detailPaneId, 0.0f, PaneLayoutMath.clamp01(p * 1.2f))
         else:
-            val p = PaneLayoutMath.clamp01(transProgress)
             val fw = w as f32
+            val dir = rtl ? -1.0f : 1.0f
             PaneLayoutMath.setVisible(pool, dividerNodeId, false)
             if extraPaneId >= 0:
                 PaneLayoutMath.setVisible(pool, extraPaneId, false)
@@ -600,8 +930,8 @@ class ListDetailPaneDelegate implements NodeDelegate:
             PaneLayoutMath.setVisible(pool, detailPaneId, p > 0.002f)
             PaneLayoutMath.layoutChildAt(ctx, listPaneId, 0.0f, 0.0f, w, h)
             PaneLayoutMath.layoutChildAt(ctx, detailPaneId, 0.0f, 0.0f, w, h)
-            PaneLayoutMath.setAlphaTransX(pool, listPaneId, -fw * 0.25f * p, 1.0f - (p * 0.65f))
-            PaneLayoutMath.setAlphaTransX(pool, detailPaneId, fw * (1.0f - p), PaneLayoutMath.clamp01(p * 1.15f))
+            PaneLayoutMath.setAlphaTransX(pool, listPaneId, -fw * 0.25f * p * dir, 1.0f - (p * 0.65f))
+            PaneLayoutMath.setAlphaTransX(pool, detailPaneId, fw * (1.0f - p) * dir, PaneLayoutMath.clamp01(p * 1.15f))
 
     @kora_draw
     override fn onDraw(ctx: KoraContext, nodeId: i32, canvas: Canvas, w: f32, h: f32) -> void:
@@ -610,17 +940,15 @@ class ListDetailPaneDelegate implements NodeDelegate:
         val bg = ctx.pool.bgColor[nodeId] != 0 ? ctx.pool.bgColor[nodeId] : ctx.colors.background
         bgPaint.setColor(bg)
         canvas.drawRect(0.0f, 0.0f, w, h, bgPaint)
-        if isTripleMode():
+        if hasLevitateRect:
             val d = ctx.density
-            val divW = (PaneDividerDelegate.TOUCH_WIDTH_DP * d) as i32
-            val usable = PaneLayoutMath.maxI(0, (w as i32) - divW)
-            val listRaw = ((usable as f32) * expansionState.fraction * 0.85f) as i32
-            val listW = PaneLayoutMath.maxI((220.0f * d) as i32, PaneLayoutMath.minI((usable * 40) / 100, listRaw))
-            val rem = PaneLayoutMath.maxI(0, usable - listW)
-            val extraW = PaneLayoutMath.maxI((220.0f * d) as i32, (rem * 32) / 100)
-            val lineX = (w - (extraW as f32))
-            bgPaint.setColor(ColorArgb.withAlpha(ctx.colors.outlineVariant, 0.45f))
-            canvas.drawRect(lineX - 1.0f, 0.0f, lineX, h, bgPaint)
+            val r = 24.0f * d
+            val isSide = isDualMode() || sizeClass.isAtLeastWidth(WindowSizeClass.WIDTH_MEDIUM)
+            val tl = isSide ? (levitateRtl ? 0.0f : r) : r
+            val tr = isSide ? (levitateRtl ? r : 0.0f) : r
+            val br = isSide ? (levitateRtl ? r : 0.0f) : 0.0f
+            val bl = isSide ? (levitateRtl ? 0.0f : r) : 0.0f
+            PaneLayoutMath.drawElevatedSurfaceBehind(canvas, levitateRect.left, levitateRect.top, levitateRect.right, levitateRect.bottom, tl, tr, br, bl, 6.0f, d, ctx.colors.surfaceContainerHigh, ctx.colors.scrim, bgPaint)
 
     override fn onTouch(ctx: KoraContext, nodeId: i32, action: i32, x: f32, y: f32, rawX: f32, rawY: f32) -> bool = false
     override fn onClick(ctx: KoraContext, nodeId: i32) -> void:
@@ -629,6 +957,7 @@ class ListDetailPaneDelegate implements NodeDelegate:
     @kora_frame_hot
     override fn onTick(ctx: KoraContext, nodeId: i32, dtSec: f32) -> bool:
         val expActive = expansionState.stepSpring(ctx)
+        val extraExpActive = extraExpansionState.stepSpring(ctx)
         var transActive = false
         if transHandle >= 0:
             val goal = showDetail ? 1.0f : 0.0f
@@ -636,11 +965,16 @@ class ListDetailPaneDelegate implements NodeDelegate:
             transActive = !ctx.springs.isSettled(transHandle)
             if !transActive:
                 transProgress = goal
+                transHandle = -1
             ctx.markDirty(nodeId, (NodePool.DF_LAYOUT | NodePool.DF_DRAW))
-        return expActive || transActive
+        return expActive || extraExpActive || transActive
 
     override fn onDetach(ctx: KoraContext, nodeId: i32) -> void:
         ctx.springs.cancelNode(nodeId)
+        if expansionState != null && expansionState.hostNodeId == nodeId:
+            expansionState.hostNodeId = -1
+        if extraExpansionState != null && extraExpansionState.hostNodeId == nodeId:
+            extraExpansionState.hostNodeId = -1
 
 object ListDetailPaneScaffold:
     static fn create(
@@ -658,18 +992,29 @@ object ListDetailPaneScaffold:
         val id = pool.alloc(NodePool.NK_CUSTOM)
         pool.setSize(id, -2.0f, -2.0f)
         pool.setFlag(id, NodePool.NF_CLIP, true)
-        val state = expansionState != null ? expansionState : PaneExpansionState(0.38f)
+        val state = expansionState != null ? expansionState : PaneExpansionState(0.38f, PaneExpansionState.SLOT_FRACTION)
         state.hostNodeId = id
         val del = ListDetailPaneDelegate(listPaneId, detailPaneId, extraPaneId, showDetail, state, posture, detailStrategy, extraStrategy)
+        del.extraExpansionState.hostNodeId = id
         del.nodeRef = id
         pool.setDelegate(id, del)
         if pool.isValid(listPaneId):
             pool.appendChild(id, listPaneId)
+        val scrimId = pool.alloc(NodePool.NK_OVERLAY)
+        pool.setDelegate(scrimId, LevitateScrimDelegate(id, ListDetailDismissAction(ctx, id)))
+        pool.setFlag(scrimId, (NodePool.NF_INTERACTIVE | NodePool.NF_CLICKABLE), true)
+        pool.setFlag(scrimId, NodePool.NF_VISIBLE, false)
+        pool.appendChild(id, scrimId)
+        del.scrimNodeId = scrimId
         if pool.isValid(detailPaneId):
             pool.appendChild(id, detailPaneId)
         if extraPaneId >= 0 && pool.isValid(extraPaneId):
             pool.appendChild(id, extraPaneId)
-        del.dividerNodeId = PaneLayoutMath.createDividerNode(ctx, id, state)
+        del.dividerNodeId = PaneLayoutMath.createDividerNode(ctx, id, state, true)
+        del.extraDividerNodeId = PaneLayoutMath.createDividerNode(ctx, id, del.extraExpansionState, true)
+        del.hDividerNodeId = PaneLayoutMath.createDividerNode(ctx, id, state, false)
+        PaneLayoutMath.setVisible(pool, del.extraDividerNodeId, false)
+        PaneLayoutMath.setVisible(pool, del.hDividerNodeId, false)
         ctx.attachToParent(id)
         return id
 
@@ -685,7 +1030,7 @@ object ListDetailPaneScaffold:
         val del = ctx.pool.getDelegate(scaffoldId) as? ListDetailPaneDelegate
         if del == null:
             return false
-        if !del.isDualMode() && del.showDetail:
+        if !del.isDualMode() && !del.isTabletopMode() && del.showDetail:
             del.setShowDetail(ctx, false)
             return true
         return false
@@ -694,13 +1039,13 @@ object ListDetailPaneScaffold:
         val del = ctx.pool.getDelegate(scaffoldId) as? ListDetailPaneDelegate
         if del == null:
             return false
-        return del.isDualMode() || del.showDetail
+        return del.isDualMode() || del.isTabletopMode() || del.showDetail
 
     static fn isDualPane(ctx: KoraContext, scaffoldId: i32) -> bool:
         val del = ctx.pool.getDelegate(scaffoldId) as? ListDetailPaneDelegate
         if del == null:
             return false
-        return del.isDualMode()
+        return del.isDualMode() || del.isTabletopMode()
 
     static fn getExpansionState(ctx: KoraContext, scaffoldId: i32) -> PaneExpansionState:
         val del = ctx.pool.getDelegate(scaffoldId) as? ListDetailPaneDelegate
@@ -725,10 +1070,23 @@ object ListDetailPaneScaffold:
         val del = ctx.pool.getDelegate(scaffoldId) as? ListDetailPaneDelegate
         if del == null:
             return
+        val pool = ctx.pool
+        val oldExtra = del.extraPaneId
+        if oldExtra >= 0 && oldExtra != extraPaneId && pool.isValid(oldExtra):
+            pool.removeChild(oldExtra)
         del.extraPaneId = extraPaneId
         del.extraStrategy = AdaptStrategy.isValid(strategy) ? strategy : AdaptStrategy.HIDE
-        if extraPaneId >= 0 && ctx.pool.isValid(extraPaneId):
-            ctx.pool.appendChild(scaffoldId, extraPaneId)
+        if extraPaneId >= 0 && pool.isValid(extraPaneId) && pool.parent[extraPaneId] != scaffoldId:
+            pool.appendChild(scaffoldId, extraPaneId)
+        if del.dividerNodeId >= 0 && pool.isValid(del.dividerNodeId):
+            pool.removeChild(del.dividerNodeId)
+            pool.appendChild(scaffoldId, del.dividerNodeId)
+        if del.extraDividerNodeId >= 0 && pool.isValid(del.extraDividerNodeId):
+            pool.removeChild(del.extraDividerNodeId)
+            pool.appendChild(scaffoldId, del.extraDividerNodeId)
+        if del.hDividerNodeId >= 0 && pool.isValid(del.hDividerNodeId):
+            pool.removeChild(del.hDividerNodeId)
+            pool.appendChild(scaffoldId, del.hDividerNodeId)
         ctx.markDirty(scaffoldId, (NodePool.DF_MEASURE | NodePool.DF_LAYOUT | NodePool.DF_DRAW))
 
     static fn getSizeClass(ctx: KoraContext, scaffoldId: i32) -> WindowSizeClass:
@@ -757,6 +1115,7 @@ class SupportingPaneDelegate implements NodeDelegate:
     var supportingPaneId: i32 = -1
     var scrimNodeId: i32 = -1
     var dividerNodeId: i32 = -1
+    var hDividerNodeId: i32 = -1
     var expansionState: PaneExpansionState = null
     var posture: Posture = null
     var strategy: i32 = AdaptStrategy.REFLOW
@@ -767,6 +1126,9 @@ class SupportingPaneDelegate implements NodeDelegate:
     var transProgress: f32 = 1.0f
     var nodeRef: i32 = -1
     var bgPaint: Paint = Paint(Paint.ANTI_ALIAS_FLAG)
+    var levitateRect: RectF = RectF()
+    var hasLevitateRect: bool = false
+    var levitateRtl: bool = false
 
     init(
         mainPaneId: i32,
@@ -781,12 +1143,15 @@ class SupportingPaneDelegate implements NodeDelegate:
         self.showSupporting = showSupporting
         self.transProgress = showSupporting ? 1.0f : 0.0f
         self.strategy = AdaptStrategy.isValid(strategy) ? strategy : AdaptStrategy.REFLOW
-        self.expansionState = expansionState != null ? expansionState : PaneExpansionState(0.67f)
+        self.expansionState = expansionState != null ? expansionState : PaneExpansionState(0.67f, PaneExpansionState.SLOT_FRACTION)
         self.posture = posture != null ? posture : Posture.flat()
         bgPaint.setStyle(Paint.Style.FILL)
 
     fn isSideBySide() -> bool:
-        return sizeClass.isAtLeastWidth(WindowSizeClass.WIDTH_EXPANDED) || posture.hasVerticalHinge
+        return sizeClass.isAtLeastWidth(WindowSizeClass.WIDTH_EXPANDED) || posture.hasSeparatingVerticalHinge()
+
+    fn isTabletopMode() -> bool:
+        return !isSideBySide() && posture.hasSeparatingHorizontalHinge()
 
     fn setShowSupporting(ctx: KoraContext, nextShow: bool):
         if showSupporting == nextShow:
@@ -816,16 +1181,26 @@ class SupportingPaneDelegate implements NodeDelegate:
         sizeClass = WindowSizeClass.calculateFromPx(ctx, w, h)
         val pool = ctx.pool
         val d = ctx.density
-        val divW = (PaneDividerDelegate.TOUCH_WIDTH_DP * d) as i32
+        val gapW = (PaneDividerDelegate.VISUAL_GAP_DP * d) as i32
+        val touchW = (PaneDividerDelegate.TOUCH_WIDTH_DP * d) as i32
         val p = PaneLayoutMath.clamp01(transProgress)
+        PaneLayoutMath.setVisible(pool, hDividerNodeId, false)
 
         if isSideBySide():
-            val mainW = PaneLayoutMath.splitLeftWidth(w, divW, expansionState.fraction, posture)
-            val supW = PaneLayoutMath.maxI(0, w - mainW - divW)
+            val mainW = PaneLayoutMath.splitLeftWidth(w, gapW, expansionState.fraction, posture)
+            val supW = PaneLayoutMath.maxI(0, w - mainW - gapW)
             PaneLayoutMath.setVisible(pool, scrimNodeId, false)
             PaneLayoutMath.measureChild(ctx, mainPaneId, WidthBounds.exact(mainW), HeightBounds.exact(h))
-            PaneLayoutMath.measureChild(ctx, dividerNodeId, WidthBounds.exact(divW), HeightBounds.exact(h))
+            PaneLayoutMath.measureChild(ctx, dividerNodeId, WidthBounds.exact(touchW), HeightBounds.exact(h))
             PaneLayoutMath.measureChild(ctx, supportingPaneId, WidthBounds.exact(supW), HeightBounds.exact(h))
+        elif isTabletopMode():
+            val topH = PaneLayoutMath.splitTopHeight(h, gapW, expansionState.fraction, posture)
+            val botH = PaneLayoutMath.maxI(0, h - topH - gapW)
+            PaneLayoutMath.setVisible(pool, dividerNodeId, false)
+            PaneLayoutMath.setVisible(pool, scrimNodeId, false)
+            PaneLayoutMath.measureChild(ctx, mainPaneId, WidthBounds.exact(w), HeightBounds.exact(topH))
+            PaneLayoutMath.measureChild(ctx, hDividerNodeId, WidthBounds.exact(w), HeightBounds.exact(touchW))
+            PaneLayoutMath.measureChild(ctx, supportingPaneId, WidthBounds.exact(w), HeightBounds.exact(botH))
         elif strategy == AdaptStrategy.LEVITATE:
             PaneLayoutMath.setVisible(pool, dividerNodeId, false)
             PaneLayoutMath.measureChild(ctx, mainPaneId, WidthBounds.exact(w), HeightBounds.exact(h))
@@ -840,7 +1215,6 @@ class SupportingPaneDelegate implements NodeDelegate:
             PaneLayoutMath.measureChild(ctx, mainPaneId, WidthBounds.exact(w), HeightBounds.exact(h))
             PaneLayoutMath.measureChild(ctx, supportingPaneId, WidthBounds.exact(w), HeightBounds.exact(h))
         else:
-            # REFLOW / EXPAND stacked bottom supporting pane on Compact/Medium
             PaneLayoutMath.setVisible(pool, dividerNodeId, false)
             PaneLayoutMath.setVisible(pool, scrimNodeId, false)
             val supMaxH = (h * 42) / 100
@@ -853,16 +1227,20 @@ class SupportingPaneDelegate implements NodeDelegate:
     override fn onLayout(ctx: KoraContext, nodeId: i32, w: i32, h: i32) -> void:
         nodeRef = nodeId
         expansionState.hostNodeId = nodeId
-        expansionState.availableWidthPx = w as f32
+        expansionState.availableSpanPx = w as f32
         val pool = ctx.pool
         val d = ctx.density
-        val divW = (PaneDividerDelegate.TOUCH_WIDTH_DP * d) as i32
+        val rtl = PaneLayoutMath.isRtl(ctx)
+        val gapW = (PaneDividerDelegate.VISUAL_GAP_DP * d) as i32
         val p = PaneLayoutMath.clamp01(transProgress)
         sizeClass = WindowSizeClass.calculateFromPx(ctx, w, h)
+        hasLevitateRect = false
+        levitateRtl = rtl
+        PaneLayoutMath.setVisible(pool, hDividerNodeId, false)
 
         if isSideBySide():
-            val mainW = PaneLayoutMath.splitLeftWidth(w, divW, expansionState.fraction, posture)
-            val supW = PaneLayoutMath.maxI(0, w - mainW - divW)
+            val mainW = PaneLayoutMath.splitLeftWidth(w, gapW, expansionState.fraction, posture)
+            val supW = PaneLayoutMath.maxI(0, w - mainW - gapW)
             PaneLayoutMath.setVisible(pool, mainPaneId, true)
             PaneLayoutMath.setVisible(pool, dividerNodeId, true)
             PaneLayoutMath.setVisible(pool, supportingPaneId, true)
@@ -870,9 +1248,29 @@ class SupportingPaneDelegate implements NodeDelegate:
             updateScrimProgress(ctx, 0.0f)
             PaneLayoutMath.setAlphaTransX(pool, mainPaneId, 0.0f, 1.0f)
             PaneLayoutMath.setAlphaTransX(pool, supportingPaneId, 0.0f, 1.0f)
-            PaneLayoutMath.layoutChildAt(ctx, mainPaneId, 0.0f, 0.0f, mainW, h)
-            PaneLayoutMath.layoutChildAt(ctx, dividerNodeId, mainW as f32, 0.0f, divW, h)
-            PaneLayoutMath.layoutChildAt(ctx, supportingPaneId, (mainW + divW) as f32, 0.0f, supW, h)
+            if rtl:
+                PaneLayoutMath.layoutChildAt(ctx, supportingPaneId, 0.0f, 0.0f, supW, h)
+                PaneLayoutMath.layoutChildAt(ctx, mainPaneId, (supW + gapW) as f32, 0.0f, mainW, h)
+                PaneLayoutMath.layoutDividerCentered(ctx, dividerNodeId, supW, gapW, h, true)
+            else:
+                PaneLayoutMath.layoutChildAt(ctx, mainPaneId, 0.0f, 0.0f, mainW, h)
+                PaneLayoutMath.layoutChildAt(ctx, supportingPaneId, (mainW + gapW) as f32, 0.0f, supW, h)
+                PaneLayoutMath.layoutDividerCentered(ctx, dividerNodeId, mainW, gapW, h, true)
+        elif isTabletopMode():
+            val topH = PaneLayoutMath.splitTopHeight(h, gapW, expansionState.fraction, posture)
+            val botH = PaneLayoutMath.maxI(0, h - topH - gapW)
+            expansionState.availableSpanPx = h as f32
+            PaneLayoutMath.setVisible(pool, mainPaneId, true)
+            PaneLayoutMath.setVisible(pool, dividerNodeId, false)
+            PaneLayoutMath.setVisible(pool, hDividerNodeId, true)
+            PaneLayoutMath.setVisible(pool, supportingPaneId, true)
+            PaneLayoutMath.setVisible(pool, scrimNodeId, false)
+            updateScrimProgress(ctx, 0.0f)
+            PaneLayoutMath.setAlphaTransY(pool, mainPaneId, 0.0f, 1.0f)
+            PaneLayoutMath.setAlphaTransY(pool, supportingPaneId, 0.0f, 1.0f)
+            PaneLayoutMath.layoutChildAt(ctx, mainPaneId, 0.0f, 0.0f, w, topH)
+            PaneLayoutMath.layoutChildAt(ctx, supportingPaneId, 0.0f, (topH + gapW) as f32, w, botH)
+            PaneLayoutMath.layoutDividerCentered(ctx, hDividerNodeId, topH, gapW, w, false)
         elif strategy == AdaptStrategy.LEVITATE:
             val isMed = sizeClass.isAtLeastWidth(WindowSizeClass.WIDTH_MEDIUM)
             val supW = isMed ? PaneLayoutMath.minI(w, (360.0f * d) as i32) : w
@@ -886,12 +1284,25 @@ class SupportingPaneDelegate implements NodeDelegate:
             PaneLayoutMath.layoutChildAt(ctx, mainPaneId, 0.0f, 0.0f, w, h)
             PaneLayoutMath.layoutChildAt(ctx, scrimNodeId, 0.0f, 0.0f, w, h)
             if isMed:
-                PaneLayoutMath.layoutChildAt(ctx, supportingPaneId, (w - supW) as f32, 0.0f, supW, supH)
-                PaneLayoutMath.setAlphaTransX(pool, supportingPaneId, (supW as f32) * (1.0f - p), 1.0f)
+                val sx = rtl ? 0.0f : ((w - supW) as f32)
+                val slide = (supW as f32) * (1.0f - p) * (rtl ? -1.0f : 1.0f)
+                PaneLayoutMath.layoutChildAt(ctx, supportingPaneId, sx, 0.0f, supW, supH)
+                PaneLayoutMath.setAlphaTransX(pool, supportingPaneId, slide, 1.0f)
+                PaneLayoutMath.styleLevitatePane(pool, supportingPaneId, ctx.colors.surfaceContainerHigh, 24.0f * d, 6.0f * d, rtl ? 0.0f : 1.0f, rtl ? 1.0f : 0.0f, rtl ? 1.0f : 0.0f, rtl ? 0.0f : 1.0f)
+                if p > 0.002f:
+                    levitateRect.set(sx + slide, 0.0f, sx + slide + (supW as f32), supH as f32)
+                    hasLevitateRect = true
             else:
-                PaneLayoutMath.layoutChildAt(ctx, supportingPaneId, 0.0f, (h - supH) as f32, supW, supH)
-                PaneLayoutMath.setAlphaTransY(pool, supportingPaneId, (supH as f32) * (1.0f - p), 1.0f)
+                val sy = (h - supH) as f32
+                val slideY = (supH as f32) * (1.0f - p)
+                PaneLayoutMath.layoutChildAt(ctx, supportingPaneId, 0.0f, sy, supW, supH)
+                PaneLayoutMath.setAlphaTransY(pool, supportingPaneId, slideY, 1.0f)
+                PaneLayoutMath.styleLevitatePane(pool, supportingPaneId, ctx.colors.surfaceContainerHigh, 24.0f * d, 6.0f * d, 1.0f, 1.0f, 0.0f, 0.0f)
+                if p > 0.002f:
+                    levitateRect.set(0.0f, sy + slideY, supW as f32, sy + slideY + (supH as f32))
+                    hasLevitateRect = true
         elif strategy == AdaptStrategy.HIDE:
+            val dir = rtl ? -1.0f : 1.0f
             PaneLayoutMath.setVisible(pool, dividerNodeId, false)
             PaneLayoutMath.setVisible(pool, scrimNodeId, false)
             updateScrimProgress(ctx, 0.0f)
@@ -899,8 +1310,8 @@ class SupportingPaneDelegate implements NodeDelegate:
             PaneLayoutMath.setVisible(pool, supportingPaneId, p > 0.002f)
             PaneLayoutMath.layoutChildAt(ctx, mainPaneId, 0.0f, 0.0f, w, h)
             PaneLayoutMath.layoutChildAt(ctx, supportingPaneId, 0.0f, 0.0f, w, h)
-            PaneLayoutMath.setAlphaTransX(pool, mainPaneId, -(w as f32) * 0.25f * p, 1.0f - (p * 0.65f))
-            PaneLayoutMath.setAlphaTransX(pool, supportingPaneId, (w as f32) * (1.0f - p), PaneLayoutMath.clamp01(p * 1.15f))
+            PaneLayoutMath.setAlphaTransX(pool, mainPaneId, -(w as f32) * 0.25f * p * dir, 1.0f - (p * 0.65f))
+            PaneLayoutMath.setAlphaTransX(pool, supportingPaneId, (w as f32) * (1.0f - p) * dir, PaneLayoutMath.clamp01(p * 1.15f))
         else:
             val supMaxH = (h * 42) / 100
             val supH = ((supMaxH as f32) * p) as i32
@@ -922,12 +1333,21 @@ class SupportingPaneDelegate implements NodeDelegate:
         val bg = ctx.pool.bgColor[nodeId] != 0 ? ctx.pool.bgColor[nodeId] : ctx.colors.background
         bgPaint.setColor(bg)
         canvas.drawRect(0.0f, 0.0f, w, h, bgPaint)
-        if !isSideBySide() && (strategy == AdaptStrategy.REFLOW || strategy == AdaptStrategy.EXPAND) && transProgress > 0.01f:
+        if !isSideBySide() && !isTabletopMode() && (strategy == AdaptStrategy.REFLOW || strategy == AdaptStrategy.EXPAND) && transProgress > 0.01f:
             val supH = (h * 0.42f) * PaneLayoutMath.clamp01(transProgress)
             val lineY = h - supH
             val lh = (1.0f * ctx.density) > 1.0f ? (1.0f * ctx.density) : 1.0f
             bgPaint.setColor(ColorArgb.withAlpha(ctx.colors.outlineVariant, 0.55f))
             canvas.drawRect(0.0f, lineY, w, lineY + lh, bgPaint)
+        if hasLevitateRect:
+            val d = ctx.density
+            val r = 24.0f * d
+            val isMed = sizeClass.isAtLeastWidth(WindowSizeClass.WIDTH_MEDIUM)
+            val tl = isMed ? (levitateRtl ? 0.0f : r) : r
+            val tr = isMed ? (levitateRtl ? r : 0.0f) : r
+            val br = isMed ? (levitateRtl ? r : 0.0f) : 0.0f
+            val bl = isMed ? (levitateRtl ? 0.0f : r) : 0.0f
+            PaneLayoutMath.drawElevatedSurfaceBehind(canvas, levitateRect.left, levitateRect.top, levitateRect.right, levitateRect.bottom, tl, tr, br, bl, 6.0f, d, ctx.colors.surfaceContainerHigh, ctx.colors.scrim, bgPaint)
 
     override fn onTouch(ctx: KoraContext, nodeId: i32, action: i32, x: f32, y: f32, rawX: f32, rawY: f32) -> bool = false
     override fn onClick(ctx: KoraContext, nodeId: i32) -> void:
@@ -943,11 +1363,14 @@ class SupportingPaneDelegate implements NodeDelegate:
             transActive = !ctx.springs.isSettled(transHandle)
             if !transActive:
                 transProgress = goal
+                transHandle = -1
             ctx.markDirty(nodeId, (NodePool.DF_MEASURE | NodePool.DF_LAYOUT | NodePool.DF_DRAW))
         return expActive || transActive
 
     override fn onDetach(ctx: KoraContext, nodeId: i32) -> void:
         ctx.springs.cancelNode(nodeId)
+        if expansionState != null && expansionState.hostNodeId == nodeId:
+            expansionState.hostNodeId = -1
 
 object SupportingPaneScaffold:
     static fn create(
@@ -963,7 +1386,7 @@ object SupportingPaneScaffold:
         val id = pool.alloc(NodePool.NK_CUSTOM)
         pool.setSize(id, -2.0f, -2.0f)
         pool.setFlag(id, NodePool.NF_CLIP, true)
-        val state = expansionState != null ? expansionState : PaneExpansionState(0.67f)
+        val state = expansionState != null ? expansionState : PaneExpansionState(0.67f, PaneExpansionState.SLOT_FRACTION)
         state.hostNodeId = id
         val del = SupportingPaneDelegate(mainPaneId, supportingPaneId, showSupporting, supportingStrategy, state, posture)
         del.nodeRef = id
@@ -979,7 +1402,9 @@ object SupportingPaneScaffold:
         del.scrimNodeId = scrimId
         if pool.isValid(supportingPaneId):
             pool.appendChild(id, supportingPaneId)
-        del.dividerNodeId = PaneLayoutMath.createDividerNode(ctx, id, state)
+        del.dividerNodeId = PaneLayoutMath.createDividerNode(ctx, id, state, true)
+        del.hDividerNodeId = PaneLayoutMath.createDividerNode(ctx, id, state, false)
+        PaneLayoutMath.setVisible(pool, del.hDividerNodeId, false)
         ctx.attachToParent(id)
         return id
 
@@ -997,13 +1422,13 @@ object SupportingPaneScaffold:
         val del = ctx.pool.getDelegate(scaffoldId) as? SupportingPaneDelegate
         if del == null:
             return false
-        return del.isSideBySide() || del.showSupporting
+        return del.isSideBySide() || del.isTabletopMode() || del.showSupporting
 
     static fn isSideBySide(ctx: KoraContext, scaffoldId: i32) -> bool:
         val del = ctx.pool.getDelegate(scaffoldId) as? SupportingPaneDelegate
         if del == null:
             return false
-        return del.isSideBySide()
+        return del.isSideBySide() || del.isTabletopMode()
 
     static fn setStrategy(ctx: KoraContext, scaffoldId: i32, strategy: i32):
         val del = ctx.pool.getDelegate(scaffoldId) as? SupportingPaneDelegate
@@ -1029,14 +1454,29 @@ object SupportingPaneScaffold:
 # ThreePaneScaffold (list + detail + extra supporting pane on LARGE/EXTRA_LARGE)
 # ============================================================================
 
+class ThreePaneDismissAction implements Runnable:
+    var ctx: KoraContext = null
+    var scaffoldId: i32 = -1
+
+    init(ctx: KoraContext, scaffoldId: i32):
+        self.ctx = ctx
+        self.scaffoldId = scaffoldId
+
+    override fn run():
+        ThreePaneScaffold.setFocusedPane(ctx, scaffoldId, ThreePaneScaffold.PANE_DETAIL)
+
 class ThreePaneDelegate implements NodeDelegate:
     static const SLOT_FOCUS: i32 = 741
 
     var listPaneId: i32 = -1
     var detailPaneId: i32 = -1
     var extraPaneId: i32 = -1
+    var scrimNodeId: i32 = -1
     var dividerNodeId: i32 = -1
+    var extraDividerNodeId: i32 = -1
+    var hDividerNodeId: i32 = -1
     var expansionState: PaneExpansionState = null
+    var extraExpansionState: PaneExpansionState = null
     var posture: Posture = null
     var focusedPane: i32 = 0
     var extraStrategy: i32 = AdaptStrategy.HIDE
@@ -1047,6 +1487,9 @@ class ThreePaneDelegate implements NodeDelegate:
     var focusPos: f32 = 0.0f
     var nodeRef: i32 = -1
     var bgPaint: Paint = Paint(Paint.ANTI_ALIAS_FLAG)
+    var levitateRect: RectF = RectF()
+    var hasLevitateRect: bool = false
+    var levitateRtl: bool = false
 
     init(
         listPaneId: i32,
@@ -1063,18 +1506,23 @@ class ThreePaneDelegate implements NodeDelegate:
         self.extraPaneId = extraPaneId
         self.focusedPane = focusedPane < 0 ? 0 : (focusedPane > 2 ? 2 : focusedPane)
         self.focusPos = self.focusedPane as f32
-        self.expansionState = expansionState != null ? expansionState : PaneExpansionState(0.35f)
+        self.expansionState = expansionState != null ? expansionState : PaneExpansionState(0.35f, PaneExpansionState.SLOT_FRACTION)
+        self.extraExpansionState = PaneExpansionState(0.67f, PaneExpansionState.SLOT_FRACTION_EXTRA)
         self.posture = posture != null ? posture : Posture.flat()
         self.extraStrategy = AdaptStrategy.isValid(extraStrategy) ? extraStrategy : AdaptStrategy.HIDE
         self.listStrategy = AdaptStrategy.isValid(listStrategy) ? listStrategy : AdaptStrategy.HIDE
         bgPaint.setStyle(Paint.Style.FILL)
 
+    # Upstream PaneScaffoldDirective.kt:61-75: 3 panes at LARGE (1200dp), 2 at EXPANDED (840dp) or separating hinge.
     fn visibleCount() -> i32:
         if sizeClass.isAtLeastWidth(WindowSizeClass.WIDTH_LARGE):
             return 3
-        if sizeClass.isAtLeastWidth(WindowSizeClass.WIDTH_MEDIUM) || posture.hasVerticalHinge:
+        if sizeClass.isAtLeastWidth(WindowSizeClass.WIDTH_EXPANDED) || posture.hasSeparatingVerticalHinge():
             return 2
         return 1
+
+    fn isTabletopMode() -> bool:
+        return visibleCount() == 1 && posture.hasSeparatingHorizontalHinge()
 
     fn setFocusedPane(ctx: KoraContext, pane: i32):
         val clamped = pane < 0 ? 0 : (pane > 2 ? 2 : pane)
@@ -1090,18 +1538,27 @@ class ThreePaneDelegate implements NodeDelegate:
         else:
             focusPos = goal
 
-    fn computeTripleWidths(w: i32, divW: i32, density: f32) -> [i32]:
+    fn updateScrimProgress(ctx: KoraContext, p: f32):
+        if scrimNodeId >= 0:
+            val scDel = ctx.pool.getDelegate(scrimNodeId) as? LevitateScrimDelegate
+            if scDel != null:
+                scDel.progress = p
+
+    fn computeTripleWidths(w: i32, gapW: i32, density: f32) -> [i32]:
         val out = [i32; 3]
-        val usable = PaneLayoutMath.maxI(0, w - divW)
-        val minSide = (220.0f * density) as i32
-        val rawList = ((usable as f32) * expansionState.fraction * 0.85f) as i32
-        var listW = PaneLayoutMath.maxI(minSide, PaneLayoutMath.minI((usable * 38) / 100, rawList))
-        val rem = PaneLayoutMath.maxI(0, usable - listW)
-        var extraW = PaneLayoutMath.maxI(minSide, (rem * 33) / 100)
-        if (listW + extraW) > usable:
+        val usable = PaneLayoutMath.maxI(0, w - (gapW * 2))
+        val minPane = (200.0f * density) as i32
+        val rawList = ((usable as f32) * expansionState.fraction) as i32
+        var listW = PaneLayoutMath.maxI(minPane, PaneLayoutMath.minI((usable * 45) / 100, rawList))
+        val rawRightStart = ((usable as f32) * extraExpansionState.fraction) as i32
+        val minRightStart = listW + minPane
+        val maxRightStart = usable - minPane
+        var rightStart = PaneLayoutMath.maxI(minRightStart, PaneLayoutMath.minI(maxRightStart, rawRightStart))
+        if minRightStart > maxRightStart:
             listW = usable / 3
-            extraW = usable / 3
-        val detailW = PaneLayoutMath.maxI(0, usable - listW - extraW)
+            rightStart = (usable * 2) / 3
+        val detailW = PaneLayoutMath.maxI(0, rightStart - listW)
+        val extraW = PaneLayoutMath.maxI(0, usable - listW - detailW)
         out[0] = listW
         out[1] = detailW
         out[2] = extraW
@@ -1111,95 +1568,220 @@ class ThreePaneDelegate implements NodeDelegate:
     override fn onMeasure(ctx: KoraContext, nodeId: i32, wBounds: WidthBounds, hBounds: HeightBounds) -> Size2i:
         nodeRef = nodeId
         expansionState.hostNodeId = nodeId
+        extraExpansionState.hostNodeId = nodeId
         val w = wBounds.hasMax() ? wBounds.max : ((360.0f * ctx.density) as i32)
         val h = hBounds.hasMax() ? hBounds.max : ((640.0f * ctx.density) as i32)
         sizeClass = WindowSizeClass.calculateFromPx(ctx, w, h)
+        val pool = ctx.pool
         val d = ctx.density
-        val divW = (PaneDividerDelegate.TOUCH_WIDTH_DP * d) as i32
+        val gapW = (PaneDividerDelegate.VISUAL_GAP_DP * d) as i32
+        val touchW = (PaneDividerDelegate.TOUCH_WIDTH_DP * d) as i32
         val vc = visibleCount()
+        PaneLayoutMath.setVisible(pool, hDividerNodeId, false)
+        PaneLayoutMath.setVisible(pool, extraDividerNodeId, false)
+        PaneLayoutMath.setVisible(pool, scrimNodeId, false)
 
         if vc == 3:
-            val widths = computeTripleWidths(w, divW, d)
+            val widths = computeTripleWidths(w, gapW, d)
             PaneLayoutMath.measureChild(ctx, listPaneId, WidthBounds.exact(widths[0]), HeightBounds.exact(h))
-            PaneLayoutMath.measureChild(ctx, dividerNodeId, WidthBounds.exact(divW), HeightBounds.exact(h))
+            PaneLayoutMath.measureChild(ctx, dividerNodeId, WidthBounds.exact(touchW), HeightBounds.exact(h))
             PaneLayoutMath.measureChild(ctx, detailPaneId, WidthBounds.exact(widths[1]), HeightBounds.exact(h))
+            PaneLayoutMath.measureChild(ctx, extraDividerNodeId, WidthBounds.exact(touchW), HeightBounds.exact(h))
             PaneLayoutMath.measureChild(ctx, extraPaneId, WidthBounds.exact(widths[2]), HeightBounds.exact(h))
         elif vc == 2:
-            val leftW = PaneLayoutMath.splitLeftWidth(w, divW, expansionState.fraction, posture)
-            val rightW = PaneLayoutMath.maxI(0, w - leftW - divW)
-            PaneLayoutMath.measureChild(ctx, dividerNodeId, WidthBounds.exact(divW), HeightBounds.exact(h))
-            if focusedPane == ThreePaneScaffold.PANE_EXTRA:
+            val leftW = PaneLayoutMath.splitLeftWidth(w, gapW, expansionState.fraction, posture)
+            val rightW = PaneLayoutMath.maxI(0, w - leftW - gapW)
+            PaneLayoutMath.measureChild(ctx, dividerNodeId, WidthBounds.exact(touchW), HeightBounds.exact(h))
+            if focusedPane == ThreePaneScaffold.PANE_EXTRA && extraStrategy == AdaptStrategy.LEVITATE:
+                val ew = PaneLayoutMath.minI(w, (360.0f * d) as i32)
+                PaneLayoutMath.measureChild(ctx, listPaneId, WidthBounds.exact(leftW), HeightBounds.exact(h))
+                PaneLayoutMath.measureChild(ctx, detailPaneId, WidthBounds.exact(rightW), HeightBounds.exact(h))
+                PaneLayoutMath.measureChild(ctx, scrimNodeId, WidthBounds.exact(w), HeightBounds.exact(h))
+                PaneLayoutMath.measureChild(ctx, extraPaneId, WidthBounds.exact(ew), HeightBounds.exact(h))
+            elif focusedPane == ThreePaneScaffold.PANE_EXTRA:
                 PaneLayoutMath.measureChild(ctx, detailPaneId, WidthBounds.exact(leftW), HeightBounds.exact(h))
                 PaneLayoutMath.measureChild(ctx, extraPaneId, WidthBounds.exact(rightW), HeightBounds.exact(h))
             else:
                 PaneLayoutMath.measureChild(ctx, listPaneId, WidthBounds.exact(leftW), HeightBounds.exact(h))
                 PaneLayoutMath.measureChild(ctx, detailPaneId, WidthBounds.exact(rightW), HeightBounds.exact(h))
+        elif isTabletopMode():
+            val topH = PaneLayoutMath.splitTopHeight(h, gapW, expansionState.fraction, posture)
+            val botH = PaneLayoutMath.maxI(0, h - topH - gapW)
+            PaneLayoutMath.setVisible(pool, dividerNodeId, false)
+            PaneLayoutMath.measureChild(ctx, listPaneId, WidthBounds.exact(w), HeightBounds.exact(topH))
+            PaneLayoutMath.measureChild(ctx, hDividerNodeId, WidthBounds.exact(w), HeightBounds.exact(touchW))
+            PaneLayoutMath.measureChild(ctx, detailPaneId, WidthBounds.exact(w), HeightBounds.exact(botH))
+            PaneLayoutMath.measureChild(ctx, extraPaneId, WidthBounds.exact(w), HeightBounds.exact(botH))
         else:
             PaneLayoutMath.measureChild(ctx, listPaneId, WidthBounds.exact(w), HeightBounds.exact(h))
             PaneLayoutMath.measureChild(ctx, detailPaneId, WidthBounds.exact(w), HeightBounds.exact(h))
-            PaneLayoutMath.measureChild(ctx, extraPaneId, WidthBounds.exact(w), HeightBounds.exact(h))
+            if extraStrategy == AdaptStrategy.LEVITATE:
+                val ew = sizeClass.isAtLeastWidth(WindowSizeClass.WIDTH_MEDIUM) ? PaneLayoutMath.minI(w, (360.0f * d) as i32) : w
+                val eh = sizeClass.isAtLeastWidth(WindowSizeClass.WIDTH_MEDIUM) ? h : ((h * 55) / 100)
+                PaneLayoutMath.measureChild(ctx, scrimNodeId, WidthBounds.exact(w), HeightBounds.exact(h))
+                PaneLayoutMath.measureChild(ctx, extraPaneId, WidthBounds.exact(ew), HeightBounds.exact(eh))
+            else:
+                PaneLayoutMath.measureChild(ctx, extraPaneId, WidthBounds.exact(w), HeightBounds.exact(h))
         return Size2i(wBounds.constrain(w), hBounds.constrain(h))
 
     override fn onLayout(ctx: KoraContext, nodeId: i32, w: i32, h: i32) -> void:
         nodeRef = nodeId
         expansionState.hostNodeId = nodeId
-        expansionState.availableWidthPx = w as f32
+        expansionState.availableSpanPx = w as f32
+        extraExpansionState.hostNodeId = nodeId
+        extraExpansionState.availableSpanPx = w as f32
         val pool = ctx.pool
         val d = ctx.density
-        val divW = (PaneDividerDelegate.TOUCH_WIDTH_DP * d) as i32
+        val rtl = PaneLayoutMath.isRtl(ctx)
+        val gapW = (PaneDividerDelegate.VISUAL_GAP_DP * d) as i32
         sizeClass = WindowSizeClass.calculateFromPx(ctx, w, h)
         val vc = visibleCount()
+        hasLevitateRect = false
+        levitateRtl = rtl
+        PaneLayoutMath.setVisible(pool, hDividerNodeId, false)
+        PaneLayoutMath.setVisible(pool, extraDividerNodeId, false)
+        PaneLayoutMath.setVisible(pool, scrimNodeId, false)
+        updateScrimProgress(ctx, 0.0f)
 
         if vc == 3:
-            val widths = computeTripleWidths(w, divW, d)
+            val widths = computeTripleWidths(w, gapW, d)
             PaneLayoutMath.setVisible(pool, listPaneId, true)
             PaneLayoutMath.setVisible(pool, dividerNodeId, true)
             PaneLayoutMath.setVisible(pool, detailPaneId, true)
+            PaneLayoutMath.setVisible(pool, extraDividerNodeId, true)
             PaneLayoutMath.setVisible(pool, extraPaneId, true)
             PaneLayoutMath.setAlphaTransX(pool, listPaneId, 0.0f, 1.0f)
             PaneLayoutMath.setAlphaTransX(pool, detailPaneId, 0.0f, 1.0f)
             PaneLayoutMath.setAlphaTransX(pool, extraPaneId, 0.0f, 1.0f)
-            PaneLayoutMath.layoutChildAt(ctx, listPaneId, 0.0f, 0.0f, widths[0], h)
-            PaneLayoutMath.layoutChildAt(ctx, dividerNodeId, widths[0] as f32, 0.0f, divW, h)
-            PaneLayoutMath.layoutChildAt(ctx, detailPaneId, (widths[0] + divW) as f32, 0.0f, widths[1], h)
-            PaneLayoutMath.layoutChildAt(ctx, extraPaneId, (widths[0] + divW + widths[1]) as f32, 0.0f, widths[2], h)
+            if rtl:
+                val div2Gap = widths[2]
+                val detailX = div2Gap + gapW
+                val div1Gap = detailX + widths[1]
+                val listX = div1Gap + gapW
+                PaneLayoutMath.layoutChildAt(ctx, extraPaneId, 0.0f, 0.0f, widths[2], h)
+                PaneLayoutMath.layoutChildAt(ctx, detailPaneId, detailX as f32, 0.0f, widths[1], h)
+                PaneLayoutMath.layoutChildAt(ctx, listPaneId, listX as f32, 0.0f, widths[0], h)
+                PaneLayoutMath.layoutDividerCentered(ctx, dividerNodeId, div1Gap, gapW, h, true)
+                PaneLayoutMath.layoutDividerCentered(ctx, extraDividerNodeId, div2Gap, gapW, h, true)
+            else:
+                val div1Gap = widths[0]
+                val detailX = div1Gap + gapW
+                val div2Gap = detailX + widths[1]
+                val extraX = div2Gap + gapW
+                PaneLayoutMath.layoutChildAt(ctx, listPaneId, 0.0f, 0.0f, widths[0], h)
+                PaneLayoutMath.layoutChildAt(ctx, detailPaneId, detailX as f32, 0.0f, widths[1], h)
+                PaneLayoutMath.layoutChildAt(ctx, extraPaneId, extraX as f32, 0.0f, widths[2], h)
+                PaneLayoutMath.layoutDividerCentered(ctx, dividerNodeId, div1Gap, gapW, h, true)
+                PaneLayoutMath.layoutDividerCentered(ctx, extraDividerNodeId, div2Gap, gapW, h, true)
         elif vc == 2:
-            val leftW = PaneLayoutMath.splitLeftWidth(w, divW, expansionState.fraction, posture)
-            val rightW = PaneLayoutMath.maxI(0, w - leftW - divW)
+            val leftW = PaneLayoutMath.splitLeftWidth(w, gapW, expansionState.fraction, posture)
+            val rightW = PaneLayoutMath.maxI(0, w - leftW - gapW)
             PaneLayoutMath.setVisible(pool, dividerNodeId, true)
-            if focusedPane == ThreePaneScaffold.PANE_EXTRA:
+            if focusedPane == ThreePaneScaffold.PANE_EXTRA && extraStrategy == AdaptStrategy.LEVITATE:
+                val ew = PaneLayoutMath.minI(w, (360.0f * d) as i32)
+                val ex = rtl ? 0.0f : ((w - ew) as f32)
+                PaneLayoutMath.setVisible(pool, listPaneId, true)
+                PaneLayoutMath.setVisible(pool, detailPaneId, true)
+                PaneLayoutMath.setVisible(pool, scrimNodeId, true)
+                PaneLayoutMath.setVisible(pool, extraPaneId, true)
+                updateScrimProgress(ctx, 1.0f)
+                PaneLayoutMath.setAlphaTransX(pool, listPaneId, 0.0f, 1.0f)
+                PaneLayoutMath.setAlphaTransX(pool, detailPaneId, 0.0f, 1.0f)
+                if rtl:
+                    PaneLayoutMath.layoutChildAt(ctx, detailPaneId, 0.0f, 0.0f, rightW, h)
+                    PaneLayoutMath.layoutChildAt(ctx, listPaneId, (rightW + gapW) as f32, 0.0f, leftW, h)
+                    PaneLayoutMath.layoutDividerCentered(ctx, dividerNodeId, rightW, gapW, h, true)
+                else:
+                    PaneLayoutMath.layoutChildAt(ctx, listPaneId, 0.0f, 0.0f, leftW, h)
+                    PaneLayoutMath.layoutChildAt(ctx, detailPaneId, (leftW + gapW) as f32, 0.0f, rightW, h)
+                    PaneLayoutMath.layoutDividerCentered(ctx, dividerNodeId, leftW, gapW, h, true)
+                PaneLayoutMath.layoutChildAt(ctx, scrimNodeId, 0.0f, 0.0f, w, h)
+                PaneLayoutMath.layoutChildAt(ctx, extraPaneId, ex, 0.0f, ew, h)
+                PaneLayoutMath.setAlphaTransX(pool, extraPaneId, 0.0f, 1.0f)
+                PaneLayoutMath.styleLevitatePane(pool, extraPaneId, ctx.colors.surfaceContainerHigh, 24.0f * d, 6.0f * d, rtl ? 0.0f : 1.0f, rtl ? 1.0f : 0.0f, rtl ? 1.0f : 0.0f, rtl ? 0.0f : 1.0f)
+                levitateRect.set(ex, 0.0f, ex + (ew as f32), h as f32)
+                hasLevitateRect = true
+            elif focusedPane == ThreePaneScaffold.PANE_EXTRA:
                 PaneLayoutMath.setVisible(pool, listPaneId, false)
                 PaneLayoutMath.setVisible(pool, detailPaneId, true)
                 PaneLayoutMath.setVisible(pool, extraPaneId, true)
                 PaneLayoutMath.setAlphaTransX(pool, detailPaneId, 0.0f, 1.0f)
                 PaneLayoutMath.setAlphaTransX(pool, extraPaneId, 0.0f, 1.0f)
-                PaneLayoutMath.layoutChildAt(ctx, detailPaneId, 0.0f, 0.0f, leftW, h)
-                PaneLayoutMath.layoutChildAt(ctx, dividerNodeId, leftW as f32, 0.0f, divW, h)
-                PaneLayoutMath.layoutChildAt(ctx, extraPaneId, (leftW + divW) as f32, 0.0f, rightW, h)
+                if rtl:
+                    PaneLayoutMath.layoutChildAt(ctx, extraPaneId, 0.0f, 0.0f, rightW, h)
+                    PaneLayoutMath.layoutChildAt(ctx, detailPaneId, (rightW + gapW) as f32, 0.0f, leftW, h)
+                    PaneLayoutMath.layoutDividerCentered(ctx, dividerNodeId, rightW, gapW, h, true)
+                else:
+                    PaneLayoutMath.layoutChildAt(ctx, detailPaneId, 0.0f, 0.0f, leftW, h)
+                    PaneLayoutMath.layoutChildAt(ctx, extraPaneId, (leftW + gapW) as f32, 0.0f, rightW, h)
+                    PaneLayoutMath.layoutDividerCentered(ctx, dividerNodeId, leftW, gapW, h, true)
             else:
                 PaneLayoutMath.setVisible(pool, listPaneId, true)
                 PaneLayoutMath.setVisible(pool, detailPaneId, true)
                 PaneLayoutMath.setVisible(pool, extraPaneId, false)
                 PaneLayoutMath.setAlphaTransX(pool, listPaneId, 0.0f, 1.0f)
                 PaneLayoutMath.setAlphaTransX(pool, detailPaneId, 0.0f, 1.0f)
-                PaneLayoutMath.layoutChildAt(ctx, listPaneId, 0.0f, 0.0f, leftW, h)
-                PaneLayoutMath.layoutChildAt(ctx, dividerNodeId, leftW as f32, 0.0f, divW, h)
-                PaneLayoutMath.layoutChildAt(ctx, detailPaneId, (leftW + divW) as f32, 0.0f, rightW, h)
+                if rtl:
+                    PaneLayoutMath.layoutChildAt(ctx, detailPaneId, 0.0f, 0.0f, rightW, h)
+                    PaneLayoutMath.layoutChildAt(ctx, listPaneId, (rightW + gapW) as f32, 0.0f, leftW, h)
+                    PaneLayoutMath.layoutDividerCentered(ctx, dividerNodeId, rightW, gapW, h, true)
+                else:
+                    PaneLayoutMath.layoutChildAt(ctx, listPaneId, 0.0f, 0.0f, leftW, h)
+                    PaneLayoutMath.layoutChildAt(ctx, detailPaneId, (leftW + gapW) as f32, 0.0f, rightW, h)
+                    PaneLayoutMath.layoutDividerCentered(ctx, dividerNodeId, leftW, gapW, h, true)
+        elif isTabletopMode():
+            val topH = PaneLayoutMath.splitTopHeight(h, gapW, expansionState.fraction, posture)
+            val botH = PaneLayoutMath.maxI(0, h - topH - gapW)
+            expansionState.availableSpanPx = h as f32
+            PaneLayoutMath.setVisible(pool, dividerNodeId, false)
+            PaneLayoutMath.setVisible(pool, hDividerNodeId, true)
+            PaneLayoutMath.setVisible(pool, listPaneId, true)
+            val showExtra = focusedPane == ThreePaneScaffold.PANE_EXTRA
+            PaneLayoutMath.setVisible(pool, detailPaneId, !showExtra)
+            PaneLayoutMath.setVisible(pool, extraPaneId, showExtra)
+            PaneLayoutMath.setAlphaTransY(pool, listPaneId, 0.0f, 1.0f)
+            PaneLayoutMath.setAlphaTransY(pool, detailPaneId, 0.0f, 1.0f)
+            PaneLayoutMath.setAlphaTransY(pool, extraPaneId, 0.0f, 1.0f)
+            PaneLayoutMath.layoutChildAt(ctx, listPaneId, 0.0f, 0.0f, w, topH)
+            PaneLayoutMath.layoutChildAt(ctx, detailPaneId, 0.0f, (topH + gapW) as f32, w, botH)
+            PaneLayoutMath.layoutChildAt(ctx, extraPaneId, 0.0f, (topH + gapW) as f32, w, botH)
+            PaneLayoutMath.layoutDividerCentered(ctx, hDividerNodeId, topH, gapW, w, false)
         else:
             val fw = w as f32
+            val dir = rtl ? -1.0f : 1.0f
             PaneLayoutMath.setVisible(pool, dividerNodeId, false)
             val d0 = PaneLayoutMath.absF(focusPos - 0.0f)
             val d1 = PaneLayoutMath.absF(focusPos - 1.0f)
             val d2 = PaneLayoutMath.absF(focusPos - 2.0f)
-            PaneLayoutMath.setVisible(pool, listPaneId, d0 < 0.998f)
-            PaneLayoutMath.setVisible(pool, detailPaneId, d1 < 0.998f)
-            PaneLayoutMath.setVisible(pool, extraPaneId, d2 < 0.998f)
-            PaneLayoutMath.layoutChildAt(ctx, listPaneId, 0.0f, 0.0f, w, h)
-            PaneLayoutMath.layoutChildAt(ctx, detailPaneId, 0.0f, 0.0f, w, h)
-            PaneLayoutMath.layoutChildAt(ctx, extraPaneId, 0.0f, 0.0f, w, h)
-            PaneLayoutMath.setAlphaTransX(pool, listPaneId, (0.0f - focusPos) * fw, PaneLayoutMath.clamp01(1.0f - (d0 * 0.7f)))
-            PaneLayoutMath.setAlphaTransX(pool, detailPaneId, (1.0f - focusPos) * fw, PaneLayoutMath.clamp01(1.0f - (d1 * 0.7f)))
-            PaneLayoutMath.setAlphaTransX(pool, extraPaneId, (2.0f - focusPos) * fw, PaneLayoutMath.clamp01(1.0f - (d2 * 0.7f)))
+            if extraStrategy == AdaptStrategy.LEVITATE && focusedPane == ThreePaneScaffold.PANE_EXTRA:
+                val isMed = sizeClass.isAtLeastWidth(WindowSizeClass.WIDTH_MEDIUM)
+                val ew = isMed ? PaneLayoutMath.minI(w, (360.0f * d) as i32) : w
+                val eh = isMed ? h : ((h * 55) / 100)
+                val ex = isMed ? (rtl ? 0.0f : ((w - ew) as f32)) : 0.0f
+                val ey = isMed ? 0.0f : ((h - eh) as f32)
+                PaneLayoutMath.setVisible(pool, listPaneId, false)
+                PaneLayoutMath.setVisible(pool, detailPaneId, true)
+                PaneLayoutMath.setVisible(pool, scrimNodeId, true)
+                PaneLayoutMath.setVisible(pool, extraPaneId, true)
+                updateScrimProgress(ctx, 1.0f)
+                PaneLayoutMath.layoutChildAt(ctx, detailPaneId, 0.0f, 0.0f, w, h)
+                PaneLayoutMath.setAlphaTransX(pool, detailPaneId, 0.0f, 1.0f)
+                PaneLayoutMath.layoutChildAt(ctx, scrimNodeId, 0.0f, 0.0f, w, h)
+                PaneLayoutMath.layoutChildAt(ctx, extraPaneId, ex, ey, ew, eh)
+                PaneLayoutMath.setAlphaTransX(pool, extraPaneId, 0.0f, 1.0f)
+                PaneLayoutMath.styleLevitatePane(pool, extraPaneId, ctx.colors.surfaceContainerHigh, 24.0f * d, 6.0f * d, isMed ? (rtl ? 0.0f : 1.0f) : 1.0f, isMed ? (rtl ? 1.0f : 0.0f) : 1.0f, isMed ? (rtl ? 1.0f : 0.0f) : 0.0f, isMed ? (rtl ? 0.0f : 1.0f) : 0.0f)
+                levitateRect.set(ex, ey, ex + (ew as f32), ey + (eh as f32))
+                hasLevitateRect = true
+            else:
+                PaneLayoutMath.setVisible(pool, listPaneId, d0 < 0.998f)
+                PaneLayoutMath.setVisible(pool, detailPaneId, d1 < 0.998f)
+                PaneLayoutMath.setVisible(pool, extraPaneId, d2 < 0.998f)
+                PaneLayoutMath.layoutChildAt(ctx, listPaneId, 0.0f, 0.0f, w, h)
+                PaneLayoutMath.layoutChildAt(ctx, detailPaneId, 0.0f, 0.0f, w, h)
+                PaneLayoutMath.layoutChildAt(ctx, extraPaneId, 0.0f, 0.0f, w, h)
+                PaneLayoutMath.setAlphaTransX(pool, listPaneId, (0.0f - focusPos) * fw * dir, PaneLayoutMath.clamp01(1.0f - (d0 * 0.7f)))
+                PaneLayoutMath.setAlphaTransX(pool, detailPaneId, (1.0f - focusPos) * fw * dir, PaneLayoutMath.clamp01(1.0f - (d1 * 0.7f)))
+                PaneLayoutMath.setAlphaTransX(pool, extraPaneId, (2.0f - focusPos) * fw * dir, PaneLayoutMath.clamp01(1.0f - (d2 * 0.7f)))
 
     @kora_draw
     override fn onDraw(ctx: KoraContext, nodeId: i32, canvas: Canvas, w: f32, h: f32) -> void:
@@ -1208,14 +1790,15 @@ class ThreePaneDelegate implements NodeDelegate:
         val bg = ctx.pool.bgColor[nodeId] != 0 ? ctx.pool.bgColor[nodeId] : ctx.colors.background
         bgPaint.setColor(bg)
         canvas.drawRect(0.0f, 0.0f, w, h, bgPaint)
-        if visibleCount() == 3:
+        if hasLevitateRect:
             val d = ctx.density
-            val divW = (PaneDividerDelegate.TOUCH_WIDTH_DP * d) as i32
-            val widths = computeTripleWidths(w as i32, divW, d)
-            val lineX = (widths[0] + divW + widths[1]) as f32
-            val lw = (1.0f * d) > 1.0f ? (1.0f * d) : 1.0f
-            bgPaint.setColor(ColorArgb.withAlpha(ctx.colors.outlineVariant, 0.45f))
-            canvas.drawRect(lineX - lw, 0.0f, lineX, h, bgPaint)
+            val r = 24.0f * d
+            val isSide = visibleCount() == 2 || sizeClass.isAtLeastWidth(WindowSizeClass.WIDTH_MEDIUM)
+            val tl = isSide ? (levitateRtl ? 0.0f : r) : r
+            val tr = isSide ? (levitateRtl ? r : 0.0f) : r
+            val br = isSide ? (levitateRtl ? r : 0.0f) : 0.0f
+            val bl = isSide ? (levitateRtl ? 0.0f : r) : 0.0f
+            PaneLayoutMath.drawElevatedSurfaceBehind(canvas, levitateRect.left, levitateRect.top, levitateRect.right, levitateRect.bottom, tl, tr, br, bl, 6.0f, d, ctx.colors.surfaceContainerHigh, ctx.colors.scrim, bgPaint)
 
     override fn onTouch(ctx: KoraContext, nodeId: i32, action: i32, x: f32, y: f32, rawX: f32, rawY: f32) -> bool = false
     override fn onClick(ctx: KoraContext, nodeId: i32) -> void:
@@ -1224,6 +1807,7 @@ class ThreePaneDelegate implements NodeDelegate:
     @kora_frame_hot
     override fn onTick(ctx: KoraContext, nodeId: i32, dtSec: f32) -> bool:
         val expActive = expansionState.stepSpring(ctx)
+        val extraExpActive = extraExpansionState.stepSpring(ctx)
         var focusActive = false
         if focusHandle >= 0:
             val goal = focusedPane as f32
@@ -1231,11 +1815,16 @@ class ThreePaneDelegate implements NodeDelegate:
             focusActive = !ctx.springs.isSettled(focusHandle)
             if !focusActive:
                 focusPos = goal
+                focusHandle = -1
             ctx.markDirty(nodeId, (NodePool.DF_LAYOUT | NodePool.DF_DRAW))
-        return expActive || focusActive
+        return expActive || extraExpActive || focusActive
 
     override fn onDetach(ctx: KoraContext, nodeId: i32) -> void:
         ctx.springs.cancelNode(nodeId)
+        if expansionState != null && expansionState.hostNodeId == nodeId:
+            expansionState.hostNodeId = -1
+        if extraExpansionState != null && extraExpansionState.hostNodeId == nodeId:
+            extraExpansionState.hostNodeId = -1
 
 object ThreePaneScaffold:
     static const PANE_LIST: i32 = 0
@@ -1257,18 +1846,29 @@ object ThreePaneScaffold:
         val id = pool.alloc(NodePool.NK_CUSTOM)
         pool.setSize(id, -2.0f, -2.0f)
         pool.setFlag(id, NodePool.NF_CLIP, true)
-        val state = expansionState != null ? expansionState : PaneExpansionState(0.35f)
+        val state = expansionState != null ? expansionState : PaneExpansionState(0.35f, PaneExpansionState.SLOT_FRACTION)
         state.hostNodeId = id
         val del = ThreePaneDelegate(listPaneId, detailPaneId, extraPaneId, focusedPane, state, posture, extraStrategy, listStrategy)
+        del.extraExpansionState.hostNodeId = id
         del.nodeRef = id
         pool.setDelegate(id, del)
         if pool.isValid(listPaneId):
             pool.appendChild(id, listPaneId)
         if pool.isValid(detailPaneId):
             pool.appendChild(id, detailPaneId)
+        val scrimId = pool.alloc(NodePool.NK_OVERLAY)
+        pool.setDelegate(scrimId, LevitateScrimDelegate(id, ThreePaneDismissAction(ctx, id)))
+        pool.setFlag(scrimId, (NodePool.NF_INTERACTIVE | NodePool.NF_CLICKABLE), true)
+        pool.setFlag(scrimId, NodePool.NF_VISIBLE, false)
+        pool.appendChild(id, scrimId)
+        del.scrimNodeId = scrimId
         if pool.isValid(extraPaneId):
             pool.appendChild(id, extraPaneId)
-        del.dividerNodeId = PaneLayoutMath.createDividerNode(ctx, id, state)
+        del.dividerNodeId = PaneLayoutMath.createDividerNode(ctx, id, state, true)
+        del.extraDividerNodeId = PaneLayoutMath.createDividerNode(ctx, id, del.extraExpansionState, true)
+        del.hDividerNodeId = PaneLayoutMath.createDividerNode(ctx, id, state, false)
+        PaneLayoutMath.setVisible(pool, del.extraDividerNodeId, false)
+        PaneLayoutMath.setVisible(pool, del.hDividerNodeId, false)
         ctx.attachToParent(id)
         return id
 

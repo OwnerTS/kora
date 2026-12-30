@@ -2,16 +2,14 @@ package kora.catalog
 
 import:
     android:
-        content.Context
+        content.res.Configuration
         graphics: Canvas, LinearGradient, Paint, RectF, Shader
-        view:
-            MotionEvent
-            inputmethod.InputMethodManager
+        view.MotionEvent
     java:
-        lang: Integer, Math, Runnable
+        lang: Math, Runnable
         util.ArrayList
     kora:
-        core: HeightBounds, KoraContext, NodeDelegate, NodePool, Size2i, WidthBounds
+        core: BoundsConst, HeightBounds, KoraContext, NodeDelegate, NodePool, Size2i, WidthBounds
         gfx: KoraIcons, Symbol
         host.KoraActivity
         layout: KoraInsets, KoraLayout, NavTransitionHost, NavTransitionHostState
@@ -20,7 +18,7 @@ import:
             DatePickerDialog, DateSelectCallback, Divider, DrawerSheet
             FloatChangeListener, FloatingNavigationBar, KoraMenu, KoraMenuItem
             Md3eStyle, MenuSelectCallback, ModalBottomSheet, ModalNavigationDrawer
-            NavDestination, NavIndexCallback, NavigationDrawerItem
+            NavDestination, NavIndexCallback, NavigationDrawerItem, SearchBar
             SegmentedSelectCallback, SingleChoiceSegmentedButtonRow, Slider
             SnackbarHost, Switch, Text, TimePicker, TimePickerDialog
             TimeSelectCallback, ToolbarAction
@@ -448,23 +446,25 @@ class RootShellDelegate implements NodeDelegate:
 
     @kora_measure
     override fn onMeasure(ctx: KoraContext, nodeId: i32, wBounds: WidthBounds, hBounds: HeightBounds) -> Size2i:
-        val w = wBounds.max < 0x3FFFFFFF ? wBounds.max : (ctx.dp(360.0f) as i32)
-        val h = hBounds.max < 0x3FFFFFFF ? hBounds.max : (ctx.dp(800.0f) as i32)
+        val w = wBounds.max < BoundsConst.INF ? wBounds.max : (ctx.dp(360.0f) as i32)
+        val h = hBounds.max < BoundsConst.INF ? hBounds.max : (ctx.dp(800.0f) as i32)
         val p = ctx.pool
-        val topPad = p.padT[nodeId] as i32
+        val topPad = KoraInsets.lastSysTop
         val appBarH = ctx.dp(64.0f) as i32
-        val sysB = KoraInsets.getBottomInset(ctx.hostView)
-        val imeB = KoraInsets.getImeBottom(ctx.hostView)
+        val sysB = KoraInsets.lastSysBottom
+        val imeB = KoraInsets.lastImeBottom
         val imeOpen = imeB > sysB + (ctx.dp(48.0f) as i32)
-        val navVis = activity.navBarId >= 0 && p.hasFlag(activity.navBarId, NodePool.NF_VISIBLE) && !imeOpen
+        val navVis = activity.navBarId >= 0 && !activity.detailActive && !imeOpen
         val pageBotReserve = imeOpen ? imeB : (navVis ? 0 : sysB)
         val contentH = h - (topPad + appBarH + pageBotReserve)
         if activity.appBarId >= 0:
             Md3eStyle.measureChild(ctx, activity.appBarId, WidthBounds.exact(w), HeightBounds.atMost(ctx.dp(96.0f) as i32))
         if activity.pageSlotId >= 0:
             Md3eStyle.measureChild(ctx, activity.pageSlotId, WidthBounds.exact(w), HeightBounds.exact(contentH > 0 ? contentH : 1))
-        if activity.navBarId >= 0 && navVis:
-            Md3eStyle.measureChild(ctx, activity.navBarId, WidthBounds.atMost(w - (ctx.dp(32.0f) as i32)), HeightBounds.atMost(ctx.dp(88.0f) as i32))
+        if activity.navBarId >= 0:
+            p.setFlag(activity.navBarId, NodePool.NF_VISIBLE, navVis)
+            if navVis:
+                Md3eStyle.measureChild(ctx, activity.navBarId, WidthBounds.atMost(w - (ctx.dp(32.0f) as i32)), HeightBounds.atMost(ctx.dp(88.0f) as i32))
         val navH = (activity.navBarId >= 0 && navVis) ? (p.measuredH[activity.navBarId] as i32) : 0
         if activity.navScrimId >= 0:
             p.setFlag(activity.navScrimId, NodePool.NF_VISIBLE, navVis)
@@ -495,15 +495,17 @@ class RootShellDelegate implements NodeDelegate:
 
     override fn onLayout(ctx: KoraContext, nodeId: i32, w: i32, h: i32) -> void:
         val p = ctx.pool
-        val topPad = p.padT[nodeId] as i32
-        val botPad = p.padB[nodeId] as i32
-        val sysB = KoraInsets.getBottomInset(ctx.hostView)
-        val imeB = KoraInsets.getImeBottom(ctx.hostView)
+        val topPad = KoraInsets.lastSysTop
+        val sysB = KoraInsets.lastSysBottom
+        val imeB = KoraInsets.lastImeBottom
+        val botPad = imeB > sysB ? imeB : sysB
         val imeOpen = imeB > sysB + (ctx.dp(48.0f) as i32)
         val appBarH = activity.appBarId >= 0 ? (p.measuredH[activity.appBarId] as i32) : (ctx.dp(64.0f) as i32)
         if activity.appBarId >= 0:
             placeChild(ctx, activity.appBarId, 0, topPad, w, appBarH)
-        val navVis = activity.navBarId >= 0 && p.hasFlag(activity.navBarId, NodePool.NF_VISIBLE) && !imeOpen
+        val navVis = activity.navBarId >= 0 && !activity.detailActive && !imeOpen
+        if activity.navBarId >= 0:
+            p.setFlag(activity.navBarId, NodePool.NF_VISIBLE, navVis)
         if activity.pageSlotId >= 0:
             val cy = topPad + appBarH
             val pageBotReserve = imeOpen ? imeB : (navVis ? 0 : sysB)
@@ -586,7 +588,7 @@ fn AdaptiveHeaderPreview() -> i32:
 @kora_error_boundary
 @kora_preview(name = "Plugin Status Preview")
 fn PluginStatusPreview() -> i32:
-    return KoraPluginStatusCard("Kora Compiler Plugin", "Wasm Component v1.0.0", "5 phases · 7 attrs · KORA001–KORA007")
+    return KoraPluginStatusCard("Kora Compiler Plugin", "Wasm Component v1.1.0", "5 phases · 7 attrs · KORA001–KORA012")
 
 @kora_component
 @kora_error_boundary
@@ -831,9 +833,10 @@ class MainActivity extends KoraActivity:
             CatalogActionListener(self)
         )
 
-        # Soft fade gradient scrim directly beneath FloatingNavigationBar
+        # Soft fade gradient scrim directly beneath FloatingNavigationBar (strictly non-interactive)
         navScrimId = p.alloc(NodePool.NK_CUSTOM)
         p.setDelegate(navScrimId, BottomNavScrimDelegate())
+        p.setFlag(navScrimId, (NodePool.NF_INTERACTIVE | NodePool.NF_CLICKABLE | NodePool.NF_LONG_CLICKABLE | NodePool.NF_FOCUSABLE), false)
         p.appendChild(rootId, navScrimId)
 
         # Exactly 4 destinations (no More, no red dot badge!)
@@ -848,6 +851,7 @@ class MainActivity extends KoraActivity:
         fpsHudId = p.alloc(NodePool.NK_CUSTOM)
         p.setDelegate(fpsHudId, FpsHudDelegate())
         p.setFlag(fpsHudId, NodePool.NF_VISIBLE, false)
+        p.setFlag(fpsHudId, (NodePool.NF_INTERACTIVE | NodePool.NF_CLICKABLE | NodePool.NF_LONG_CLICKABLE | NodePool.NF_FOCUSABLE), false)
         p.appendChild(rootId, fpsHudId)
 
         snackHostId = SnackbarHost.create(ctx)
@@ -893,9 +897,9 @@ class MainActivity extends KoraActivity:
         dateDialogId = DatePickerDialog.create(ctx, "Select date", false, "OK", "Cancel", CatalogDateConfirmListener(self), null, null)
         timeDialogId = TimePickerDialog.create(ctx, "Select time", TimePicker.MODE_DIAL, 9, 30, false, "OK", "Cancel", CatalogTimeConfirmListener(self), null)
 
-        # ModalNavigationDrawer with exact 12dp active pill horizontal margin (sheet padL/R = 0, col padL/R = 0)
+        # ModalNavigationDrawer with exact 12dp active pill horizontal margin (sheet padL/R = 12dp, item hPad = 0)
         val dSheet = DrawerSheet.create(ctx, true, 300.0f, 12.0f, null)
-        ctx.pool.setPadding(dSheet, 0.0f, ctx.dp(56.0f), 0.0f, ctx.dp(28.0f))
+        ctx.pool.setPadding(dSheet, ctx.dp(12.0f), ctx.dp(56.0f), ctx.dp(12.0f), ctx.dp(28.0f))
         ctx.pushParent(dSheet)
         val dCol = KoraLayout.column(ctx, gapDp = 4.0f, padDp = 0.0f, align = NodePool.AL_STRETCH)
         ctx.pool.setSize(dCol, -2.0f, -1.0f)
@@ -903,7 +907,7 @@ class MainActivity extends KoraActivity:
 
         val dHead = KoraLayout.column(ctx, gapDp = 2.0f, padDp = 0.0f)
         ctx.pool.setSize(dHead, -2.0f, -1.0f)
-        ctx.pool.setPadding(dHead, ctx.dp(28.0f), 0.0f, ctx.dp(20.0f), ctx.dp(8.0f))
+        ctx.pool.setPadding(dHead, ctx.dp(16.0f), 0.0f, ctx.dp(12.0f), ctx.dp(8.0f))
         ctx.pushParent(dHead)
         Text.create(ctx, "Kora Material 3", typeRole = Md3eStyle.TYPE_TITLE_MEDIUM_EMP, colorRole = Md3eStyle.ROLE_PRIMARY, maxLines = 1)
         Text.create(ctx, "Components, motion & examples", typeRole = Md3eStyle.TYPE_BODY_SMALL, colorRole = Md3eStyle.ROLE_ON_SURFACE_VARIANT, maxLines = 1)
@@ -930,13 +934,25 @@ class MainActivity extends KoraActivity:
 
         return rootId
 
+    override fn onConfigurationChanged(newConfig: Configuration) -> void:
+        super.onConfigurationChanged(newConfig)
+        if newConfig != null && newConfig.fontScale > 0.0f:
+            baseFontScale = newConfig.fontScale
+            val ctx = getKoraContext()
+            if ctx != null:
+                ctx.fontScale = baseFontScale * fontScaleMult
+        applyResolvedTheme()
+
     fn hideKeyboard() -> void:
         try:
             val hv = getHostView()
             if hv != null:
-                val imm = self.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
-                if imm != null:
-                    imm.hideSoftInputFromWindow(hv.getWindowToken(), 0)
+                val focused = hv.findFocus()
+                if focused != null:
+                    hv.hideImeForView(focused)
+                    focused.clearFocus()
+                else:
+                    hv.hideImeForView(hv)
         catch e:
             pass
 
@@ -1185,64 +1201,17 @@ class MainActivity extends KoraActivity:
                 SingleChoiceSegmentedButtonRow.setSelected(ctx, motionSegId, ctx.motionScheme.isExpressive ? 0 : 1)
             ModalBottomSheet.show(ctx, themeSheetId, false)
 
-    fn parseReportStat(report: String, key: String) -> i32:
-        if report == null:
-            return 0
-        val token = key + "="
-        val idx = report.indexOf(token)
-        if idx < 0:
-            return 0
-        val start = idx + token.length()
-        var end = start
-        val len = report.length()
-        while end < len:
-            val ch = report.charAt(end)
-            if ch >= '0' && ch <= '9':
-                end += 1
-            else:
-                break
-        if end == start:
-            return 0
-        try:
-            return Integer.parseInt(report.substring(start, end))
-        catch e:
-            return 0
-
     fn buildAboutMessage() -> String:
-        val mods = [
-            "mainactivity",
-            "home_page",
-            "examples_page",
-            "motion_page",
-            "adaptive_page",
-            "component_detail_page",
-            "catalogbanner",
-            "catalogcomponents"
-        ]
-        var comps = 0
-        var prevs = 0
-        var bounds = 0
-        var states = 0
-        var draws = 0
-        var meas = 0
-        var hots = 0
-        try:
-            val res = self.getResources()
-            val pkg = self.getPackageName()
-            for i in 0..mods.length:
-                val id = res.getIdentifier("kora_report_" + mods[i], "string", pkg)
-                if id != 0:
-                    val s = res.getString(id)
-                    comps += parseReportStat(s, "c")
-                    prevs += parseReportStat(s, "p")
-                    bounds += parseReportStat(s, "eb")
-                    states += parseReportStat(s, "st")
-                    draws += parseReportStat(s, "d")
-                    meas += parseReportStat(s, "m")
-                    hots += parseReportStat(s, "h")
-        catch e:
-            pass
-        val statsLine = comps > 0 || draws > 0 ? f"\n\nWasm plugin v1.0.0:\n{comps} components · {prevs} previews · {bounds} error guards\n{states} states · {draws} draw · {meas} measure · {hots} hot hooks" : ""
+        val totals = ExamplesPage.readKoraPluginStats(getKoraContext())
+        val comps = totals[0]
+        val prevs = totals[1]
+        val bounds = totals[2]
+        val states = totals[3]
+        val draws = totals[4]
+        val meas = totals[5]
+        val hots = totals[6]
+        val found = totals[7]
+        val statsLine = found > 0 && (comps > 0 || draws > 0) ? f"\n\nWasm plugin v1.1.0:\n{comps} components · {prevs} previews · {bounds} error guards\n{states} states · {draws} draw · {meas} measure · {hots} hot hooks" : ""
         return "Explore Material 3 Expressive components, dynamic color, spring motion, rounded icons, and adaptive layouts built with Kora." + statsLine
 
     fn showAboutDialog() -> void:
@@ -1323,6 +1292,9 @@ class MainActivity extends KoraActivity:
             return true
         if drawerId >= 0 && ModalNavigationDrawer.isOpen(ctx, drawerId):
             ModalNavigationDrawer.close(ctx, drawerId)
+            return true
+        if !detailActive && currentPage == 0 && homeState != null && homeState.searchBarId >= 0 && SearchBar.isExpanded(ctx, homeState.searchBarId):
+            SearchBar.setExpanded(ctx, homeState.searchBarId, false)
             return true
         if detailActive:
             closeComponentDetail()

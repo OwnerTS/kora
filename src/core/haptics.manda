@@ -67,3 +67,24 @@ object KoraHaptics:
 
     static fn keyboardTap(view: View) -> bool:
         return perform(view, KEYBOARD_TAP)
+
+    static fn dragStart(view: View) -> bool:
+        return performWithFallback(view, DRAG_START, LONG_PRESS)
+
+    static fn gestureStart(view: View) -> bool:
+        return perform(view, GESTURE_START)
+
+    static fn gestureEnd(view: View) -> bool:
+        return perform(view, GESTURE_END)
+
+    static fn clockTick(view: View) -> bool:
+        return perform(view, CLOCK_TICK)
+
+    static fn contextClick(view: View) -> bool:
+        return perform(view, CONTEXT_CLICK)
+
+    static fn virtualKey(view: View) -> bool:
+        return perform(view, VIRTUAL_KEY)
+
+    static fn textHandleMove(view: View) -> bool:
+        return perform(view, TEXT_HANDLE_MOVE)

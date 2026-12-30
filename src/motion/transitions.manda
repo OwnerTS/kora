@@ -25,26 +25,62 @@ class TransitionSpec:
     var hasFade: bool = false
     var fadeFrom: f32 = 1.0f
     var fadeTo: f32 = 1.0f
+    var fadeUseSpring: bool = false
+    var fadeDurationMs: i32 = 150
+    var fadeDelayMs: i32 = 0
+    var fadeEasingKind: i32 = 6
+    var fadeDamping: f32 = 1.0f
+    var fadeStiffness: f32 = 1600.0f
 
     var hasSlideX: bool = false
     var slideXFrom: f32 = 0.0f
     var slideXTo: f32 = 0.0f
+    var slideXUseSpring: bool = true
+    var slideXDurationMs: i32 = 300
+    var slideXDelayMs: i32 = 0
+    var slideXEasingKind: i32 = 3
+    var slideXDamping: f32 = 0.8f
+    var slideXStiffness: f32 = 380.0f
 
     var hasSlideY: bool = false
     var slideYFrom: f32 = 0.0f
     var slideYTo: f32 = 0.0f
+    var slideYUseSpring: bool = true
+    var slideYDurationMs: i32 = 300
+    var slideYDelayMs: i32 = 0
+    var slideYEasingKind: i32 = 3
+    var slideYDamping: f32 = 0.8f
+    var slideYStiffness: f32 = 380.0f
 
     var hasScale: bool = false
     var scaleFrom: f32 = 1.0f
     var scaleTo: f32 = 1.0f
+    var scaleUseSpring: bool = true
+    var scaleDurationMs: i32 = 300
+    var scaleDelayMs: i32 = 0
+    var scaleEasingKind: i32 = 3
+    var scaleDamping: f32 = 0.8f
+    var scaleStiffness: f32 = 380.0f
 
     var hasExpandHeight: bool = false
     var expandHeightFrom: f32 = 1.0f
     var expandHeightTo: f32 = 1.0f
+    var expandHUseSpring: bool = true
+    var expandHDurationMs: i32 = 300
+    var expandHDelayMs: i32 = 0
+    var expandHEasingKind: i32 = 3
+    var expandHDamping: f32 = 0.8f
+    var expandHStiffness: f32 = 380.0f
 
     var hasExpandWidth: bool = false
     var expandWidthFrom: f32 = 1.0f
     var expandWidthTo: f32 = 1.0f
+    var expandWUseSpring: bool = true
+    var expandWDurationMs: i32 = 300
+    var expandWDelayMs: i32 = 0
+    var expandWEasingKind: i32 = 3
+    var expandWDamping: f32 = 0.8f
+    var expandWStiffness: f32 = 380.0f
 
     var useSpring: bool = false
     var durationMs: i32 = 300
@@ -74,22 +110,32 @@ class TransitionSpec:
         return s
 
     static fn fadeIn(initialAlpha: f32 = 0.0f, durationMs: i32 = TransitionSpec.DEFAULT_DURATION_SHORT_MS, easingKind: i32 = TransitionSpec.EASE_STANDARD_DECEL) -> TransitionSpec:
+        val dur = durationMs > 0 ? durationMs : 1
         val s = TransitionSpec()
         s.hasFade = true
         s.fadeFrom = initialAlpha
         s.fadeTo = 1.0f
+        s.fadeUseSpring = false
+        s.fadeDurationMs = dur
+        s.fadeDelayMs = 0
+        s.fadeEasingKind = easingKind
         s.useSpring = false
-        s.durationMs = durationMs > 0 ? durationMs : 1
+        s.durationMs = dur
         s.easingKind = easingKind
         return s
 
     static fn fadeOut(targetAlpha: f32 = 0.0f, durationMs: i32 = TransitionSpec.DEFAULT_DURATION_SHORT_MS, easingKind: i32 = TransitionSpec.EASE_STANDARD_ACCEL) -> TransitionSpec:
+        val dur = durationMs > 0 ? durationMs : 1
         val s = TransitionSpec()
         s.hasFade = true
         s.fadeFrom = 1.0f
         s.fadeTo = targetAlpha
+        s.fadeUseSpring = false
+        s.fadeDurationMs = dur
+        s.fadeDelayMs = 0
+        s.fadeEasingKind = easingKind
         s.useSpring = false
-        s.durationMs = durationMs > 0 ? durationMs : 1
+        s.durationMs = dur
         s.easingKind = easingKind
         return s
 
@@ -98,6 +144,10 @@ class TransitionSpec:
         s.hasSlideX = true
         s.slideXFrom = initialOffsetFrac
         s.slideXTo = 0.0f
+        s.slideXUseSpring = true
+        s.slideXDamping = damping
+        s.slideXStiffness = stiffness
+        s.slideXEasingKind = TransitionSpec.EASE_EMPHASIZED_DECEL
         s.useSpring = true
         s.damping = damping
         s.stiffness = stiffness
@@ -109,6 +159,10 @@ class TransitionSpec:
         s.hasSlideX = true
         s.slideXFrom = 0.0f
         s.slideXTo = targetOffsetFrac
+        s.slideXUseSpring = true
+        s.slideXDamping = damping
+        s.slideXStiffness = stiffness
+        s.slideXEasingKind = TransitionSpec.EASE_EMPHASIZED_ACCEL
         s.useSpring = true
         s.damping = damping
         s.stiffness = stiffness
@@ -120,6 +174,10 @@ class TransitionSpec:
         s.hasSlideY = true
         s.slideYFrom = initialOffsetFrac
         s.slideYTo = 0.0f
+        s.slideYUseSpring = true
+        s.slideYDamping = damping
+        s.slideYStiffness = stiffness
+        s.slideYEasingKind = TransitionSpec.EASE_EMPHASIZED_DECEL
         s.useSpring = true
         s.damping = damping
         s.stiffness = stiffness
@@ -131,6 +189,10 @@ class TransitionSpec:
         s.hasSlideY = true
         s.slideYFrom = 0.0f
         s.slideYTo = targetOffsetFrac
+        s.slideYUseSpring = true
+        s.slideYDamping = damping
+        s.slideYStiffness = stiffness
+        s.slideYEasingKind = TransitionSpec.EASE_EMPHASIZED_ACCEL
         s.useSpring = true
         s.damping = damping
         s.stiffness = stiffness
@@ -142,6 +204,10 @@ class TransitionSpec:
         s.hasScale = true
         s.scaleFrom = initialScale
         s.scaleTo = 1.0f
+        s.scaleUseSpring = true
+        s.scaleDamping = damping
+        s.scaleStiffness = stiffness
+        s.scaleEasingKind = TransitionSpec.EASE_EMPHASIZED_DECEL
         s.useSpring = true
         s.damping = damping
         s.stiffness = stiffness
@@ -153,6 +219,10 @@ class TransitionSpec:
         s.hasScale = true
         s.scaleFrom = 1.0f
         s.scaleTo = targetScale
+        s.scaleUseSpring = true
+        s.scaleDamping = damping
+        s.scaleStiffness = stiffness
+        s.scaleEasingKind = TransitionSpec.EASE_EMPHASIZED_ACCEL
         s.useSpring = true
         s.damping = damping
         s.stiffness = stiffness
@@ -164,6 +234,10 @@ class TransitionSpec:
         s.hasExpandHeight = true
         s.expandHeightFrom = initialHeightFrac
         s.expandHeightTo = 1.0f
+        s.expandHUseSpring = true
+        s.expandHDamping = damping
+        s.expandHStiffness = stiffness
+        s.expandHEasingKind = TransitionSpec.EASE_EMPHASIZED_DECEL
         s.useSpring = true
         s.damping = damping
         s.stiffness = stiffness
@@ -175,6 +249,10 @@ class TransitionSpec:
         s.hasExpandHeight = true
         s.expandHeightFrom = 1.0f
         s.expandHeightTo = targetHeightFrac
+        s.expandHUseSpring = true
+        s.expandHDamping = damping
+        s.expandHStiffness = stiffness
+        s.expandHEasingKind = TransitionSpec.EASE_EMPHASIZED_ACCEL
         s.useSpring = true
         s.damping = damping
         s.stiffness = stiffness
@@ -186,6 +264,10 @@ class TransitionSpec:
         s.hasExpandWidth = true
         s.expandWidthFrom = initialWidthFrac
         s.expandWidthTo = 1.0f
+        s.expandWUseSpring = true
+        s.expandWDamping = damping
+        s.expandWStiffness = stiffness
+        s.expandWEasingKind = TransitionSpec.EASE_EMPHASIZED_DECEL
         s.useSpring = true
         s.damping = damping
         s.stiffness = stiffness
@@ -197,14 +279,18 @@ class TransitionSpec:
         s.hasExpandWidth = true
         s.expandWidthFrom = 1.0f
         s.expandWidthTo = targetWidthFrac
+        s.expandWUseSpring = true
+        s.expandWDamping = damping
+        s.expandWStiffness = stiffness
+        s.expandWEasingKind = TransitionSpec.EASE_EMPHASIZED_ACCEL
         s.useSpring = true
         s.damping = damping
         s.stiffness = stiffness
         s.easingKind = TransitionSpec.EASE_EMPHASIZED_ACCEL
         return s
 
-    # Merges two specs with `b` overriding any channel it explicitly defines,
-    # matching EnterTransition.plus / ExitTransition.plus semantics.
+    # Merges two specs preserving each channel's independent animation spec (tween/spring/delay/easing),
+    # matching Compose EnterTransition.plus / ExitTransition.plus semantics.
     static fn combine(a: TransitionSpec, b: TransitionSpec) -> TransitionSpec:
         if a == null && b == null:
             return TransitionSpec.none()
@@ -217,36 +303,71 @@ class TransitionSpec:
             out.hasFade = true
             out.fadeFrom = b.fadeFrom
             out.fadeTo = b.fadeTo
+            out.fadeUseSpring = b.fadeUseSpring
+            out.fadeDurationMs = b.fadeDurationMs
+            out.fadeDelayMs = b.fadeDelayMs
+            out.fadeEasingKind = b.fadeEasingKind
+            out.fadeDamping = b.fadeDamping
+            out.fadeStiffness = b.fadeStiffness
         if b.hasSlideX:
             out.hasSlideX = true
             out.slideXFrom = b.slideXFrom
             out.slideXTo = b.slideXTo
+            out.slideXUseSpring = b.slideXUseSpring
+            out.slideXDurationMs = b.slideXDurationMs
+            out.slideXDelayMs = b.slideXDelayMs
+            out.slideXEasingKind = b.slideXEasingKind
+            out.slideXDamping = b.slideXDamping
+            out.slideXStiffness = b.slideXStiffness
         if b.hasSlideY:
             out.hasSlideY = true
             out.slideYFrom = b.slideYFrom
             out.slideYTo = b.slideYTo
+            out.slideYUseSpring = b.slideYUseSpring
+            out.slideYDurationMs = b.slideYDurationMs
+            out.slideYDelayMs = b.slideYDelayMs
+            out.slideYEasingKind = b.slideYEasingKind
+            out.slideYDamping = b.slideYDamping
+            out.slideYStiffness = b.slideYStiffness
         if b.hasScale:
             out.hasScale = true
             out.scaleFrom = b.scaleFrom
             out.scaleTo = b.scaleTo
+            out.scaleUseSpring = b.scaleUseSpring
+            out.scaleDurationMs = b.scaleDurationMs
+            out.scaleDelayMs = b.scaleDelayMs
+            out.scaleEasingKind = b.scaleEasingKind
+            out.scaleDamping = b.scaleDamping
+            out.scaleStiffness = b.scaleStiffness
         if b.hasExpandHeight:
             out.hasExpandHeight = true
             out.expandHeightFrom = b.expandHeightFrom
             out.expandHeightTo = b.expandHeightTo
+            out.expandHUseSpring = b.expandHUseSpring
+            out.expandHDurationMs = b.expandHDurationMs
+            out.expandHDelayMs = b.expandHDelayMs
+            out.expandHEasingKind = b.expandHEasingKind
+            out.expandHDamping = b.expandHDamping
+            out.expandHStiffness = b.expandHStiffness
         if b.hasExpandWidth:
             out.hasExpandWidth = true
             out.expandWidthFrom = b.expandWidthFrom
             out.expandWidthTo = b.expandWidthTo
-        if b.useSpring:
-            out.useSpring = true
-            out.damping = b.damping
-            out.stiffness = b.stiffness
-        elif !a.useSpring:
-            out.durationMs = b.durationMs > a.durationMs ? b.durationMs : a.durationMs
-            if b.hasFade || b.hasSlideX || b.hasSlideY || b.hasScale || b.hasExpandHeight || b.hasExpandWidth:
-                out.easingKind = b.easingKind
+            out.expandWUseSpring = b.expandWUseSpring
+            out.expandWDurationMs = b.expandWDurationMs
+            out.expandWDelayMs = b.expandWDelayMs
+            out.expandWEasingKind = b.expandWEasingKind
+            out.expandWDamping = b.expandWDamping
+            out.expandWStiffness = b.expandWStiffness
+        # Keep summary fields informative without overwriting per-channel specs.
+        out.useSpring = (out.hasFade && out.fadeUseSpring) || (out.hasSlideX && out.slideXUseSpring) || (out.hasSlideY && out.slideYUseSpring) || (out.hasScale && out.scaleUseSpring) || (out.hasExpandHeight && out.expandHUseSpring) || (out.hasExpandWidth && out.expandWUseSpring)
+        if b.durationMs > out.durationMs:
+            out.durationMs = b.durationMs
         if b.delayMs > out.delayMs:
             out.delayMs = b.delayMs
+        if b.useSpring:
+            out.damping = b.damping
+            out.stiffness = b.stiffness
         return out
 
     fn copy() -> TransitionSpec:
@@ -254,21 +375,57 @@ class TransitionSpec:
         s.hasFade = self.hasFade
         s.fadeFrom = self.fadeFrom
         s.fadeTo = self.fadeTo
+        s.fadeUseSpring = self.fadeUseSpring
+        s.fadeDurationMs = self.fadeDurationMs
+        s.fadeDelayMs = self.fadeDelayMs
+        s.fadeEasingKind = self.fadeEasingKind
+        s.fadeDamping = self.fadeDamping
+        s.fadeStiffness = self.fadeStiffness
         s.hasSlideX = self.hasSlideX
         s.slideXFrom = self.slideXFrom
         s.slideXTo = self.slideXTo
+        s.slideXUseSpring = self.slideXUseSpring
+        s.slideXDurationMs = self.slideXDurationMs
+        s.slideXDelayMs = self.slideXDelayMs
+        s.slideXEasingKind = self.slideXEasingKind
+        s.slideXDamping = self.slideXDamping
+        s.slideXStiffness = self.slideXStiffness
         s.hasSlideY = self.hasSlideY
         s.slideYFrom = self.slideYFrom
         s.slideYTo = self.slideYTo
+        s.slideYUseSpring = self.slideYUseSpring
+        s.slideYDurationMs = self.slideYDurationMs
+        s.slideYDelayMs = self.slideYDelayMs
+        s.slideYEasingKind = self.slideYEasingKind
+        s.slideYDamping = self.slideYDamping
+        s.slideYStiffness = self.slideYStiffness
         s.hasScale = self.hasScale
         s.scaleFrom = self.scaleFrom
         s.scaleTo = self.scaleTo
+        s.scaleUseSpring = self.scaleUseSpring
+        s.scaleDurationMs = self.scaleDurationMs
+        s.scaleDelayMs = self.scaleDelayMs
+        s.scaleEasingKind = self.scaleEasingKind
+        s.scaleDamping = self.scaleDamping
+        s.scaleStiffness = self.scaleStiffness
         s.hasExpandHeight = self.hasExpandHeight
         s.expandHeightFrom = self.expandHeightFrom
         s.expandHeightTo = self.expandHeightTo
+        s.expandHUseSpring = self.expandHUseSpring
+        s.expandHDurationMs = self.expandHDurationMs
+        s.expandHDelayMs = self.expandHDelayMs
+        s.expandHEasingKind = self.expandHEasingKind
+        s.expandHDamping = self.expandHDamping
+        s.expandHStiffness = self.expandHStiffness
         s.hasExpandWidth = self.hasExpandWidth
         s.expandWidthFrom = self.expandWidthFrom
         s.expandWidthTo = self.expandWidthTo
+        s.expandWUseSpring = self.expandWUseSpring
+        s.expandWDurationMs = self.expandWDurationMs
+        s.expandWDelayMs = self.expandWDelayMs
+        s.expandWEasingKind = self.expandWEasingKind
+        s.expandWDamping = self.expandWDamping
+        s.expandWStiffness = self.expandWStiffness
         s.useSpring = self.useSpring
         s.durationMs = self.durationMs
         s.delayMs = self.delayMs
@@ -284,14 +441,70 @@ class TransitionSpec:
         s.useSpring = true
         s.damping = dampingRatio
         s.stiffness = stiffnessVal
+        if s.hasFade:
+            s.fadeUseSpring = true
+            s.fadeDamping = dampingRatio
+            s.fadeStiffness = stiffnessVal
+        if s.hasSlideX:
+            s.slideXUseSpring = true
+            s.slideXDamping = dampingRatio
+            s.slideXStiffness = stiffnessVal
+        if s.hasSlideY:
+            s.slideYUseSpring = true
+            s.slideYDamping = dampingRatio
+            s.slideYStiffness = stiffnessVal
+        if s.hasScale:
+            s.scaleUseSpring = true
+            s.scaleDamping = dampingRatio
+            s.scaleStiffness = stiffnessVal
+        if s.hasExpandHeight:
+            s.expandHUseSpring = true
+            s.expandHDamping = dampingRatio
+            s.expandHStiffness = stiffnessVal
+        if s.hasExpandWidth:
+            s.expandWUseSpring = true
+            s.expandWDamping = dampingRatio
+            s.expandWStiffness = stiffnessVal
         return s
 
     fn withDuration(ms: i32, easing: i32 = TransitionSpec.EASE_EMPHASIZED, delay: i32 = 0) -> TransitionSpec:
         val s = self.copy()
+        val safeMs = ms > 0 ? ms : 1
+        val safeDelay = delay >= 0 ? delay : 0
         s.useSpring = false
-        s.durationMs = ms > 0 ? ms : 1
+        s.durationMs = safeMs
         s.easingKind = easing
-        s.delayMs = delay >= 0 ? delay : 0
+        s.delayMs = safeDelay
+        if s.hasFade:
+            s.fadeUseSpring = false
+            s.fadeDurationMs = safeMs
+            s.fadeEasingKind = easing
+            s.fadeDelayMs = safeDelay
+        if s.hasSlideX:
+            s.slideXUseSpring = false
+            s.slideXDurationMs = safeMs
+            s.slideXEasingKind = easing
+            s.slideXDelayMs = safeDelay
+        if s.hasSlideY:
+            s.slideYUseSpring = false
+            s.slideYDurationMs = safeMs
+            s.slideYEasingKind = easing
+            s.slideYDelayMs = safeDelay
+        if s.hasScale:
+            s.scaleUseSpring = false
+            s.scaleDurationMs = safeMs
+            s.scaleEasingKind = easing
+            s.scaleDelayMs = safeDelay
+        if s.hasExpandHeight:
+            s.expandHUseSpring = false
+            s.expandHDurationMs = safeMs
+            s.expandHEasingKind = easing
+            s.expandHDelayMs = safeDelay
+        if s.hasExpandWidth:
+            s.expandWUseSpring = false
+            s.expandWDurationMs = safeMs
+            s.expandWEasingKind = easing
+            s.expandWDelayMs = safeDelay
         return s
 
     fn evalEase(t: f32) -> f32 = TransitionSpec.applyEasing(self.easingKind, t)
@@ -365,6 +578,19 @@ object TransitionMath:
     static fn evalExit(spec: TransitionSpec, progress: f32, widthPx: f32, heightPx: f32, out: TransitionSample) -> TransitionSample:
         return evalSample(spec, progress, widthPx, heightPx, out)
 
+    static fn evalChannelAtMs(useSpr: bool, durMs: i32, delayMs: i32, easingKind: i32, damping: f32, stiffness: f32, elapsedMs: f32) -> f32:
+        val activeMs = elapsedMs - (delayMs as f32)
+        if !(activeMs > 0.0f):
+            return 0.0f
+        if useSpr:
+            val st = SpringMath.stepSeconds(0.0f, 0.0f, 1.0f, stiffness, damping, activeMs / 1000.0f)
+            if SpringMath.isAtRest(st.value, st.velocity, 1.0f, SpringMath.VALUE_EPSILON, SpringMath.VELOCITY_EPSILON):
+                return 1.0f
+            return st.value
+        val dur = durMs > 0 ? (durMs as f32) : 1.0f
+        val local = clamp01(activeMs / dur)
+        return TransitionSpec.applyEasing(easingKind, local)
+
     static fn evalSpringProgressAtMs(spec: TransitionSpec, elapsedMs: f32) -> f32:
         val activeMs = elapsedMs - (spec.delayMs as f32)
         if !(activeMs > 0.0f):
@@ -374,29 +600,41 @@ object TransitionMath:
             return 1.0f
         return st.value
 
-    static fn evalEnterAtMs(spec: TransitionSpec, elapsedMs: f32, widthPx: f32, heightPx: f32, out: TransitionSample) -> TransitionSample:
+    static fn evalChannelsAtMs(spec: TransitionSpec, elapsedMs: f32, widthPx: f32, heightPx: f32, out: TransitionSample) -> TransitionSample:
+        val sample = out != null ? out : TransitionSample()
+        sample.reset()
         if spec == null:
-            val sample = out != null ? out : TransitionSample()
-            sample.reset()
             return sample
-        if spec.useSpring:
-            val p = evalSpringProgressAtMs(spec, elapsedMs)
-            return evalSample(spec, p, widthPx, heightPx, out)
-        val dur = spec.durationMs > 0 ? (spec.durationMs as f32) : 1.0f
-        val local = clamp01((elapsedMs - (spec.delayMs as f32)) / dur)
-        return evalSample(spec, local, widthPx, heightPx, out)
+        if spec.hasFade:
+            val p = evalChannelAtMs(spec.fadeUseSpring, spec.fadeDurationMs, spec.fadeDelayMs, spec.fadeEasingKind, spec.fadeDamping, spec.fadeStiffness, elapsedMs)
+            sample.alpha = clamp01(lerp(spec.fadeFrom, spec.fadeTo, p))
+        if spec.hasSlideX:
+            val p = evalChannelAtMs(spec.slideXUseSpring, spec.slideXDurationMs, spec.slideXDelayMs, spec.slideXEasingKind, spec.slideXDamping, spec.slideXStiffness, elapsedMs)
+            sample.transX = lerp(spec.slideXFrom, spec.slideXTo, p) * widthPx
+        if spec.hasSlideY:
+            val p = evalChannelAtMs(spec.slideYUseSpring, spec.slideYDurationMs, spec.slideYDelayMs, spec.slideYEasingKind, spec.slideYDamping, spec.slideYStiffness, elapsedMs)
+            sample.transY = lerp(spec.slideYFrom, spec.slideYTo, p) * heightPx
+        if spec.hasScale:
+            val p = evalChannelAtMs(spec.scaleUseSpring, spec.scaleDurationMs, spec.scaleDelayMs, spec.scaleEasingKind, spec.scaleDamping, spec.scaleStiffness, elapsedMs)
+            val sc = lerp(spec.scaleFrom, spec.scaleTo, p)
+            val safeSc = sc < 0.0f ? 0.0f : sc
+            sample.scaleX = safeSc
+            sample.scaleY = safeSc
+        if spec.hasExpandHeight:
+            val p = evalChannelAtMs(spec.expandHUseSpring, spec.expandHDurationMs, spec.expandHDelayMs, spec.expandHEasingKind, spec.expandHDamping, spec.expandHStiffness, elapsedMs)
+            val hf = lerp(spec.expandHeightFrom, spec.expandHeightTo, p)
+            sample.sizeFrac = hf < 0.0f ? 0.0f : hf
+        if spec.hasExpandWidth:
+            val p = evalChannelAtMs(spec.expandWUseSpring, spec.expandWDurationMs, spec.expandWDelayMs, spec.expandWEasingKind, spec.expandWDamping, spec.expandWStiffness, elapsedMs)
+            val wf = lerp(spec.expandWidthFrom, spec.expandWidthTo, p)
+            sample.widthFrac = wf < 0.0f ? 0.0f : wf
+        return sample
+
+    static fn evalEnterAtMs(spec: TransitionSpec, elapsedMs: f32, widthPx: f32, heightPx: f32, out: TransitionSample) -> TransitionSample:
+        return evalChannelsAtMs(spec, elapsedMs, widthPx, heightPx, out)
 
     static fn evalExitAtMs(spec: TransitionSpec, elapsedMs: f32, widthPx: f32, heightPx: f32, out: TransitionSample) -> TransitionSample:
-        if spec == null:
-            val sample = out != null ? out : TransitionSample()
-            sample.reset()
-            return sample
-        if spec.useSpring:
-            val p = evalSpringProgressAtMs(spec, elapsedMs)
-            return evalSample(spec, p, widthPx, heightPx, out)
-        val dur = spec.durationMs > 0 ? (spec.durationMs as f32) : 1.0f
-        val local = clamp01((elapsedMs - (spec.delayMs as f32)) / dur)
-        return evalSample(spec, local, widthPx, heightPx, out)
+        return evalChannelsAtMs(spec, elapsedMs, widthPx, heightPx, out)
 
     # Compose Crossfade defaults to FastOutSlowInEasing tween.
     static fn crossfadeAlphaIn(t: f32) -> f32 = Easing.fastOutSlowIn(clamp01(t))
@@ -421,7 +659,84 @@ object TransitionMath:
     static fn clampByte(v: i32) -> i32 = v < 0 ? 0 : (v > 255 ? 255 : v)
 
     # Self-contained ARGB linear interpolation so kora.motion stays independent of kora.tokens.
-    static fn lerpArgb(colorA: i32, colorB: i32, t: f32) -> i32:
+    static fn linearizeByte(c255: i32) -> f64:
+        val n = (c255 as f64) / 255.0
+        return n <= 0.04045 ? (n / 12.92) : Math.pow((n + 0.055) / 1.055, 2.4)
+
+    static fn encodeByte(lin: f64) -> i32:
+        val c = lin <= 0.0 ? 0.0 : (lin >= 1.0 ? 1.0 : lin)
+        val srgb = c <= 0.0031308 ? (c * 12.92) : ((1.055 * Math.pow(c, 1.0 / 2.4)) - 0.055)
+        return clampByte(Math.round(srgb * 255.0) as i32)
+
+    # Self-contained Oklab interpolation so kora.motion stays independent of kora.tokens.
+    static fn lerpOklab(colorA: i32, colorB: i32, t: f32) -> i32:
+        if (t - t) != 0.0f || t <= 0.0f:
+            return colorA
+        if t >= 1.0f || colorA == colorB:
+            return colorB
+        val f = t as f64
+        val inv = 1.0 - f
+        val aa = (((colorA >>> 24) & 0xFF) as f64) / 255.0
+        val ar = linearizeByte((colorA >>> 16) & 0xFF)
+        val ag = linearizeByte((colorA >>> 8) & 0xFF)
+        val ab = linearizeByte(colorA & 0xFF)
+        val al = Math.cbrt((0.4122214708 * ar) + (0.5363325363 * ag) + (0.0514459929 * ab))
+        val am = Math.cbrt((0.2119034982 * ar) + (0.6806995451 * ag) + (0.1073969566 * ab))
+        val as_ = Math.cbrt((0.0883024619 * ar) + (0.2817188376 * ag) + (0.6299787005 * ab))
+        val aL = (0.2104542553 * al) + (0.7936177850 * am) - (0.0040720468 * as_)
+        val aA = (1.9779984951 * al) - (2.4285922050 * am) + (0.4505937099 * as_)
+        val aB = (0.0259040371 * al) + (0.7827717662 * am) - (0.8086757660 * as_)
+
+        val ba = (((colorB >>> 24) & 0xFF) as f64) / 255.0
+        val br = linearizeByte((colorB >>> 16) & 0xFF)
+        val bg = linearizeByte((colorB >>> 8) & 0xFF)
+        val bb = linearizeByte(colorB & 0xFF)
+        val bl = Math.cbrt((0.4122214708 * br) + (0.5363325363 * bg) + (0.0514459929 * bb))
+        val bm = Math.cbrt((0.2119034982 * br) + (0.6806995451 * bg) + (0.1073969566 * bb))
+        val bs = Math.cbrt((0.0883024619 * br) + (0.2817188376 * bg) + (0.6299787005 * bb))
+        val bL = (0.2104542553 * bl) + (0.7936177850 * bm) - (0.0040720468 * bs)
+        val bA = (1.9779984951 * bl) - (2.4285922050 * bm) + (0.4505937099 * bs)
+        val bB = (0.0259040371 * bl) + (0.7827717662 * bm) - (0.8086757660 * bs)
+
+        var oL = (aL * inv) + (bL * f)
+        var oA = (aA * inv) + (bA * f)
+        var oB = (aB * inv) + (bB * f)
+        var outAlpha = (aa * inv) + (ba * f)
+        if oL < 0.0:
+            oL = 0.0
+        elif oL > 1.0:
+            oL = 1.0
+        if oA < -0.5:
+            oA = -0.5
+        elif oA > 0.5:
+            oA = 0.5
+        if oB < -0.5:
+            oB = -0.5
+        elif oB > 0.5:
+            oB = 0.5
+        if outAlpha < 0.0:
+            outAlpha = 0.0
+        elif outAlpha > 1.0:
+            outAlpha = 1.0
+
+        val l_ = oL + (0.3963377774 * oA) + (0.2158037573 * oB)
+        val m_ = oL - (0.1055613458 * oA) - (0.0638541728 * oB)
+        val s_ = oL - (0.0894841775 * oA) - (1.2914855480 * oB)
+        val l = l_ * l_ * l_
+        val m = m_ * m_ * m_
+        val s = s_ * s_ * s_
+
+        val linR = (4.0767416621 * l) - (3.3077115913 * m) + (0.2309699292 * s)
+        val linG = (-1.2684380046 * l) + (2.6097574011 * m) - (0.3413193965 * s)
+        val linB = (-0.0041960863 * l) - (0.7034186147 * m) + (1.7076147010 * s)
+
+        val oa = clampByte(Math.round(outAlpha * 255.0) as i32)
+        val orv = encodeByte(linR)
+        val og = encodeByte(linG)
+        val ob = encodeByte(linB)
+        return ((oa << 24) | (orv << 16) | (og << 8) | ob)
+
+    static fn lerpArgbSrgb(colorA: i32, colorB: i32, t: f32) -> i32:
         val f = clamp01(t)
         val inv = 1.0f - f
         val aa = ((colorA >>> 24) & 0xFF) as f32
@@ -437,6 +752,363 @@ object TransitionMath:
         val og = clampByte((((ag * inv) + (bg * f)) + 0.5f) as i32)
         val ob = clampByte((((ab * inv) + (bb * f)) + 0.5f) as i32)
         return ((oa << 24) | (orv << 16) | (og << 8) | ob)
+
+    static fn lerpArgb(colorA: i32, colorB: i32, t: f32) -> i32 = lerpOklab(colorA, colorB, t)
+
+# Finite & infinite animation spec primitives matching Compose AnimationSpec.kt.
+class TweenSpec:
+    var durationMs: i32 = 300
+    var delayMs: i32 = 0
+    var easingKind: i32 = TransitionSpec.EASE_FAST_OUT_SLOW_IN
+
+    init(durationMs: i32 = 300, delayMs: i32 = 0, easingKind: i32 = TransitionSpec.EASE_FAST_OUT_SLOW_IN):
+        self.durationMs = durationMs > 0 ? durationMs : 0
+        self.delayMs = delayMs > 0 ? delayMs : 0
+        self.easingKind = easingKind
+
+    fn evaluate(elapsedMs: f32) -> f32:
+        val active = elapsedMs - (delayMs as f32)
+        if active <= 0.0f:
+            return 0.0f
+        if durationMs <= 0:
+            return 1.0f
+        val p = TransitionMath.clamp01(active / (durationMs as f32))
+        return TransitionSpec.applyEasing(easingKind, p)
+
+    fn isFinished(elapsedMs: f32) -> bool = elapsedMs >= ((delayMs + durationMs) as f32)
+
+class SnapSpec:
+    var delayMs: i32 = 0
+
+    init(delayMs: i32 = 0):
+        self.delayMs = delayMs > 0 ? delayMs : 0
+
+    fn evaluate(elapsedMs: f32) -> f32 = elapsedMs >= (delayMs as f32) ? 1.0f : 0.0f
+
+    fn isFinished(elapsedMs: f32) -> bool = elapsedMs >= (delayMs as f32)
+
+class KeyframesSpec:
+    var durationMs: i32 = 300
+    var delayMs: i32 = 0
+    var timesMs: [i32] = [i32; 8]
+    var values: [f32] = [f32; 8]
+    var easings: [i32] = [i32; 8]
+    var count: i32 = 0
+
+    init(durationMs: i32 = 300, delayMs: i32 = 0):
+        self.durationMs = durationMs > 0 ? durationMs : 1
+        self.delayMs = delayMs > 0 ? delayMs : 0
+
+    fn addKeyframe(timeMs: i32, value: f32, easingKind: i32 = TransitionSpec.EASE_LINEAR) -> KeyframesSpec:
+        if count >= timesMs.length:
+            val newCap = timesMs.length * 2
+            val nt = [i32; newCap]
+            val nv = [f32; newCap]
+            val ne = [i32; newCap]
+            for i in 0..count:
+                nt[i] = timesMs[i]
+                nv[i] = values[i]
+                ne[i] = easings[i]
+            timesMs = nt
+            values = nv
+            easings = ne
+        val clampedT = timeMs < 0 ? 0 : (timeMs > durationMs ? durationMs : timeMs)
+        var ins = count
+        while ins > 0 && timesMs[ins - 1] > clampedT:
+            timesMs[ins] = timesMs[ins - 1]
+            values[ins] = values[ins - 1]
+            easings[ins] = easings[ins - 1]
+            ins -= 1
+        timesMs[ins] = clampedT
+        values[ins] = value
+        easings[ins] = easingKind
+        count = count + 1
+        return self
+
+    fn evaluate(elapsedMs: f32, defaultStart: f32 = 0.0f, defaultEnd: f32 = 1.0f) -> f32:
+        val active = elapsedMs - (delayMs as f32)
+        if count == 0:
+            return active >= (durationMs as f32) ? defaultEnd : defaultStart
+        if active <= (timesMs[0] as f32):
+            return values[0]
+        if active >= (timesMs[count - 1] as f32):
+            return values[count - 1]
+        var idx = 0
+        while idx < (count - 2) && active > (timesMs[idx + 1] as f32):
+            idx += 1
+        val t0 = timesMs[idx] as f32
+        val t1 = timesMs[idx + 1] as f32
+        val span = t1 - t0
+        val u = span <= 1.0e-5f ? 1.0f : TransitionMath.clamp01((active - t0) / span)
+        val eased = TransitionSpec.applyEasing(easings[idx], u)
+        return TransitionMath.lerp(values[idx], values[idx + 1], eased)
+
+class RepeatableSpec:
+    static const REPEAT_RESTART: i32 = 0
+    static const REPEAT_REVERSE: i32 = 1
+
+    var iterations: i32 = 1
+    var durationMs: i32 = 300
+    var repeatMode: i32 = 0
+    var easingKind: i32 = TransitionSpec.EASE_FAST_OUT_SLOW_IN
+    var startOffsetMs: i32 = 0
+
+    init(iterations: i32, durationMs: i32 = 300, repeatMode: i32 = 0, easingKind: i32 = TransitionSpec.EASE_FAST_OUT_SLOW_IN, startOffsetMs: i32 = 0):
+        self.iterations = iterations > 0 ? iterations : 1
+        self.durationMs = durationMs > 0 ? durationMs : 1
+        self.repeatMode = repeatMode == REPEAT_REVERSE ? REPEAT_REVERSE : REPEAT_RESTART
+        self.easingKind = easingKind
+        self.startOffsetMs = startOffsetMs > 0 ? startOffsetMs : 0
+
+    fn evaluate(elapsedMs: f32) -> f32:
+        val active = elapsedMs - (startOffsetMs as f32)
+        if active <= 0.0f:
+            return 0.0f
+        val dur = durationMs as f32
+        val total = dur * (iterations as f32)
+        if active >= total:
+            if repeatMode == REPEAT_REVERSE && ((iterations & 1) == 0):
+                return 0.0f
+            return 1.0f
+        val cycle = (active / dur) as i32
+        var frac = (active - ((cycle as f32) * dur)) / dur
+        if repeatMode == REPEAT_REVERSE && ((cycle & 1) == 1):
+            frac = 1.0f - frac
+        return TransitionSpec.applyEasing(easingKind, TransitionMath.clamp01(frac))
+
+    fn isFinished(elapsedMs: f32) -> bool = elapsedMs >= ((startOffsetMs + (iterations * durationMs)) as f32)
+
+class InfiniteRepeatableSpec:
+    static const REPEAT_RESTART: i32 = 0
+    static const REPEAT_REVERSE: i32 = 1
+
+    var durationMs: i32 = 1000
+    var repeatMode: i32 = 1
+    var easingKind: i32 = TransitionSpec.EASE_LINEAR
+    var startOffsetMs: i32 = 0
+
+    init(durationMs: i32 = 1000, repeatMode: i32 = 1, easingKind: i32 = TransitionSpec.EASE_LINEAR, startOffsetMs: i32 = 0):
+        self.durationMs = durationMs > 0 ? durationMs : 1
+        self.repeatMode = repeatMode == REPEAT_RESTART ? REPEAT_RESTART : REPEAT_REVERSE
+        self.easingKind = easingKind
+        self.startOffsetMs = startOffsetMs > 0 ? startOffsetMs : 0
+
+    fn evaluate(elapsedMs: f32) -> f32:
+        val active = elapsedMs - (startOffsetMs as f32)
+        if active <= 0.0f:
+            return 0.0f
+        val dur = durationMs as f64
+        val period = repeatMode == REPEAT_REVERSE ? (dur * 2.0) : dur
+        val wrapped = (active as f64) - (Math.floor((active as f64) / period) * period)
+        val cycle = Math.floor(wrapped / dur) as i32
+        var frac = ((wrapped - ((cycle as f64) * dur)) / dur) as f32
+        if repeatMode == REPEAT_REVERSE && ((cycle & 1) == 1):
+            frac = 1.0f - frac
+        return TransitionSpec.applyEasing(easingKind, TransitionMath.clamp01(frac))
+
+# Mutable transition state fixing target-state retention leaks (upstream c4e2e2c2d0f / 9eae6d495e7).
+@kora_state
+class TransitionState:
+    var currentState: i32 = 0
+    var targetState: i32 = 0
+    var segmentInitial: i32 = 0
+    var segmentTarget: i32 = 0
+    var isRunning: bool = false
+
+    init(initialState: i32):
+        self.currentState = initialState
+        self.targetState = initialState
+        self.segmentInitial = initialState
+        self.segmentTarget = initialState
+        self.isRunning = false
+
+    fn isIdle() -> bool = !isRunning && currentState == targetState
+
+    fn updateTarget(nextState: i32) -> bool:
+        if nextState == targetState:
+            return false
+        segmentInitial = currentState
+        segmentTarget = nextState
+        targetState = nextState
+        isRunning = currentState != nextState
+        return isRunning
+
+    # Advances segmentInitial to targetState on completion so previous state is never retained.
+    fn advanceOnFinish() -> void:
+        currentState = targetState
+        segmentInitial = targetState
+        segmentTarget = targetState
+        isRunning = false
+
+# Compose Animatable<Float> equivalent with bounds, stop(), endReason, spring and tween modes.
+@kora_state
+class AnimatableFloat:
+    static const END_FINISHED: i32 = 0
+    static const END_BOUND_REACHED: i32 = 1
+    static const END_INTERRUPTED: i32 = 2
+
+    static const MODE_NONE: i32 = 0
+    static const MODE_SPRING: i32 = 1
+    static const MODE_TWEEN: i32 = 2
+
+    var value: f32 = 0.0f
+    var velocity: f32 = 0.0f
+    var targetValue: f32 = 0.0f
+    var startValue: f32 = 0.0f
+    var hasLowerBound: bool = false
+    var hasUpperBound: bool = false
+    var lowerBound: f32 = 0.0f
+    var upperBound: f32 = 0.0f
+    var mode: i32 = 0
+    var stiffness: f32 = 380.0f
+    var dampingRatio: f32 = 0.8f
+    var valueEps: f32 = 0.001f
+    var velEps: f32 = 0.01f
+    var tweenDurationMs: i32 = 300
+    var tweenDelayMs: i32 = 0
+    var tweenEasingKind: i32 = TransitionSpec.EASE_FAST_OUT_SLOW_IN
+    var tweenElapsedMs: f32 = 0.0f
+    var lastEndReason: i32 = 0
+
+    init(initialValue: f32 = 0.0f, visibilityThreshold: f32 = 0.001f):
+        self.value = initialValue
+        self.targetValue = initialValue
+        self.startValue = initialValue
+        self.valueEps = visibilityThreshold > 0.0f ? visibilityThreshold : SpringMath.VALUE_EPSILON
+
+    fn updateBounds(lower: f32, upper: f32) -> void:
+        hasLowerBound = true
+        hasUpperBound = true
+        lowerBound = lower
+        upperBound = upper >= lower ? upper : lower
+        value = clampValue(value)
+
+    fn clampValue(v: f32) -> f32:
+        var out = SpringMath.isFiniteF32(v) ? v : targetValue
+        if hasLowerBound && out < lowerBound:
+            out = lowerBound
+        if hasUpperBound && out > upperBound:
+            out = upperBound
+        return out
+
+    fn isRunning() -> bool = mode != MODE_NONE
+
+    fn snapTo(newValue: f32) -> void:
+        val clamped = clampValue(newValue)
+        value = clamped
+        targetValue = clamped
+        startValue = clamped
+        velocity = 0.0f
+        mode = MODE_NONE
+        lastEndReason = END_FINISHED
+
+    fn stop() -> void:
+        if mode != MODE_NONE:
+            mode = MODE_NONE
+            velocity = 0.0f
+            lastEndReason = END_INTERRUPTED
+
+    fn animateToSpring(target: f32, stiffnessVal: f32 = 380.0f, dampingVal: f32 = 0.8f) -> void:
+        targetValue = clampValue(target)
+        stiffness = stiffnessVal > 0.0f ? stiffnessVal : 380.0f
+        dampingRatio = dampingVal >= 0.0f ? dampingVal : 0.8f
+        if SpringMath.isAtRest(value, velocity, targetValue, valueEps, velEps):
+            snapTo(targetValue)
+            return
+        mode = MODE_SPRING
+
+    fn animateToTween(target: f32, durationMs: i32 = 300, easingKind: i32 = TransitionSpec.EASE_FAST_OUT_SLOW_IN, delayMs: i32 = 0) -> void:
+        startValue = value
+        targetValue = clampValue(target)
+        velocity = 0.0f
+        tweenDurationMs = durationMs > 0 ? durationMs : 0
+        tweenDelayMs = delayMs > 0 ? delayMs : 0
+        tweenEasingKind = easingKind
+        tweenElapsedMs = 0.0f
+        if tweenDurationMs == 0 && tweenDelayMs == 0:
+            snapTo(targetValue)
+            return
+        mode = MODE_TWEEN
+
+    fn step(dtSec: f32, durationScale: f32 = 1.0f) -> bool:
+        if mode == MODE_NONE:
+            return false
+        if !SpringMath.isFiniteF32(durationScale) || durationScale <= 0.0f:
+            snapTo(targetValue)
+            return false
+        val rawDt = (!SpringMath.isFiniteF32(dtSec) || !(dtSec > 0.0f)) ? 0.0f : (dtSec > 0.05f ? 0.05f : dtSec)
+        val dt = rawDt / durationScale
+        if dt <= 0.0f:
+            return true
+        if mode == MODE_SPRING:
+            val next = SpringMath.stepSeconds(value, velocity, targetValue, stiffness, dampingRatio, dt)
+            val clamped = clampValue(next.value)
+            if clamped != next.value:
+                value = clamped
+                velocity = 0.0f
+                mode = MODE_NONE
+                lastEndReason = END_BOUND_REACHED
+                return false
+            if SpringMath.isAtRest(next.value, next.velocity, targetValue, valueEps, velEps):
+                snapTo(targetValue)
+                return false
+            value = next.value
+            velocity = next.velocity
+            return true
+        tweenElapsedMs += dt * 1000.0f
+        val active = tweenElapsedMs - (tweenDelayMs as f32)
+        if active <= 0.0f:
+            return true
+        val dur = tweenDurationMs > 0 ? (tweenDurationMs as f32) : 1.0f
+        if active >= dur:
+            snapTo(targetValue)
+            return false
+        val eased = TransitionSpec.applyEasing(tweenEasingKind, TransitionMath.clamp01(active / dur))
+        value = clampValue(TransitionMath.lerp(startValue, targetValue, eased))
+        return true
+
+# Compose Animatable<Color> using Oklab perceptual interpolation.
+@kora_state
+class AnimatableColor:
+    var value: i32 = 0
+    var startColor: i32 = 0
+    var targetColor: i32 = 0
+    var progress: AnimatableFloat = AnimatableFloat(1.0f, 0.001f)
+
+    init(initialColor: i32):
+        self.value = initialColor
+        self.startColor = initialColor
+        self.targetColor = initialColor
+
+    fn isRunning() -> bool = progress.isRunning()
+
+    fn snapTo(color: i32) -> void:
+        value = color
+        startColor = color
+        targetColor = color
+        progress.snapTo(1.0f)
+
+    fn stop() -> void:
+        progress.stop()
+
+    fn animateToSpring(target: i32, stiffnessVal: f32 = 1600.0f, dampingVal: f32 = 1.0f) -> void:
+        if target == targetColor && isRunning():
+            return
+        startColor = value
+        targetColor = target
+        progress.snapTo(0.0f)
+        progress.animateToSpring(1.0f, stiffnessVal, dampingVal)
+
+    fn animateToTween(target: i32, durationMs: i32 = 150, easingKind: i32 = TransitionSpec.EASE_STANDARD) -> void:
+        startColor = value
+        targetColor = target
+        progress.snapTo(0.0f)
+        progress.animateToTween(1.0f, durationMs, easingKind, 0)
+
+    fn step(dtSec: f32, durationScale: f32 = 1.0f) -> bool:
+        val running = progress.step(dtSec, durationScale)
+        value = TransitionMath.lerpOklab(startColor, targetColor, progress.value)
+        return running
 
 @kora_state
 class InfiniteTrack:
@@ -720,9 +1392,23 @@ class SharedElementState:
 
     var progress: f32 = 1.0f
     var velocity: f32 = 0.0f
+    var velX: f32 = 0.0f
+    var velY: f32 = 0.0f
+    var velW: f32 = 0.0f
+    var velH: f32 = 0.0f
+    var velTL: f32 = 0.0f
+    var velTR: f32 = 0.0f
+    var velBR: f32 = 0.0f
+    var velBL: f32 = 0.0f
     var stiffness: f32 = 380.0f
     var dampingRatio: f32 = 0.8f
     var isActive: bool = false
+    var hasOverlayClip: bool = false
+    var overlayClipDirty: bool = true
+    var overlayClipLeft: f32 = 0.0f
+    var overlayClipTop: f32 = 0.0f
+    var overlayClipRight: f32 = 0.0f
+    var overlayClipBottom: f32 = 0.0f
 
     static fn create(stiffnessVal: f32 = TransitionSpec.DEFAULT_SPATIAL_STIFFNESS, dampingVal: f32 = TransitionSpec.DEFAULT_SPATIAL_DAMPING) -> SharedElementState:
         val st = SharedElementState()
@@ -767,11 +1453,24 @@ class SharedElementState:
     fn start(fromX: f32, fromY: f32, fromW: f32, fromH: f32, toX: f32, toY: f32, toW: f32, toH: f32) -> void:
         self.setStartRect(fromX, fromY, fromW, fromH)
         self.setEndRect(toX, toY, toW, toH)
+        self.curX = fromX
+        self.curY = fromY
+        self.curW = fromW < 0.0f ? 0.0f : fromW
+        self.curH = fromH < 0.0f ? 0.0f : fromH
+        self.velX = 0.0f
+        self.velY = 0.0f
+        self.velW = 0.0f
+        self.velH = 0.0f
+        self.velTL = 0.0f
+        self.velTR = 0.0f
+        self.velBR = 0.0f
+        self.velBL = 0.0f
         self.progress = 0.0f
         self.velocity = 0.0f
+        self.overlayClipDirty = true
         self.isActive = true
-        self.evaluateAt(0.0f)
 
+    # Per-axis spring retargeting: preserves true spatial velocity per axis/corner (zero stale normalized velocity!).
     fn retarget(toX: f32, toY: f32, toW: f32, toH: f32, toTL: f32, toTR: f32, toBR: f32, toBL: f32) -> void:
         val safeW = toW < 0.0f ? 0.0f : toW
         val safeH = toH < 0.0f ? 0.0f : toH
@@ -781,30 +1480,75 @@ class SharedElementState:
         val safeBL = toBL < 0.0f ? 0.0f : toBL
         if !self.isActive && self.curX == toX && self.curY == toY && self.curW == safeW && self.curH == safeH && self.curTL == safeTL && self.curTR == safeTR && self.curBR == safeBR && self.curBL == safeBL:
             return
-        # Preserve current interpolated bounds, corners, and velocity so mid-flight retargets never jump.
         self.setStartRect(self.curX, self.curY, self.curW, self.curH)
         self.setStartCorners(self.curTL, self.curTR, self.curBR, self.curBL)
         self.setEndRect(toX, toY, safeW, safeH)
         self.setEndCorners(safeTL, safeTR, safeBR, safeBL)
         if !self.isActive:
-            self.velocity = 0.0f
+            self.velX = 0.0f
+            self.velY = 0.0f
+            self.velW = 0.0f
+            self.velH = 0.0f
+            self.velTL = 0.0f
+            self.velTR = 0.0f
+            self.velBR = 0.0f
+            self.velBL = 0.0f
         self.progress = 0.0f
+        self.velocity = 0.0f
+        self.overlayClipDirty = true
         self.isActive = true
-        self.evaluateAt(0.0f)
+
+    fn updateOverlayClip(left: f32, top: f32, right: f32, bottom: f32) -> void:
+        self.overlayClipLeft = left
+        self.overlayClipTop = top
+        self.overlayClipRight = right
+        self.overlayClipBottom = bottom
+        self.hasOverlayClip = right > left && bottom > top
+        self.overlayClipDirty = false
+
+    fn clearOverlayClip() -> void:
+        self.hasOverlayClip = false
+        self.overlayClipDirty = false
+
+    # Upstream commit 4613d16bb1c: refresh ancestor clip bounds during overlay draw pass.
+    fn markOverlayClipDirty() -> void:
+        self.overlayClipDirty = true
 
     fn snapToEnd() -> void:
+        self.curX = self.endX
+        self.curY = self.endY
+        self.curW = self.endW
+        self.curH = self.endH
+        self.curTL = self.endTL
+        self.curTR = self.endTR
+        self.curBR = self.endBR
+        self.curBL = self.endBL
+        self.velX = 0.0f
+        self.velY = 0.0f
+        self.velW = 0.0f
+        self.velH = 0.0f
+        self.velTL = 0.0f
+        self.velTR = 0.0f
+        self.velBR = 0.0f
+        self.velBL = 0.0f
         self.progress = 1.0f
         self.velocity = 0.0f
         self.isActive = false
-        self.evaluateAt(1.0f)
 
     fn snapToRect(x: f32, y: f32, w: f32, h: f32) -> void:
         self.setStartRect(x, y, w, h)
         self.setEndRect(x, y, w, h)
+        self.curX = x
+        self.curY = y
+        self.curW = w < 0.0f ? 0.0f : w
+        self.curH = h < 0.0f ? 0.0f : h
+        self.velX = 0.0f
+        self.velY = 0.0f
+        self.velW = 0.0f
+        self.velH = 0.0f
         self.progress = 1.0f
         self.velocity = 0.0f
         self.isActive = false
-        self.evaluateAt(1.0f)
 
     fn evaluateAt(p: f32) -> void:
         val nw = TransitionMath.lerp(self.startW, self.endW, p)
@@ -822,22 +1566,70 @@ class SharedElementState:
         self.curBR = br < 0.0f ? 0.0f : br
         self.curBL = bl < 0.0f ? 0.0f : bl
 
-    fn tick(dtSec: f32) -> bool:
+    fn tick(dtSec: f32) -> bool = tickScaled(dtSec, 1.0f)
+
+    fn tickScaled(dtSec: f32, durationScale: f32) -> bool:
         if !self.isActive:
             return false
-        val clampedDt = (!SpringMath.isFiniteF32(dtSec) || !(dtSec > 0.0f)) ? 0.0f : (dtSec > 0.1f ? 0.1f : dtSec)
-        if clampedDt == 0.0f:
+        if !SpringMath.isFiniteF32(durationScale) || durationScale <= 0.0f:
+            self.snapToEnd()
+            return false
+        val rawDt = (!SpringMath.isFiniteF32(dtSec) || !(dtSec > 0.0f)) ? 0.0f : (dtSec > 0.05f ? 0.05f : dtSec)
+        val clampedDt = rawDt / durationScale
+        if clampedDt <= 0.0f:
             return self.isActive
-        val next = SpringMath.stepSeconds(self.progress, self.velocity, 1.0f, self.stiffness, self.dampingRatio, clampedDt)
-        if SpringMath.isAtRest(next.value, next.velocity, 1.0f, SpringMath.VALUE_EPSILON, SpringMath.VELOCITY_EPSILON):
+        val k = self.stiffness
+        val dr = self.dampingRatio
+        val eps = SpringMath.THRESHOLD_PX
+        val vEps = SpringMath.VELOCITY_EPSILON
+        val sx = SpringMath.stepSeconds(self.curX, self.velX, self.endX, k, dr, clampedDt)
+        val sy = SpringMath.stepSeconds(self.curY, self.velY, self.endY, k, dr, clampedDt)
+        val sw = SpringMath.stepSeconds(self.curW, self.velW, self.endW, k, dr, clampedDt)
+        val sh = SpringMath.stepSeconds(self.curH, self.velH, self.endH, k, dr, clampedDt)
+        val stl = SpringMath.stepSeconds(self.curTL, self.velTL, self.endTL, k, dr, clampedDt)
+        val str = SpringMath.stepSeconds(self.curTR, self.velTR, self.endTR, k, dr, clampedDt)
+        val sbr = SpringMath.stepSeconds(self.curBR, self.velBR, self.endBR, k, dr, clampedDt)
+        val sbl = SpringMath.stepSeconds(self.curBL, self.velBL, self.endBL, k, dr, clampedDt)
+
+        val rx = SpringMath.isAtRest(sx.value, sx.velocity, self.endX, eps, vEps)
+        val ry = SpringMath.isAtRest(sy.value, sy.velocity, self.endY, eps, vEps)
+        val rw = SpringMath.isAtRest(sw.value, sw.velocity, self.endW, eps, vEps)
+        val rh = SpringMath.isAtRest(sh.value, sh.velocity, self.endH, eps, vEps)
+        val rtl = SpringMath.isAtRest(stl.value, stl.velocity, self.endTL, eps, vEps)
+        val rtr = SpringMath.isAtRest(str.value, str.velocity, self.endTR, eps, vEps)
+        val rbr = SpringMath.isAtRest(sbr.value, sbr.velocity, self.endBR, eps, vEps)
+        val rbl = SpringMath.isAtRest(sbl.value, sbl.velocity, self.endBL, eps, vEps)
+
+        self.curX = rx ? self.endX : sx.value
+        self.velX = rx ? 0.0f : sx.velocity
+        self.curY = ry ? self.endY : sy.value
+        self.velY = ry ? 0.0f : sy.velocity
+        val nw = rw ? self.endW : sw.value
+        self.curW = nw < 0.0f ? 0.0f : nw
+        self.velW = rw ? 0.0f : sw.velocity
+        val nh = rh ? self.endH : sh.value
+        self.curH = nh < 0.0f ? 0.0f : nh
+        self.velH = rh ? 0.0f : sh.velocity
+        val ntl = rtl ? self.endTL : stl.value
+        self.curTL = ntl < 0.0f ? 0.0f : ntl
+        self.velTL = rtl ? 0.0f : stl.velocity
+        val ntr = rtr ? self.endTR : str.value
+        self.curTR = ntr < 0.0f ? 0.0f : ntr
+        self.velTR = rtr ? 0.0f : str.velocity
+        val nbr = rbr ? self.endBR : sbr.value
+        self.curBR = nbr < 0.0f ? 0.0f : nbr
+        self.velBR = rbr ? 0.0f : sbr.velocity
+        val nbl = rbl ? self.endBL : sbl.value
+        self.curBL = nbl < 0.0f ? 0.0f : nbl
+        self.velBL = rbl ? 0.0f : sbl.velocity
+
+        self.overlayClipDirty = true
+        if rx && ry && rw && rh && rtl && rtr && rbr && rbl:
             self.progress = 1.0f
             self.velocity = 0.0f
             self.isActive = false
-            self.evaluateAt(1.0f)
             return false
-        self.progress = next.value
-        self.velocity = next.velocity
-        self.evaluateAt(self.progress)
+        self.progress = 0.5f
         return true
 
     fn writeRect(outRect: [f32]) -> [f32]:

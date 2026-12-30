@@ -7,6 +7,77 @@ import:
 # Fine-grained zero-GC signals binding straight to (nodeId, dirtyMask) in NodePool.
 # Coalesced through KoraContext.requestFrame() to avoid redundant rebuilds.
 
+object SignalHelper:
+    static fn sameF32(a: f32, b: f32) -> bool:
+        if Float.floatToRawIntBits(a) == Float.floatToRawIntBits(b):
+            return true
+        return a != a && b != b
+
+    static fn subscribeNode(subNodes: IntList, subMasks: IntList, nodeId: i32, dirtyMask: i32):
+        val n = subNodes.len()
+        for i in 0..n:
+            if subNodes.get(i) == nodeId:
+                subMasks.set(i, (subMasks.get(i) | dirtyMask))
+                return
+        subNodes.add(nodeId)
+        subMasks.add(dirtyMask)
+
+    static fn unsubscribeNode(subNodes: IntList, subMasks: IntList, nodeId: i32):
+        var i = 0
+        while i < subNodes.len():
+            if subNodes.get(i) == nodeId:
+                val last = subNodes.len() - 1
+                if i < last:
+                    subNodes.set(i, subNodes.get(last))
+                    subMasks.set(i, subMasks.get(last))
+                subNodes.pop() orelse -1
+                subMasks.pop() orelse -1
+            else:
+                i = i + 1
+
+    static fn addCallbackUnique(callbacks: ArrayList, cb: Runnable):
+        if cb == null:
+            return
+        val n = callbacks.size()
+        for i in 0..n:
+            if callbacks.get(i) == cb:
+                return
+        callbacks.add(cb)
+
+    static fn removeCallback(callbacks: ArrayList, cb: Runnable):
+        if cb == null:
+            return
+        var i = callbacks.size() - 1
+        while i >= 0:
+            if callbacks.get(i) == cb:
+                callbacks.remove(i)
+            i = i - 1
+
+    static fn bindActiveContext(boundCtx: KoraContext) -> KoraContext:
+        if boundCtx != null:
+            return boundCtx
+        val act = KoraContext.active()
+        return (act != null && !act.isDisposed) ? act : null
+
+    static fn notify(ctx: KoraContext, subNodes: IntList, subMasks: IntList, callbacks: ArrayList):
+        val n = subNodes.len()
+        if ctx != null && !ctx.isDisposed:
+            var i = 0
+            while i < n && i < subNodes.len() && i < subMasks.len():
+                ctx.markDirty(subNodes.get(i), subMasks.get(i))
+                i = i + 1
+            if n > 0:
+                ctx.requestFrame()
+        val cn = callbacks.size()
+        if cn > 0:
+            val snap = [Object; cn]
+            for j in 0..cn:
+                snap[j] = callbacks.get(j)
+            for k in 0..cn:
+                val r = snap[k] as Runnable
+                if r != null:
+                    ErrorBoundary.runSafe(ctx, "signal_callback", r)
+
 @kora_state
 class SignalI32:
     var value: i32 = 0
@@ -32,33 +103,20 @@ class SignalI32:
         notifySubscribers()
 
     fn subscribe(nodeId: i32, dirtyMask: i32):
-        if boundCtx == null:
-            boundCtx = KoraContext.active()
-        val n = subNodes.len()
-        for i in 0..n:
-            if subNodes.get(i) == nodeId:
-                subMasks.set(i, (subMasks.get(i) | dirtyMask))
-                return
-        subNodes.add(nodeId)
-        subMasks.add(dirtyMask)
+        boundCtx = SignalHelper.bindActiveContext(boundCtx)
+        SignalHelper.subscribeNode(subNodes, subMasks, nodeId, dirtyMask)
+
+    fn unsubscribe(nodeId: i32):
+        SignalHelper.unsubscribeNode(subNodes, subMasks, nodeId)
 
     fn subscribeCallback(cb: Runnable):
-        if cb != null:
-            callbacks.add(cb)
+        SignalHelper.addCallbackUnique(callbacks, cb)
+
+    fn unsubscribeCallback(cb: Runnable):
+        SignalHelper.removeCallback(callbacks, cb)
 
     fn notifySubscribers():
-        val ctx = boundCtx
-        val n = subNodes.len()
-        if ctx != null && !ctx.isDisposed:
-            for i in 0..n:
-                ctx.markDirty(subNodes.get(i), subMasks.get(i))
-            if n > 0:
-                ctx.requestFrame()
-        val cn = callbacks.size()
-        for j in 0..cn:
-            val r = callbacks.get(j) as Runnable
-            if r != null:
-                r.run()
+        SignalHelper.notify(boundCtx, subNodes, subMasks, callbacks)
 
     fn clearSubscriptions():
         subNodes.clear()
@@ -83,40 +141,27 @@ class SignalF32:
     fn get() -> f32 = value
 
     fn set(v: f32):
-        if value == v:
+        if SignalHelper.sameF32(value, v):
             return
         value = v
         version = version + 1
         notifySubscribers()
 
     fn subscribe(nodeId: i32, dirtyMask: i32):
-        if boundCtx == null:
-            boundCtx = KoraContext.active()
-        val n = subNodes.len()
-        for i in 0..n:
-            if subNodes.get(i) == nodeId:
-                subMasks.set(i, (subMasks.get(i) | dirtyMask))
-                return
-        subNodes.add(nodeId)
-        subMasks.add(dirtyMask)
+        boundCtx = SignalHelper.bindActiveContext(boundCtx)
+        SignalHelper.subscribeNode(subNodes, subMasks, nodeId, dirtyMask)
+
+    fn unsubscribe(nodeId: i32):
+        SignalHelper.unsubscribeNode(subNodes, subMasks, nodeId)
 
     fn subscribeCallback(cb: Runnable):
-        if cb != null:
-            callbacks.add(cb)
+        SignalHelper.addCallbackUnique(callbacks, cb)
+
+    fn unsubscribeCallback(cb: Runnable):
+        SignalHelper.removeCallback(callbacks, cb)
 
     fn notifySubscribers():
-        val ctx = boundCtx
-        val n = subNodes.len()
-        if ctx != null && !ctx.isDisposed:
-            for i in 0..n:
-                ctx.markDirty(subNodes.get(i), subMasks.get(i))
-            if n > 0:
-                ctx.requestFrame()
-        val cn = callbacks.size()
-        for j in 0..cn:
-            val r = callbacks.get(j) as Runnable
-            if r != null:
-                r.run()
+        SignalHelper.notify(boundCtx, subNodes, subMasks, callbacks)
 
     fn clearSubscriptions():
         subNodes.clear()
@@ -151,33 +196,20 @@ class SignalBool:
         set(!value)
 
     fn subscribe(nodeId: i32, dirtyMask: i32):
-        if boundCtx == null:
-            boundCtx = KoraContext.active()
-        val n = subNodes.len()
-        for i in 0..n:
-            if subNodes.get(i) == nodeId:
-                subMasks.set(i, (subMasks.get(i) | dirtyMask))
-                return
-        subNodes.add(nodeId)
-        subMasks.add(dirtyMask)
+        boundCtx = SignalHelper.bindActiveContext(boundCtx)
+        SignalHelper.subscribeNode(subNodes, subMasks, nodeId, dirtyMask)
+
+    fn unsubscribe(nodeId: i32):
+        SignalHelper.unsubscribeNode(subNodes, subMasks, nodeId)
 
     fn subscribeCallback(cb: Runnable):
-        if cb != null:
-            callbacks.add(cb)
+        SignalHelper.addCallbackUnique(callbacks, cb)
+
+    fn unsubscribeCallback(cb: Runnable):
+        SignalHelper.removeCallback(callbacks, cb)
 
     fn notifySubscribers():
-        val ctx = boundCtx
-        val n = subNodes.len()
-        if ctx != null && !ctx.isDisposed:
-            for i in 0..n:
-                ctx.markDirty(subNodes.get(i), subMasks.get(i))
-            if n > 0:
-                ctx.requestFrame()
-        val cn = callbacks.size()
-        for j in 0..cn:
-            val r = callbacks.get(j) as Runnable
-            if r != null:
-                r.run()
+        SignalHelper.notify(boundCtx, subNodes, subMasks, callbacks)
 
     fn clearSubscriptions():
         subNodes.clear()
@@ -210,33 +242,20 @@ class SignalStr:
         notifySubscribers()
 
     fn subscribe(nodeId: i32, dirtyMask: i32):
-        if boundCtx == null:
-            boundCtx = KoraContext.active()
-        val n = subNodes.len()
-        for i in 0..n:
-            if subNodes.get(i) == nodeId:
-                subMasks.set(i, (subMasks.get(i) | dirtyMask))
-                return
-        subNodes.add(nodeId)
-        subMasks.add(dirtyMask)
+        boundCtx = SignalHelper.bindActiveContext(boundCtx)
+        SignalHelper.subscribeNode(subNodes, subMasks, nodeId, dirtyMask)
+
+    fn unsubscribe(nodeId: i32):
+        SignalHelper.unsubscribeNode(subNodes, subMasks, nodeId)
 
     fn subscribeCallback(cb: Runnable):
-        if cb != null:
-            callbacks.add(cb)
+        SignalHelper.addCallbackUnique(callbacks, cb)
+
+    fn unsubscribeCallback(cb: Runnable):
+        SignalHelper.removeCallback(callbacks, cb)
 
     fn notifySubscribers():
-        val ctx = boundCtx
-        val n = subNodes.len()
-        if ctx != null && !ctx.isDisposed:
-            for i in 0..n:
-                ctx.markDirty(subNodes.get(i), subMasks.get(i))
-            if n > 0:
-                ctx.requestFrame()
-        val cn = callbacks.size()
-        for j in 0..cn:
-            val r = callbacks.get(j) as Runnable
-            if r != null:
-                r.run()
+        SignalHelper.notify(boundCtx, subNodes, subMasks, callbacks)
 
     fn clearSubscriptions():
         subNodes.clear()
@@ -268,33 +287,20 @@ class SignalObj:
         notifySubscribers()
 
     fn subscribe(nodeId: i32, dirtyMask: i32):
-        if boundCtx == null:
-            boundCtx = KoraContext.active()
-        val n = subNodes.len()
-        for i in 0..n:
-            if subNodes.get(i) == nodeId:
-                subMasks.set(i, (subMasks.get(i) | dirtyMask))
-                return
-        subNodes.add(nodeId)
-        subMasks.add(dirtyMask)
+        boundCtx = SignalHelper.bindActiveContext(boundCtx)
+        SignalHelper.subscribeNode(subNodes, subMasks, nodeId, dirtyMask)
+
+    fn unsubscribe(nodeId: i32):
+        SignalHelper.unsubscribeNode(subNodes, subMasks, nodeId)
 
     fn subscribeCallback(cb: Runnable):
-        if cb != null:
-            callbacks.add(cb)
+        SignalHelper.addCallbackUnique(callbacks, cb)
+
+    fn unsubscribeCallback(cb: Runnable):
+        SignalHelper.removeCallback(callbacks, cb)
 
     fn notifySubscribers():
-        val ctx = boundCtx
-        val n = subNodes.len()
-        if ctx != null && !ctx.isDisposed:
-            for i in 0..n:
-                ctx.markDirty(subNodes.get(i), subMasks.get(i))
-            if n > 0:
-                ctx.requestFrame()
-        val cn = callbacks.size()
-        for j in 0..cn:
-            val r = callbacks.get(j) as Runnable
-            if r != null:
-                r.run()
+        SignalHelper.notify(boundCtx, subNodes, subMasks, callbacks)
 
     fn clearSubscriptions():
         subNodes.clear()
@@ -313,6 +319,7 @@ class ComputedF32:
     var computer: FloatComputer = null
     var cached: f32 = 0.0f
     var dirty: bool = true
+    var hasValue: bool = false
     var version: i32 = 0
     var boundCtx: KoraContext = null
     var subNodes: IntList = IntList(4)
@@ -326,38 +333,46 @@ class ComputedF32:
         boundCtx = ctx
 
     fn invalidate():
-        dirty = true
-        val ctx = boundCtx
-        val n = subNodes.len()
-        if ctx != null && !ctx.isDisposed:
-            for i in 0..n:
-                ctx.markDirty(subNodes.get(i), subMasks.get(i))
-            if n > 0:
-                ctx.requestFrame()
-        val cn = callbacks.size()
-        for j in 0..cn:
-            val r = callbacks.get(j) as Runnable
-            if r != null:
-                r.run()
+        if computer == null:
+            dirty = true
+            return
+        if subNodes.len() == 0 && callbacks.size() == 0:
+            dirty = true
+            return
+        try:
+            val nextVal = computer.compute()
+            dirty = false
+            if !hasValue || !SignalHelper.sameF32(cached, nextVal):
+                cached = nextVal
+                hasValue = true
+                version = version + 1
+                SignalHelper.notify(boundCtx, subNodes, subMasks, callbacks)
+        catch e:
+            dirty = true
+            ErrorBoundary.recordError(boundCtx, "computed_f32", e != null ? e.toString() : "compute error")
 
     fn get() -> f32:
         if dirty && computer != null:
             val nextVal = computer.compute()
             dirty = false
-            if nextVal != cached:
+            if !hasValue || !SignalHelper.sameF32(cached, nextVal):
                 cached = nextVal
+                hasValue = true
                 version = version + 1
         return cached
 
     fn subscribe(nodeId: i32, dirtyMask: i32):
-        if boundCtx == null:
-            boundCtx = KoraContext.active()
-        subNodes.add(nodeId)
-        subMasks.add(dirtyMask)
+        boundCtx = SignalHelper.bindActiveContext(boundCtx)
+        SignalHelper.subscribeNode(subNodes, subMasks, nodeId, dirtyMask)
+
+    fn unsubscribe(nodeId: i32):
+        SignalHelper.unsubscribeNode(subNodes, subMasks, nodeId)
 
     fn subscribeCallback(cb: Runnable):
-        if cb != null:
-            callbacks.add(cb)
+        SignalHelper.addCallbackUnique(callbacks, cb)
+
+    fn unsubscribeCallback(cb: Runnable):
+        SignalHelper.removeCallback(callbacks, cb)
 
     fn clearSubscriptions():
         subNodes.clear()
@@ -369,6 +384,7 @@ class ComputedI32:
     var computer: IntComputer = null
     var cached: i32 = 0
     var dirty: bool = true
+    var hasValue: bool = false
     var version: i32 = 0
     var boundCtx: KoraContext = null
     var subNodes: IntList = IntList(4)
@@ -382,38 +398,46 @@ class ComputedI32:
         boundCtx = ctx
 
     fn invalidate():
-        dirty = true
-        val ctx = boundCtx
-        val n = subNodes.len()
-        if ctx != null && !ctx.isDisposed:
-            for i in 0..n:
-                ctx.markDirty(subNodes.get(i), subMasks.get(i))
-            if n > 0:
-                ctx.requestFrame()
-        val cn = callbacks.size()
-        for j in 0..cn:
-            val r = callbacks.get(j) as Runnable
-            if r != null:
-                r.run()
+        if computer == null:
+            dirty = true
+            return
+        if subNodes.len() == 0 && callbacks.size() == 0:
+            dirty = true
+            return
+        try:
+            val nextVal = computer.compute()
+            dirty = false
+            if !hasValue || cached != nextVal:
+                cached = nextVal
+                hasValue = true
+                version = version + 1
+                SignalHelper.notify(boundCtx, subNodes, subMasks, callbacks)
+        catch e:
+            dirty = true
+            ErrorBoundary.recordError(boundCtx, "computed_i32", e != null ? e.toString() : "compute error")
 
     fn get() -> i32:
         if dirty && computer != null:
             val nextVal = computer.compute()
             dirty = false
-            if nextVal != cached:
+            if !hasValue || cached != nextVal:
                 cached = nextVal
+                hasValue = true
                 version = version + 1
         return cached
 
     fn subscribe(nodeId: i32, dirtyMask: i32):
-        if boundCtx == null:
-            boundCtx = KoraContext.active()
-        subNodes.add(nodeId)
-        subMasks.add(dirtyMask)
+        boundCtx = SignalHelper.bindActiveContext(boundCtx)
+        SignalHelper.subscribeNode(subNodes, subMasks, nodeId, dirtyMask)
+
+    fn unsubscribe(nodeId: i32):
+        SignalHelper.unsubscribeNode(subNodes, subMasks, nodeId)
 
     fn subscribeCallback(cb: Runnable):
-        if cb != null:
-            callbacks.add(cb)
+        SignalHelper.addCallbackUnique(callbacks, cb)
+
+    fn unsubscribeCallback(cb: Runnable):
+        SignalHelper.removeCallback(callbacks, cb)
 
     fn clearSubscriptions():
         subNodes.clear()

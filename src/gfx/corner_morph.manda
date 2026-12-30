@@ -1,11 +1,14 @@
 package kora.gfx
 
 import:
-    java.lang.Math
+    kora.motion: MotionScheme, SpringMath
 
 # Momentum-reversing 4-corner radius morph ported from AnimatedShape.kt
 # plus MD3e optical horizontal centering offset.
 class CornerMorphState:
+    static const CORNER_EPS: f32 = 0.01f
+    static const PROGRESS_EPS: f32 = 0.001f
+
     var startTL: f32 = 0.0f
     var startTR: f32 = 0.0f
     var startBR: f32 = 0.0f
@@ -22,6 +25,8 @@ class CornerMorphState:
     var velocity: f32 = 0.0f
     var stiffness: f32 = 800.0f
     var dampingRatio: f32 = 0.6f
+    var valueEpsilon: f32 = 0.001f
+    var velocityEpsilon: f32 = 0.01f
     var cachedProgress: f32 = -999.0f
 
     init(tl: f32, tr: f32, br: f32, bl: f32, stiffness: f32, dampingRatio: f32):
@@ -46,11 +51,28 @@ class CornerMorphState:
     static fn uniform(r: f32, stiffness: f32, dampingRatio: f32) -> CornerMorphState:
         return CornerMorphState(r, r, r, r, stiffness, dampingRatio)
 
+    static fn approxEq(a: f32, b: f32, eps: f32) -> bool:
+        val d = a - b
+        return (d < 0.0f ? -d : d) <= eps
+
+    fn syncScheme(ms: MotionScheme) -> void:
+        if ms == null:
+            return
+        stiffness = ms.fastSpatialStiffness
+        dampingRatio = ms.fastSpatialDamping
+
+    fn setThreshold(vEps: f32, velEps: f32) -> void:
+        valueEpsilon = vEps > 0.0f ? vEps : SpringMath.VALUE_EPSILON
+        velocityEpsilon = velEps > 0.0f ? velEps : SpringMath.VELOCITY_EPSILON
+
     fn matchesTarget(tl: f32, tr: f32, br: f32, bl: f32) -> bool:
-        return targetTL == tl && targetTR == tr && targetBR == br && targetBL == bl
+        return approxEq(targetTL, tl, CORNER_EPS) && approxEq(targetTR, tr, CORNER_EPS) && approxEq(targetBR, br, CORNER_EPS) && approxEq(targetBL, bl, CORNER_EPS)
 
     fn matchesStart(tl: f32, tr: f32, br: f32, bl: f32) -> bool:
-        return startTL == tl && startTR == tr && startBR == br && startBL == bl
+        return approxEq(startTL, tl, CORNER_EPS) && approxEq(startTR, tr, CORNER_EPS) && approxEq(startBR, br, CORNER_EPS) && approxEq(startBL, bl, CORNER_EPS)
+
+    fn snapCorners(tl: f32, tr: f32, br: f32, bl: f32) -> void:
+        snapTo(tl, tr, br, bl)
 
     fn snapTo(tl: f32, tr: f32, br: f32, bl: f32) -> void:
         startTL = tl
@@ -68,6 +90,12 @@ class CornerMorphState:
         progress = 1.0f
         velocity = 0.0f
         cachedProgress = 1.0f
+
+    fn setTargetRtl(topStart: f32, topEnd: f32, bottomEnd: f32, bottomStart: f32, isRtl: bool) -> void:
+        if isRtl:
+            setTarget(topEnd, topStart, bottomStart, bottomEnd)
+        else:
+            setTarget(topStart, topEnd, bottomEnd, bottomStart)
 
     fn setTarget(tl: f32, tr: f32, br: f32, bl: f32) -> void:
         if matchesTarget(tl, tr, br, bl):
@@ -91,14 +119,15 @@ class CornerMorphState:
             cachedProgress = -999.0f
             updateCached()
             return
-        # Freeze the currently visible morphed corners to avoid nesting/jumps
+        # Freeze the currently visible morphed corners and reset velocity for a 3rd distinct target
+        # (matches AnimatedShape.kt:116-117 snapTo(0f); animateTo(1f)).
         updateCached()
-        if progress == 1.0f:
+        if approxEq(progress, 1.0f, PROGRESS_EPS):
             startTL = targetTL
             startTR = targetTR
             startBR = targetBR
             startBL = targetBL
-        elif progress != 0.0f:
+        elif !approxEq(progress, 0.0f, PROGRESS_EPS):
             startTL = curTL
             startTR = curTR
             startBR = curBR
@@ -108,6 +137,7 @@ class CornerMorphState:
         targetBR = br
         targetBL = bl
         progress = 0.0f
+        velocity = 0.0f
         cachedProgress = -999.0f
         updateCached()
 
@@ -129,9 +159,9 @@ class CornerMorphState:
             curBL = 0.0f
         cachedProgress = p
 
-    # Exact analytical damped harmonic oscillator step (mirrors SpringSimulation.kt)
+    # Delegates analytical spring simulation to SpringMath.stepSeconds with dt clamp and dp threshold.
     fn step(dtSec: f32) -> bool:
-        if (progress - progress) != 0.0f || (velocity - velocity) != 0.0f:
+        if !SpringMath.isFiniteF32(progress) || !SpringMath.isFiniteF32(velocity):
             progress = 1.0f
             velocity = 0.0f
             updateCached()
@@ -141,70 +171,26 @@ class CornerMorphState:
             velocity = 0.0f
             updateCached()
             return false
-        if (dtSec - dtSec) != 0.0f || !(dtSec > 0.0f):
+        if !SpringMath.isFiniteF32(dtSec) || !(dtSec > 0.0f):
             return true
-        val disp = (progress - 1.0f) as f64
-        val v0 = velocity as f64
-        var k: f64 = ((stiffness - stiffness) == 0.0f && stiffness > 0.0f) ? (stiffness as f64) : 800.0
-        if k < 1.0e-4:
-            k = 1.0e-4
-        elif k > 1.0e8:
-            k = 1.0e8
-        var dr: f64 = ((dampingRatio - dampingRatio) == 0.0f && dampingRatio >= 0.0f) ? (dampingRatio as f64) : 0.6
-        if dr > 100.0:
-            dr = 100.0
-        val omega = Math.sqrt(k)
-        val dt = dtSec as f64
-        val drDiff = dr - 1.0
-        val absDrDiff = drDiff < 0.0 ? -drDiff : drDiff
-        var nextDisp = 0.0
-        var nextVel = 0.0
-        if absDrDiff <= 1.0e-4:
-            val cA = disp
-            val cB = v0 + (omega * disp)
-            val e = Math.exp(-omega * dt)
-            val inner = cA + (cB * dt)
-            nextDisp = inner * e
-            nextVel = (cB - (omega * inner)) * e
-        elif dr > 1.0:
-            val rad = Math.sqrt((dr * dr) - 1.0)
-            val sum = dr + rad
-            val gammaMinus = -omega * sum
-            val gammaPlus = -omega / sum
-            val cB = ((gammaMinus * disp) - v0) / (gammaMinus - gammaPlus)
-            val cA = disp - cB
-            val eMinus = Math.exp(gammaMinus * dt)
-            val ePlus = Math.exp(gammaPlus * dt)
-            nextDisp = (cA * eMinus) + (cB * ePlus)
-            nextVel = (cA * gammaMinus * eMinus) + (cB * gammaPlus * ePlus)
-        else:
-            val omegaD = omega * Math.sqrt(1.0 - (dr * dr))
-            val cosT = Math.cos(omegaD * dt)
-            val sinT = Math.sin(omegaD * dt)
-            val r = -dr * omega
-            val e = Math.exp(r * dt)
-            val cB = (v0 - (r * disp)) / omegaD
-            nextDisp = e * ((disp * cosT) + (cB * sinT))
-            nextVel = (nextDisp * r) + (e * (((-disp * omegaD) * sinT) + ((cB * omegaD) * cosT)))
-        val nextP = (1.0 + nextDisp) as f32
-        val nextV = nextVel as f32
-        if (nextP - nextP) != 0.0f || (nextV - nextV) != 0.0f || (Math.abs(nextDisp) < 0.001 && Math.abs(nextVel) < 0.01):
+        val clampedDt = dtSec > 0.05f ? 0.05f : dtSec
+        val safeK = (SpringMath.isFiniteF32(stiffness) && stiffness > 0.0f) ? stiffness : 800.0f
+        val safeDr = (SpringMath.isFiniteF32(dampingRatio) && dampingRatio >= 0.0f) ? dampingRatio : 0.6f
+        val next = SpringMath.stepSeconds(progress, velocity, 1.0f, safeK, safeDr, clampedDt)
+        if !SpringMath.isFiniteF32(next.value) || !SpringMath.isFiniteF32(next.velocity) || SpringMath.isAtRest(next.value, next.velocity, 1.0f, valueEpsilon, velocityEpsilon):
             progress = 1.0f
             velocity = 0.0f
             updateCached()
             return false
-        progress = nextP
-        velocity = nextV
+        progress = next.value
+        velocity = next.velocity
         updateCached()
         return true
 
     fn isAnimating() -> bool:
-        if (progress - progress) != 0.0f || (velocity - velocity) != 0.0f:
+        if !SpringMath.isFiniteF32(progress) || !SpringMath.isFiniteF32(velocity):
             return false
-        val diff = progress - 1.0f
-        val absD = diff < 0.0f ? -diff : diff
-        val absV = velocity < 0.0f ? -velocity : velocity
-        return absD >= 0.001f || absV >= 0.01f
+        return !SpringMath.isAtRest(progress, velocity, 1.0f, valueEpsilon, velocityEpsilon)
 
     fn writeRadii(outArr: [f32]) -> void:
         if outArr == null || outArr.length < 8:
@@ -234,6 +220,10 @@ class CornerMorphState:
         val cbr = br < 0.0f ? 0.0f : (br > limit ? limit : br)
         val cbl = bl < 0.0f ? 0.0f : (bl > limit ? limit : bl)
         return 0.11f * (((ctl + cbl) * 0.5f) - ((ctr + cbr) * 0.5f))
+
+    static fn opticalCenterOffsetRtl(w: f32, h: f32, tl: f32, tr: f32, br: f32, bl: f32, isRtl: bool) -> f32:
+        val off = opticalCenterOffset(w, h, tl, tr, br, bl)
+        return isRtl ? -off : off
 
     static fn opticalInnerRadius(outerDp: f32, paddingDp: f32) -> f32:
         val r = outerDp - paddingDp

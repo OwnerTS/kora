@@ -4,6 +4,7 @@ catalog/.manda_cache/
 plugin/.manda_cache/
 plugin/target/
 dist/
+catalog/dist/
 tools/__pycache__/
 *.pyc
 *.cwasm

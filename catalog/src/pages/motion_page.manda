@@ -388,9 +388,16 @@ class LabMorphDelegate implements NodeDelegate:
 
     fn triggerSpring(ctx: KoraContext, nodeId: i32) -> void:
         val ms = ctx.motionScheme
-        progress = 0.0f
+        if animating && animHandle >= 0 && !ctx.springs.isSettled(animHandle):
+            # Preserve live progress and velocity during mid-morph retargeting.
+            progress = ctx.springs.getValue(animHandle, progress)
+            animHandle = ctx.springs.animate(nodeId, SLOT_MORPH, progress, 1.0f, ms.slowSpatialStiffness, ms.slowSpatialDamping)
+        elif progress >= 0.99f:
+            progress = 0.0f
+            animHandle = ctx.springs.animateWithVelocity(nodeId, SLOT_MORPH, 0.0f, 0.0f, 1.0f, ms.slowSpatialStiffness, ms.slowSpatialDamping)
+        else:
+            animHandle = ctx.springs.animate(nodeId, SLOT_MORPH, progress, 1.0f, ms.slowSpatialStiffness, ms.slowSpatialDamping)
         animating = true
-        animHandle = ctx.springs.animateWithVelocity(nodeId, SLOT_MORPH, 0.0f, 0.0f, 1.0f, ms.slowSpatialStiffness, ms.slowSpatialDamping)
         if state.morphSliderId >= 0:
             Slider.setValue(ctx, state.morphSliderId, 1.0f)
         state.setMorphReadout(progress)
@@ -432,10 +439,10 @@ class LabMorphDelegate implements NodeDelegate:
 
         morph.writeMorphedPath(progress, morphPath, cx, cy, heroSz, (progress - 0.5f) * 32.0f)
         val blendT = Md3eStyle.clampF(progress, 0.0f, 1.0f)
-        fillPaint.setColor(ColorArgb.lerpColor(cs.secondaryContainer, cs.primaryContainer, blendT))
+        fillPaint.setColor(ColorArgb.lerpOklab(cs.secondaryContainer, cs.primaryContainer, blendT))
         canvas.drawPath(morphPath, fillPaint)
         strokePaint.setStrokeWidth(2.5f * d)
-        strokePaint.setColor(ColorArgb.lerpColor(cs.secondary, cs.primary, blendT))
+        strokePaint.setColor(ColorArgb.lerpOklab(cs.secondary, cs.primary, blendT))
         canvas.drawPath(morphPath, strokePaint)
 
     override fn onTouch(ctx: KoraContext, nodeId: i32, action: i32, x: f32, y: f32, rawX: f32, rawY: f32) -> bool:

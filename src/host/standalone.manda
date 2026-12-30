@@ -4,11 +4,12 @@ import:
     android:
         app.Activity
         content.res.Configuration
-        os.Bundle
-        view.WindowInsetsController
+        os: Build, Bundle
+        util.Log
+        view: WindowInsetsController, WindowManager
     java.lang.reflect: InvocationHandler, Method, Proxy
     kora:
-        core: KoraContext, KoraHostView
+        core: KoraContext, KoraHostView, NodePool
         tokens.DynamicColor
 
 class SystemBarSyncRunnable implements Runnable:
@@ -21,7 +22,8 @@ class SystemBarSyncRunnable implements Runnable:
         if owner != null:
             owner.syncSystemBars()
 
-# JDK dynamic proxy for android.window.OnBackAnimationCallback (API 34+).
+# JDK dynamic proxy for android.window.OnBackInvokedCallback (API 33) and
+# android.window.OnBackAnimationCallback (API 34+).
 class PredictiveBackProxy implements InvocationHandler:
     var owner: KoraActivity = null
 
@@ -49,7 +51,8 @@ class PredictiveBackProxy implements InvocationHandler:
             owner.onPredictiveBackCancelled()
         elif name == "onBackInvoked":
             if !owner.onBackNavigate():
-                owner.finish()
+                if !owner.isFinishing() && !owner.isDestroyed():
+                    owner.finish()
         return null
 
     fn extractProgress(args: [Object]) -> f32:
@@ -82,38 +85,84 @@ class PredictiveBackProxy implements InvocationHandler:
 
 # Pure Android 12+ (API 31+) edge-to-edge standalone host Activity.
 # Zero AndroidX, zero AppCompat, zero Compose dependencies.
-class KoraActivity extends Activity:
+abstract class KoraActivity extends Activity:
     var koraCtx: KoraContext = null
     var hostView: KoraHostView = null
     var backCallbackObj: Object = null
     var backDispatcherObj: Object = null
+    var lastSystemDark: bool = false
 
-    fn onCreateUi(ctx: KoraContext) -> i32 = -1
+    abstract fn onCreateUi(ctx: KoraContext) -> i32
+
+    fn invokeCreateUi(ctx: KoraContext) -> i32:
+        val prev = KoraContext.setActive(ctx)
+        defer KoraContext.setActive(prev)
+        return onCreateUi(ctx)
 
     override fn onCreate(savedInstanceState: Bundle):
         super.onCreate(savedInstanceState)
         val win = self.getWindow()
         if win != null:
             win.setDecorFitsSystemWindows(false)
-            win.setStatusBarColor(0)
-            win.setNavigationBarColor(0)
-            win.setStatusBarContrastEnforced(false)
-            win.setNavigationBarContrastEnforced(false)
+            win.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
+            if Build.VERSION.SDK_INT < 35:
+                win.setStatusBarColor(0)
+                win.setNavigationBarColor(0)
+                win.setStatusBarContrastEnforced(false)
+                win.setNavigationBarContrastEnforced(false)
 
         val isDark = isSystemDark()
-        koraCtx = KoraContext(self)
-        koraCtx.setColors(DynamicColor.systemScheme(self, isDark))
+        lastSystemDark = isDark
+        koraCtx = KoraContext.createWithColors(self, DynamicColor.systemScheme(self, isDark))
         koraCtx.onThemeChanged(SystemBarSyncRunnable(self))
 
         hostView = KoraHostView(self)
         hostView.autoDisposeOnDetach = false
         hostView.bindContext(koraCtx)
 
-        val rootId = onCreateUi(koraCtx)
+        val rootId = invokeCreateUi(koraCtx)
         hostView.mountRoot(rootId)
         self.setContentView(hostView)
         syncSystemBars()
         registerPredictiveBack()
+
+    override fn onResume():
+        super.onResume()
+        if koraCtx != null && !koraCtx.isDisposed && koraCtx.frameClock != null:
+            koraCtx.frameClock.resume()
+
+    override fn onPause():
+        if koraCtx != null && !koraCtx.isDisposed && koraCtx.frameClock != null:
+            koraCtx.frameClock.pause()
+        super.onPause()
+
+    override fn onConfigurationChanged(newConfig: Configuration):
+        super.onConfigurationChanged(newConfig)
+        if koraCtx == null || koraCtx.isDisposed:
+            return
+        var layoutDirty = false
+        val res = self.getResources()
+        if res != null:
+            val dm = res.getDisplayMetrics()
+            if dm != null && dm.density > 0.0f && dm.density != koraCtx.density:
+                koraCtx.density = dm.density
+                layoutDirty = true
+        if newConfig != null:
+            if newConfig.fontScale > 0.0f && newConfig.fontScale != koraCtx.fontScale:
+                koraCtx.fontScale = newConfig.fontScale
+                layoutDirty = true
+            val sysDark = ((newConfig.uiMode & Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES)
+            if sysDark != lastSystemDark:
+                lastSystemDark = sysDark
+                onSystemDarkChanged(sysDark)
+        if layoutDirty && koraCtx.rootId >= 0:
+            koraCtx.pool.markDirtySubtree(koraCtx.rootId, (NodePool.DF_MEASURE | NodePool.DF_LAYOUT | NodePool.DF_DRAW))
+            koraCtx.requestFrame()
+        syncSystemBars()
+
+    fn onSystemDarkChanged(isDark: bool):
+        if koraCtx != null && !koraCtx.isDisposed:
+            koraCtx.setColors(DynamicColor.systemScheme(self, isDark))
 
     fn isSystemDark() -> bool:
         val res = self.getResources()
@@ -159,31 +208,34 @@ class KoraActivity extends Activity:
         return
 
     fn registerPredictiveBack():
-        if api >= 34:
-            try:
-                val cbCls = Class.forName("android.window.OnBackAnimationCallback")
-                val ifaceCls = Class.forName("android.window.OnBackInvokedCallback")
-                val ifaces = [Class; 1]
-                ifaces[0] = cbCls
-                val proxy = Proxy.newProxyInstance(cbCls.getClassLoader(), ifaces, PredictiveBackProxy(self))
-                val emptyTypes = [Class; 0]
-                val emptyArgs = [Object; 0]
-                val getDisp = self.getClass().getMethod("getOnBackInvokedDispatcher", emptyTypes)
-                val dispatcher = getDisp.invoke(self, emptyArgs)
-                if dispatcher != null && proxy != null:
-                    val regParams = [Class; 2]
-                    regParams[0] = Integer.TYPE
-                    regParams[1] = ifaceCls
-                    val regMethod = dispatcher.getClass().getMethod("registerOnBackInvokedCallback", regParams)
-                    val regArgs = [Object; 2]
-                    regArgs[0] = Integer.valueOf(0)
-                    regArgs[1] = proxy
-                    regMethod.invoke(dispatcher, regArgs)
-                    backDispatcherObj = dispatcher
-                    backCallbackObj = proxy
-            catch e:
-                backDispatcherObj = null
-                backCallbackObj = null
+        if Build.VERSION.SDK_INT < 33:
+            return
+        try:
+            val ifaceCls = Class.forName("android.window.OnBackInvokedCallback")
+            val cbCls = Build.VERSION.SDK_INT >= 34 ? Class.forName("android.window.OnBackAnimationCallback") : ifaceCls
+            val ifaces = [Class; 1]
+            ifaces[0] = cbCls
+            val proxy = Proxy.newProxyInstance(cbCls.getClassLoader(), ifaces, PredictiveBackProxy(self))
+            val emptyTypes = [Class; 0]
+            val emptyArgs = [Object; 0]
+            val getDisp = self.getClass().getMethod("getOnBackInvokedDispatcher", emptyTypes)
+            val dispatcher = getDisp.invoke(self, emptyArgs)
+            if dispatcher != null && proxy != null:
+                val regParams = [Class; 2]
+                regParams[0] = Integer.TYPE
+                regParams[1] = ifaceCls
+                val regMethod = dispatcher.getClass().getMethod("registerOnBackInvokedCallback", regParams)
+                val regArgs = [Object; 2]
+                regArgs[0] = Integer.valueOf(0)
+                regArgs[1] = proxy
+                regMethod.invoke(dispatcher, regArgs)
+                backDispatcherObj = dispatcher
+                backCallbackObj = proxy
+        catch e:
+            val msg = e != null ? e.toString() : "unknown"
+            Log.w("Kora", f"Failed to register predictive back callback: {msg}")
+            backDispatcherObj = null
+            backCallbackObj = null
 
     fn unregisterPredictiveBack():
         if backDispatcherObj != null && backCallbackObj != null:
@@ -196,7 +248,8 @@ class KoraActivity extends Activity:
                 args[0] = backCallbackObj
                 m.invoke(backDispatcherObj, args)
             catch e:
-                pass
+                val msg = e != null ? e.toString() : "unknown"
+                Log.w("Kora", f"Failed to unregister predictive back callback: {msg}")
         backDispatcherObj = null
         backCallbackObj = null
 

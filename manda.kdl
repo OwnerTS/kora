@@ -1,4 +1,4 @@
-package "kora/framework" version="1.0.0" {
+package "kora/framework" version="1.1.0" {
     sources "src"
     exports "kora"
 
@@ -7,7 +7,39 @@ package "kora/framework" version="1.0.0" {
         phases "map-foreign" "frontend" "check" "lower" "pack"
         attrs "kora_component" "kora_state" "kora_preview" "kora_draw" "kora_measure" "kora_frame_hot" "kora_error_boundary"
         file-exts ".kora"
-        options "previews" "strict-tokens" "error-boundaries"
-        needs "sdk-read" "manifest-emit" "res-emit"
+        options "previews" "preview-exported" "strict-tokens" "strict-ripples" "strict-ime" "error-boundaries" "emit-report" "emit-report-asset" "compose-parity" "minify-kora"
+        needs "sdk-read" "manifest-emit" "res-emit" "asset-emit"
     }
+}
+
+profile "release" {
+    opt-level 3
+    debug-info "line-tables"
+    closed-world #true
+    startup-dex-order #true
+    baseline-profile #true
+    zip-compression "best"
+    v4-signature #true
+}
+
+profile "release-small" {
+    opt-level "z"
+    debug-info "none"
+    strip-source-file #true
+    closed-world #true
+    startup-dex-order #true
+    baseline-profile #true
+    zip-compression "best"
+    v4-signature #true
+}
+
+profile "embed" inherits="release-small" {
+    closed-world #false
+    baseline-profile #false
+    v4-signature #false
+}
+
+profile "usb-fast" inherits="dev" {
+    zip-compression 0
+    v4-signature #false
 }

@@ -2,12 +2,42 @@ package kora.layout
 
 import:
     android.graphics.Canvas
+    java.util.ArrayList
     kora.core: BoundsConst, HeightBounds, KoraContext, NodeDelegate, NodePool, Size2i, WidthBounds
     std.col
 
-# Real wrapping FlowRow delegate supporting hGap, vGap, padding, margins, mainAlign, crossAlign.
+# Optional configuration payload for FlowRow / FlowColumn containers.
+class FlowConfig:
+    var maxLines: i32 = 0
+    var maxItemsInEachRow: i32 = 0
+    var vertical: bool = false
+
+# Real wrapping FlowRow / FlowColumn delegate supporting hGap, vGap, padding, margins,
+# mainAlign, crossAlign, maxLines, maxItemsInEachRow, RTL, and zero per-layout allocation.
 class FlowDelegate implements NodeDelegate:
-    static var instance: FlowDelegate = FlowDelegate()
+    static var instance: FlowDelegate = FlowDelegate(false)
+    static var columnInstance: FlowDelegate = FlowDelegate(true)
+
+    var vertical: bool = false
+    var scratchPool: ArrayList = ArrayList()
+    var scratchDepth: i32 = 0
+
+    init(isVertical: bool = false):
+        vertical = isVertical
+
+    fn acquireScratch() -> IntList:
+        val idx = scratchDepth
+        scratchDepth = scratchDepth + 1
+        while scratchPool.size() <= idx:
+            scratchPool.add(IntList(16))
+        val list = scratchPool.get(idx) as IntList
+        list.clear()
+        return list
+
+    fn releaseScratch(list: IntList):
+        list.clear()
+        if scratchDepth > 0:
+            scratchDepth = scratchDepth - 1
 
     @kora_measure
     override fn onMeasure(ctx: KoraContext, nodeId: i32, wBounds: WidthBounds, hBounds: HeightBounds) -> Size2i:
@@ -18,59 +48,82 @@ class FlowDelegate implements NodeDelegate:
         val pb = pool.padB[nodeId]
         val padX = pl + pr
         val padY = pt + pb
-        val hGap = pool.gap[nodeId] > 0.0f ? pool.gap[nodeId] : 0.0f
-        val vGap = pool.crossGap[nodeId] > 0.0f ? pool.crossGap[nodeId] : 0.0f
-        val pw = pool.prefW[nodeId]
-        val effMaxW = pw >= 0.0f ? LayoutHelper.applyMinMaxI(pw as i32, pool.minW[nodeId], pool.maxW[nodeId]) : (wBounds.hasMax() ? wBounds.max : BoundsConst.INF)
-        val hasW = effMaxW < BoundsConst.INF
-        val maxLineW = hasW ? LayoutHelper.maxF(0.0f, (effMaxW as f32) - pl - pr) : 0.0f
+        val mainGap = pool.gap[nodeId] > 0.0f ? pool.gap[nodeId] : 0.0f
+        val crossGap = pool.crossGap[nodeId] > 0.0f ? pool.crossGap[nodeId] : 0.0f
+        val cfg = pool.getPayload(nodeId) as? FlowConfig
+        val maxLines = cfg != null ? cfg.maxLines : 0
+        val maxItemsPerLine = cfg != null ? cfg.maxItemsInEachRow : 0
 
-        var lineW: f32 = 0.0f
-        var lineH: f32 = 0.0f
+        val pw = pool.prefW[nodeId]
+        val ph = pool.prefH[nodeId]
+        val effMaxW = pw >= 0.0f ? LayoutHelper.applyMinMaxI(pw as i32, pool.minW[nodeId], pool.maxW[nodeId]) : (wBounds.hasMax() ? wBounds.max : BoundsConst.INF)
+        val effMaxH = ph >= 0.0f ? LayoutHelper.applyMinMaxI(ph as i32, pool.minH[nodeId], pool.maxH[nodeId]) : (hBounds.hasMax() ? hBounds.max : BoundsConst.INF)
+        val hasMainMax = vertical ? (effMaxH < BoundsConst.INF) : (effMaxW < BoundsConst.INF)
+        val hasCrossMax = vertical ? (effMaxW < BoundsConst.INF) : (effMaxH < BoundsConst.INF)
+        val maxLineMain = hasMainMax ? LayoutHelper.maxF(0.0f, (vertical ? (effMaxH as f32) - pt - pb : (effMaxW as f32) - pl - pr)) : 0.0f
+        val maxTotalCross = hasCrossMax ? LayoutHelper.maxF(0.0f, (vertical ? (effMaxW as f32) - pl - pr : (effMaxH as f32) - pt - pb)) : 0.0f
+
+        var lineMain: f32 = 0.0f
+        var lineCross: f32 = 0.0f
         var lineItems = 0
-        var totalW: f32 = 0.0f
-        var totalH: f32 = 0.0f
+        var totalMain: f32 = 0.0f
+        var totalCross: f32 = 0.0f
         var lineCount = 0
 
         var child = pool.firstChild[nodeId]
         while child >= 0:
             if pool.isValid(child) && pool.hasFlag(child, NodePool.NF_VISIBLE):
-                val marX = pool.marL[child] + pool.marR[child]
-                val marY = pool.marT[child] + pool.marB[child]
-                val cwb = hasW ? LayoutHelper.childWidthBounds(pool, child, LayoutHelper.maxI(0, (maxLineW - marX) as i32), false) : LayoutHelper.childUnboundedW(pool, child)
-                val chb = hBounds.hasMax() ? LayoutHelper.childHeightBounds(pool, child, LayoutHelper.maxI(0, ((hBounds.max as f32) - pt - pb - marY) as i32), false) : LayoutHelper.childUnboundedH(pool, child)
-                val cs = LayoutHelper.measureNode(ctx, child, cwb, chb)
-                val itemW = (cs.w as f32) + marX
-                val itemH = (cs.h as f32) + marY
+                val marMain = vertical ? (pool.marT[child] + pool.marB[child]) : (pool.marL[child] + pool.marR[child])
+                val marCross = vertical ? (pool.marL[child] + pool.marR[child]) : (pool.marT[child] + pool.marB[child])
+                val remCross = hasCrossMax ? LayoutHelper.maxF(0.0f, maxTotalCross - totalCross - (lineCount > 0 ? crossGap : 0.0f) - marCross) : 0.0f
+                val fillMain = vertical ? (pool.prefH[child] == BoundsConst.SIZE_FILL) : (pool.prefW[child] == BoundsConst.SIZE_FILL)
+                val remMainForChild = hasMainMax ? LayoutHelper.maxF(0.0f, (fillMain && lineItems > 0 ? (maxLineMain - lineMain - mainGap) : maxLineMain) - marMain) : 0.0f
 
-                if lineItems > 0 && hasW && (lineW + hGap + itemW > maxLineW):
-                    if lineW > totalW:
-                        totalW = lineW
+                var cwb = WidthBounds.unbounded()
+                var chb = HeightBounds.unbounded()
+                if vertical:
+                    cwb = hasCrossMax ? LayoutHelper.childWidthBounds(pool, child, LayoutHelper.maxI(0, remCross as i32), false) : LayoutHelper.childUnboundedW(pool, child)
+                    chb = hasMainMax ? LayoutHelper.childHeightBounds(pool, child, LayoutHelper.maxI(0, remMainForChild as i32), false) : LayoutHelper.childUnboundedH(pool, child)
+                else:
+                    cwb = hasMainMax ? LayoutHelper.childWidthBounds(pool, child, LayoutHelper.maxI(0, remMainForChild as i32), false) : LayoutHelper.childUnboundedW(pool, child)
+                    chb = hasCrossMax ? LayoutHelper.childHeightBounds(pool, child, LayoutHelper.maxI(0, remCross as i32), false) : LayoutHelper.childUnboundedH(pool, child)
+
+                val cs = LayoutHelper.measureNode(ctx, child, cwb, chb)
+                val itemMain = ((vertical ? cs.h : cs.w) as f32) + marMain
+                val itemCross = ((vertical ? cs.w : cs.h) as f32) + marCross
+
+                val hitCountCap = maxItemsPerLine > 0 && lineItems >= maxItemsPerLine
+                val needsWrap = lineItems > 0 && (hitCountCap || (hasMainMax && (lineMain + mainGap + itemMain > maxLineMain)))
+                if needsWrap:
+                    if maxLines > 0 && (lineCount + 1) >= maxLines:
+                        break
+                    if lineMain > totalMain:
+                        totalMain = lineMain
                     if lineCount > 0:
-                        totalH = totalH + vGap
-                    totalH = totalH + lineH
+                        totalCross = totalCross + crossGap
+                    totalCross = totalCross + lineCross
                     lineCount = lineCount + 1
-                    lineW = itemW
-                    lineH = itemH
+                    lineMain = itemMain
+                    lineCross = itemCross
                     lineItems = 1
                 else:
                     if lineItems > 0:
-                        lineW = lineW + hGap
-                    lineW = lineW + itemW
-                    if itemH > lineH:
-                        lineH = itemH
+                        lineMain = lineMain + mainGap
+                    lineMain = lineMain + itemMain
+                    if itemCross > lineCross:
+                        lineCross = itemCross
                     lineItems = lineItems + 1
             child = pool.nextSibling[child]
 
         if lineItems > 0:
-            if lineW > totalW:
-                totalW = lineW
+            if lineMain > totalMain:
+                totalMain = lineMain
             if lineCount > 0:
-                totalH = totalH + vGap
-            totalH = totalH + lineH
+                totalCross = totalCross + crossGap
+            totalCross = totalCross + lineCross
 
-        val outW = LayoutHelper.ceilF(totalW + padX) - (padX as i32)
-        val outH = LayoutHelper.ceilF(totalH + padY) - (padY as i32)
+        val outW = vertical ? (LayoutHelper.ceilF(totalCross + padX) - (padX as i32)) : (LayoutHelper.ceilF(totalMain + padX) - (padX as i32))
+        val outH = vertical ? (LayoutHelper.ceilF(totalMain + padY) - (padY as i32)) : (LayoutHelper.ceilF(totalCross + padY) - (padY as i32))
         return LayoutHelper.resolveMeasureSize(pool, nodeId, outW, outH, wBounds, hBounds)
 
     override fn onLayout(ctx: KoraContext, nodeId: i32, w: i32, h: i32):
@@ -78,82 +131,131 @@ class FlowDelegate implements NodeDelegate:
         val pl = pool.padL[nodeId]
         val pt = pool.padT[nodeId]
         val innerW = LayoutHelper.maxF(0.0f, (w as f32) - pl - pool.padR[nodeId])
-        val hGap = pool.gap[nodeId] > 0.0f ? pool.gap[nodeId] : 0.0f
-        val vGap = pool.crossGap[nodeId] > 0.0f ? pool.crossGap[nodeId] : 0.0f
+        val innerH = LayoutHelper.maxF(0.0f, (h as f32) - pt - pool.padB[nodeId])
+        val innerMain = vertical ? innerH : innerW
+        val mainGap = pool.gap[nodeId] > 0.0f ? pool.gap[nodeId] : 0.0f
+        val crossGap = pool.crossGap[nodeId] > 0.0f ? pool.crossGap[nodeId] : 0.0f
         val mainAl = pool.mainAlign[nodeId]
         val crossAl = pool.crossAlign[nodeId]
+        val rtl = !vertical && LayoutHelper.isRtl(ctx)
+        val cfg = pool.getPayload(nodeId) as? FlowConfig
+        val maxLines = cfg != null ? cfg.maxLines : 0
+        val maxItemsPerLine = cfg != null ? cfg.maxItemsInEachRow : 0
 
-        val lineNodes = IntList(16)
-        var lineW: f32 = 0.0f
-        var lineH: f32 = 0.0f
-        var cursorY = pt
+        val lineNodes = acquireScratch()
+        defer releaseScratch(lineNodes)
+        var lineMain: f32 = 0.0f
+        var lineCross: f32 = 0.0f
+        var lineCount = 0
+        var cursorCross = vertical ? pl : pt
+        var stopped = false
 
         var child = pool.firstChild[nodeId]
         while child >= 0:
             if pool.isValid(child) && pool.hasFlag(child, NodePool.NF_VISIBLE):
-                val marX = pool.marL[child] + pool.marR[child]
-                val marY = pool.marT[child] + pool.marB[child]
-                val itemW = (pool.measuredW[child] as f32) + marX
-                val itemH = (pool.measuredH[child] as f32) + marY
+                if stopped:
+                    pool.w[child] = 0.0f
+                    pool.h[child] = 0.0f
+                else:
+                    val marMain = vertical ? (pool.marT[child] + pool.marB[child]) : (pool.marL[child] + pool.marR[child])
+                    val marCross = vertical ? (pool.marL[child] + pool.marR[child]) : (pool.marT[child] + pool.marB[child])
+                    val fillMain = vertical ? (pool.prefH[child] == BoundsConst.SIZE_FILL) : (pool.prefW[child] == BoundsConst.SIZE_FILL)
+                    if fillMain:
+                        val targetMain = LayoutHelper.maxI(0, (innerMain - marMain) as i32)
+                        if vertical:
+                            LayoutHelper.remeasureIfChanged(ctx, child, pool.measuredW[child], targetMain)
+                        else:
+                            LayoutHelper.remeasureIfChanged(ctx, child, targetMain, pool.measuredH[child])
+                    val itemMain = ((vertical ? pool.measuredH[child] : pool.measuredW[child]) as f32) + marMain
+                    val itemCross = ((vertical ? pool.measuredW[child] : pool.measuredH[child]) as f32) + marCross
 
-                if !lineNodes.isEmpty() && (lineW + hGap + itemW > innerW):
-                    flushLine(ctx, pool, lineNodes, pl, cursorY, innerW, lineW, lineH, hGap, mainAl, crossAl)
-                    cursorY = cursorY + lineH + vGap
-                    lineNodes.clear()
-                    lineW = 0.0f
-                    lineH = 0.0f
-
-                if !lineNodes.isEmpty():
-                    lineW = lineW + hGap
-                lineNodes.add(child)
-                lineW = lineW + itemW
-                if itemH > lineH:
-                    lineH = itemH
+                    val hitCountCap = maxItemsPerLine > 0 && lineNodes.len() >= maxItemsPerLine
+                    val needsWrap = !lineNodes.isEmpty() && (hitCountCap || (lineMain + mainGap + itemMain > innerMain))
+                    if needsWrap:
+                        flushLine(ctx, pool, lineNodes, vertical ? pt : pl, cursorCross, innerMain, lineMain, lineCross, mainGap, mainAl, crossAl, rtl)
+                        cursorCross = cursorCross + lineCross + crossGap
+                        lineNodes.clear()
+                        lineMain = 0.0f
+                        lineCross = 0.0f
+                        lineCount = lineCount + 1
+                        if maxLines > 0 && lineCount >= maxLines:
+                            stopped = true
+                            pool.w[child] = 0.0f
+                            pool.h[child] = 0.0f
+                    if !stopped:
+                        if !lineNodes.isEmpty():
+                            lineMain = lineMain + mainGap
+                        lineNodes.add(child)
+                        lineMain = lineMain + itemMain
+                        if itemCross > lineCross:
+                            lineCross = itemCross
             child = pool.nextSibling[child]
 
         if !lineNodes.isEmpty():
-            flushLine(ctx, pool, lineNodes, pl, cursorY, innerW, lineW, lineH, hGap, mainAl, crossAl)
+            flushLine(ctx, pool, lineNodes, vertical ? pt : pl, cursorCross, innerMain, lineMain, lineCross, mainGap, mainAl, crossAl, rtl)
 
-    fn flushLine(ctx: KoraContext, pool: NodePool, nodes: IntList, startX: f32, lineY: f32, innerW: f32, lineW: f32, lineH: f32, hGap: f32, mainAl: i32, crossAl: i32):
+    fn flushLine(ctx: KoraContext, pool: NodePool, nodes: IntList, startMain: f32, lineCrossPos: f32, innerMain: f32, lineMain: f32, lineCross: f32, mainGap: f32, mainAl: i32, crossAl: i32, rtl: bool):
         val count = nodes.len()
         if count <= 0:
             return
-        val extra = LayoutHelper.maxF(0.0f, innerW - lineW)
-        var cursorX = startX
-        var stepGap = hGap
+        val extra = LayoutHelper.maxF(0.0f, innerMain - lineMain)
+        var cursorMain = rtl ? (startMain + innerMain) : startMain
+        var stepGap = mainGap
         if mainAl == NodePool.AL_CENTER:
-            cursorX = cursorX + extra * 0.5f
+            cursorMain = rtl ? (cursorMain - extra * 0.5f) : (cursorMain + extra * 0.5f)
         elif mainAl == NodePool.AL_END:
-            cursorX = cursorX + extra
+            cursorMain = rtl ? (cursorMain - extra) : (cursorMain + extra)
         elif mainAl == NodePool.AL_SPACE_BETWEEN:
             if count > 1:
-                stepGap = hGap + extra / ((count - 1) as f32)
+                stepGap = mainGap + extra / ((count - 1) as f32)
         elif mainAl == NodePool.AL_SPACE_AROUND:
             val slot = extra / (count as f32)
-            cursorX = cursorX + slot * 0.5f
-            stepGap = hGap + slot
+            cursorMain = rtl ? (cursorMain - slot * 0.5f) : (cursorMain + slot * 0.5f)
+            stepGap = mainGap + slot
         elif mainAl == NodePool.AL_SPACE_EVENLY:
             val slot = extra / ((count + 1) as f32)
-            cursorX = cursorX + slot
-            stepGap = hGap + slot
+            cursorMain = rtl ? (cursorMain - slot) : (cursorMain + slot)
+            stepGap = mainGap + slot
 
         for i in 0..count:
             val cid = nodes.get(i)
-            val cw = pool.measuredW[cid]
+            var cw = pool.measuredW[cid]
             var ch = pool.measuredH[cid]
-            val marY = pool.marT[cid] + pool.marB[cid]
-            if crossAl == NodePool.AL_STRETCH:
-                ch = LayoutHelper.applyMinMaxI((lineH - marY) as i32, pool.minH[cid], pool.maxH[cid])
-            var cy = lineY + pool.marT[cid]
+            val marCrossStart = vertical ? pool.marL[cid] : pool.marT[cid]
+            val marCrossEnd = vertical ? pool.marR[cid] : pool.marB[cid]
+            val marCross = marCrossStart + marCrossEnd
+            val fillCross = vertical ? (pool.prefW[cid] == BoundsConst.SIZE_FILL) : (pool.prefH[cid] == BoundsConst.SIZE_FILL)
+            if crossAl == NodePool.AL_STRETCH || fillCross:
+                if vertical:
+                    cw = LayoutHelper.applyMinMaxI((lineCross - marCross) as i32, pool.minW[cid], pool.maxW[cid])
+                else:
+                    ch = LayoutHelper.applyMinMaxI((lineCross - marCross) as i32, pool.minH[cid], pool.maxH[cid])
+                LayoutHelper.remeasureIfChanged(ctx, cid, cw, ch)
+            val childCross = (vertical ? cw : ch) as f32
+            var crossPos = lineCrossPos + marCrossStart
             if crossAl == NodePool.AL_CENTER:
-                cy = lineY + (lineH - (ch as f32) - marY) * 0.5f + pool.marT[cid]
+                crossPos = lineCrossPos + (lineCross - childCross - marCross) * 0.5f + marCrossStart
             elif crossAl == NodePool.AL_END:
-                cy = lineY + lineH - (ch as f32) - pool.marB[cid]
-            cursorX = cursorX + pool.marL[cid]
-            pool.x[cid] = cursorX
-            pool.y[cid] = cy
-            LayoutHelper.layoutNode(ctx, cid, cw, ch)
-            cursorX = cursorX + (cw as f32) + pool.marR[cid] + stepGap
+                crossPos = lineCrossPos + lineCross - childCross - marCrossEnd
+
+            if vertical:
+                cursorMain = cursorMain + pool.marT[cid]
+                pool.x[cid] = crossPos
+                pool.y[cid] = cursorMain
+                LayoutHelper.layoutNode(ctx, cid, cw, ch)
+                cursorMain = cursorMain + (ch as f32) + pool.marB[cid] + stepGap
+            elif rtl:
+                cursorMain = cursorMain - pool.marR[cid] - (cw as f32)
+                pool.x[cid] = cursorMain
+                pool.y[cid] = crossPos
+                LayoutHelper.layoutNode(ctx, cid, cw, ch)
+                cursorMain = cursorMain - pool.marL[cid] - stepGap
+            else:
+                cursorMain = cursorMain + pool.marL[cid]
+                pool.x[cid] = cursorMain
+                pool.y[cid] = crossPos
+                LayoutHelper.layoutNode(ctx, cid, cw, ch)
+                cursorMain = cursorMain + (cw as f32) + pool.marR[cid] + stepGap
 
     @kora_draw
     override fn onDraw(ctx: KoraContext, nodeId: i32, canvas: Canvas, w: f32, h: f32):
@@ -181,3 +283,42 @@ object FlowLayout:
         ctx.attachToParent(id)
         LayoutHelper.runBody(ctx, id, "layout_flow", body)
         return id
+
+    static fn column(ctx: KoraContext, vGapDp: f32 = 8.0f, hGapDp: f32 = 8.0f, padDp: f32 = 0.0f, body: Runnable = null) -> i32:
+        val pool = ctx.pool
+        val id = pool.alloc(NodePool.NK_FLOW)
+        pool.setDelegate(id, FlowDelegate.columnInstance)
+        pool.gap[id] = vGapDp > 0.0f ? ctx.dp(vGapDp) : 0.0f
+        pool.crossGap[id] = hGapDp > 0.0f ? ctx.dp(hGapDp) : 0.0f
+        if padDp > 0.0f:
+            pool.setPaddingAll(id, ctx.dp(padDp))
+        val cfg = FlowConfig()
+        cfg.vertical = true
+        pool.setPayload(id, cfg)
+        pool.mainAlign[id] = NodePool.AL_START
+        pool.crossAlign[id] = NodePool.AL_START
+        ctx.attachToParent(id)
+        LayoutHelper.runBody(ctx, id, "layout_flow_column", body)
+        return id
+
+    static fn setMaxLines(ctx: KoraContext, id: i32, maxLines: i32):
+        val pool = ctx.pool
+        if !pool.isValid(id):
+            return
+        var cfg = pool.getPayload(id) as? FlowConfig
+        if cfg == null:
+            cfg = FlowConfig()
+            pool.setPayload(id, cfg)
+        cfg.maxLines = maxLines > 0 ? maxLines : 0
+        pool.markDirty(id, (NodePool.DF_MEASURE | NodePool.DF_LAYOUT | NodePool.DF_DRAW))
+
+    static fn setMaxItemsInEachRow(ctx: KoraContext, id: i32, maxItems: i32):
+        val pool = ctx.pool
+        if !pool.isValid(id):
+            return
+        var cfg = pool.getPayload(id) as? FlowConfig
+        if cfg == null:
+            cfg = FlowConfig()
+            pool.setPayload(id, cfg)
+        cfg.maxItemsInEachRow = maxItems > 0 ? maxItems : 0
+        pool.markDirty(id, (NodePool.DF_MEASURE | NodePool.DF_LAYOUT | NodePool.DF_DRAW))

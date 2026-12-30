@@ -1,83 +1,267 @@
 package kora.layout
 
 import:
-    android.view: View, WindowInsets
-    kora.core: KoraContext, NodePool
+    android.view: View, WindowInsets, WindowInsetsAnimation
+    java.util.List
+    kora.core: KoraContext, KoraHostView, NodePool
 
 class KoraInsetsListener implements View.OnApplyWindowInsetsListener:
     var koraCtx: KoraContext = null
     var targetNodeId: i32 = -1
+    var baseCaptured: bool = false
+    var basePadL: f32 = 0.0f
+    var basePadT: f32 = 0.0f
+    var basePadR: f32 = 0.0f
+    var basePadB: f32 = 0.0f
+    var lastAppliedL: f32 = 0.0f
+    var lastAppliedT: f32 = 0.0f
+    var lastAppliedR: f32 = 0.0f
+    var lastAppliedB: f32 = 0.0f
 
     init(ctx: KoraContext, targetId: i32):
         koraCtx = ctx
         targetNodeId = targetId
+        captureBasePadding()
+
+    fn captureBasePadding():
+        if koraCtx == null || koraCtx.isDisposed || !koraCtx.pool.isValid(targetNodeId):
+            return
+        val pool = koraCtx.pool
+        if !baseCaptured:
+            basePadL = pool.padL[targetNodeId]
+            basePadT = pool.padT[targetNodeId]
+            basePadR = pool.padR[targetNodeId]
+            basePadB = pool.padB[targetNodeId]
+            lastAppliedL = basePadL
+            lastAppliedT = basePadT
+            lastAppliedR = basePadR
+            lastAppliedB = basePadB
+            baseCaptured = true
+        else:
+            # Refresh base padding if caller explicitly changed it after our previous inset write.
+            if pool.padL[targetNodeId] != lastAppliedL:
+                basePadL = pool.padL[targetNodeId]
+            if pool.padT[targetNodeId] != lastAppliedT:
+                basePadT = pool.padT[targetNodeId]
+            if pool.padR[targetNodeId] != lastAppliedR:
+                basePadR = pool.padR[targetNodeId]
+            if pool.padB[targetNodeId] != lastAppliedB:
+                basePadB = pool.padB[targetNodeId]
+
+    fn applyValues(lInt: i32, tInt: i32, rInt: i32, sysBInt: i32, imeBInt: i32, fromAnimation: bool):
+        val prevImeB = KoraInsets.lastImeBottom
+        val changedCache = (KoraInsets.lastSysLeft != lInt || KoraInsets.lastSysTop != tInt || KoraInsets.lastSysRight != rInt || KoraInsets.lastSysBottom != sysBInt || prevImeB != imeBInt)
+        KoraInsets.lastSysLeft = lInt
+        KoraInsets.lastSysTop = tInt
+        KoraInsets.lastSysRight = rInt
+        KoraInsets.lastSysBottom = sysBInt
+        KoraInsets.lastImeBottom = imeBInt
+        KoraInsets.hasAppliedInsets = true
+
+        if koraCtx == null || koraCtx.isDisposed:
+            return
+
+        val hv = koraCtx.hostView as? KoraHostView
+        if hv != null:
+            hv.imeInsetBottomPx = imeBInt
+            hv.imeAnimating = fromAnimation
+
+        var padChanged = false
+        if koraCtx.pool.isValid(targetNodeId):
+            captureBasePadding()
+            val pool = koraCtx.pool
+            val l = basePadL + (lInt as f32)
+            val t = basePadT + (tInt as f32)
+            val r = basePadR + (rInt as f32)
+            val botIns = imeBInt > sysBInt ? imeBInt : sysBInt
+            val b = basePadB + (botIns as f32)
+            if pool.padL[targetNodeId] != l || pool.padT[targetNodeId] != t || pool.padR[targetNodeId] != r || pool.padB[targetNodeId] != b:
+                pool.setPadding(targetNodeId, l, t, r, b)
+                lastAppliedL = l
+                lastAppliedT = t
+                lastAppliedR = r
+                lastAppliedB = b
+                padChanged = true
+
+        if padChanged || changedCache:
+            if koraCtx.pool.isValid(targetNodeId):
+                koraCtx.markDirty(targetNodeId, (NodePool.DF_MEASURE | NodePool.DF_LAYOUT | NodePool.DF_DRAW))
+            if koraCtx.hostView != null:
+                val hostV: View = koraCtx.hostView
+                hostV.requestLayout()
+                if fromAnimation:
+                    hostV.invalidate()
+
+        if hv != null && imeBInt > prevImeB:
+            val focused = hv.findFocus()
+            if focused != null && focused != hv:
+                hv.bringFocusedIslandIntoView(focused)
 
     override fn onApplyWindowInsets(v: View, insets: WindowInsets) -> WindowInsets:
-        if koraCtx != null && !koraCtx.isDisposed && insets != null && koraCtx.pool.isValid(targetNodeId):
-            val sysBars = insets.getInsets(WindowInsets.Type.systemBars())
+        if insets != null:
+            val sysMask = (WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout())
+            val sysBars = insets.getInsets(sysMask)
             val imeInsets = insets.getInsets(WindowInsets.Type.ime())
-            val l = sysBars != null ? (sysBars.left as f32) : 0.0f
-            val t = sysBars != null ? (sysBars.top as f32) : 0.0f
-            val r = sysBars != null ? (sysBars.right as f32) : 0.0f
-            val sysB = sysBars != null ? (sysBars.bottom as f32) : 0.0f
-            val imeB = imeInsets != null ? (imeInsets.bottom as f32) : 0.0f
-            val b = imeB > sysB ? imeB : sysB
-            koraCtx.pool.setPadding(targetNodeId, l, t, r, b)
-            koraCtx.markDirty(targetNodeId, (NodePool.DF_MEASURE | NodePool.DF_LAYOUT | NodePool.DF_DRAW))
-            if koraCtx.hostView != null:
-                val hv: View = koraCtx.hostView
-                hv.requestLayout()
+            val l = sysBars != null ? sysBars.left : 0
+            val t = sysBars != null ? sysBars.top : 0
+            val r = sysBars != null ? sysBars.right : 0
+            val sysB = sysBars != null ? sysBars.bottom : 0
+            val imeB = KoraInsets.imeAnimating ? KoraInsets.lastImeBottom : (imeInsets != null ? imeInsets.bottom : 0)
+            applyValues(l, t, r, sysB, imeB, KoraInsets.imeAnimating)
         return insets
 
-# API 31+ WindowInsets helper for system bars and IME padding.
+class KoraInsetsAnimationCallback extends WindowInsetsAnimation.Callback:
+    var koraCtx: KoraContext = null
+    var listenerRef: KoraInsetsListener = null
+
+    init(ctx: KoraContext, listener: KoraInsetsListener):
+        super(WindowInsetsAnimation.Callback.DISPATCH_MODE_CONTINUE_ON_SUBTREE)
+        koraCtx = ctx
+        listenerRef = listener
+
+    override fn onPrepare(animation: WindowInsetsAnimation):
+        if animation != null && ((animation.getTypeMask() & WindowInsets.Type.ime()) != 0):
+            KoraInsets.imeAnimating = true
+            if koraCtx != null && !koraCtx.isDisposed:
+                val hv = koraCtx.hostView as? KoraHostView
+                if hv != null:
+                    hv.imeAnimating = true
+
+    override fn onStart(animation: WindowInsetsAnimation, bounds: WindowInsetsAnimation.Bounds) -> WindowInsetsAnimation.Bounds:
+        if animation != null && ((animation.getTypeMask() & WindowInsets.Type.ime()) != 0):
+            KoraInsets.imeAnimating = true
+            if koraCtx != null && !koraCtx.isDisposed:
+                val hv = koraCtx.hostView as? KoraHostView
+                if hv != null:
+                    hv.imeAnimating = true
+        return bounds
+
+    override fn onProgress(insets: WindowInsets, runningAnimations: List) -> WindowInsets:
+        if insets == null:
+            return insets
+        var hasIme = false
+        if runningAnimations != null:
+            val n = runningAnimations.size()
+            for i in 0..n:
+                val anim = runningAnimations.get(i) as? WindowInsetsAnimation
+                if anim != null && ((anim.getTypeMask() & WindowInsets.Type.ime()) != 0):
+                    hasIme = true
+                    break
+        if !hasIme:
+            return insets
+        val sysMask = (WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout())
+        val sysBars = insets.getInsets(sysMask)
+        val imeInsets = insets.getInsets(WindowInsets.Type.ime())
+        val l = sysBars != null ? sysBars.left : KoraInsets.lastSysLeft
+        val t = sysBars != null ? sysBars.top : KoraInsets.lastSysTop
+        val r = sysBars != null ? sysBars.right : KoraInsets.lastSysRight
+        val sysB = sysBars != null ? sysBars.bottom : KoraInsets.lastSysBottom
+        val imeB = imeInsets != null ? imeInsets.bottom : 0
+        if listenerRef != null:
+            listenerRef.applyValues(l, t, r, sysB, imeB, true)
+        else:
+            KoraInsets.lastSysLeft = l
+            KoraInsets.lastSysTop = t
+            KoraInsets.lastSysRight = r
+            KoraInsets.lastSysBottom = sysB
+            KoraInsets.lastImeBottom = imeB
+        return insets
+
+    override fn onEnd(animation: WindowInsetsAnimation):
+        if animation != null && ((animation.getTypeMask() & WindowInsets.Type.ime()) != 0):
+            KoraInsets.imeAnimating = false
+            if koraCtx != null && !koraCtx.isDisposed:
+                val hv = koraCtx.hostView as? KoraHostView
+                if hv != null:
+                    hv.imeAnimating = false
+                    hv.requestApplyInsets()
+
+# API 31+ WindowInsets helper for system bars, display cutouts, and IME padding.
 object KoraInsets:
+    static var lastSysLeft: i32 = 0
+    static var lastSysTop: i32 = 0
+    static var lastSysRight: i32 = 0
+    static var lastSysBottom: i32 = 0
+    static var lastImeBottom: i32 = 0
+    static var imeAnimating: bool = false
+    static var hasAppliedInsets: bool = false
+
     static fn applySystemInsets(view: View, ctx: KoraContext, targetNodeId: i32):
         if view == null || ctx == null:
             return
-        view.setOnApplyWindowInsetsListener(KoraInsetsListener(ctx, targetNodeId))
+        val listener = KoraInsetsListener(ctx, targetNodeId)
+        view.setOnApplyWindowInsetsListener(listener)
+        try:
+            view.setWindowInsetsAnimationCallback(KoraInsetsAnimationCallback(ctx, listener))
+        catch e:
+            pass
         view.requestApplyInsets()
 
-    static fn getTopInset(view: View) -> i32:
+    static fn detachImeAnimationCallback(view: View):
         if view == null:
-            return 0
-        val wi = view.getRootWindowInsets()
-        if wi == null:
-            return 0
-        val ins = wi.getInsets(WindowInsets.Type.systemBars())
-        return ins != null ? ins.top : 0
+            return
+        imeAnimating = false
+        try:
+            view.setWindowInsetsAnimationCallback(null)
+        catch e:
+            pass
+
+    static fn getTopInset(view: View) -> i32:
+        if hasAppliedInsets:
+            return lastSysTop
+        if view != null:
+            val wi = view.getRootWindowInsets()
+            if wi != null:
+                val ins = wi.getInsets((WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout()))
+                if ins != null:
+                    lastSysTop = ins.top
+                    return ins.top
+        return lastSysTop
 
     static fn getBottomInset(view: View) -> i32:
-        if view == null:
-            return 0
-        val wi = view.getRootWindowInsets()
-        if wi == null:
-            return 0
-        val ins = wi.getInsets(WindowInsets.Type.systemBars())
-        return ins != null ? ins.bottom : 0
+        if hasAppliedInsets:
+            return lastSysBottom
+        if view != null:
+            val wi = view.getRootWindowInsets()
+            if wi != null:
+                val ins = wi.getInsets((WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout()))
+                if ins != null:
+                    lastSysBottom = ins.bottom
+                    return ins.bottom
+        return lastSysBottom
 
     static fn getLeftInset(view: View) -> i32:
-        if view == null:
-            return 0
-        val wi = view.getRootWindowInsets()
-        if wi == null:
-            return 0
-        val ins = wi.getInsets(WindowInsets.Type.systemBars())
-        return ins != null ? ins.left : 0
+        if hasAppliedInsets:
+            return lastSysLeft
+        if view != null:
+            val wi = view.getRootWindowInsets()
+            if wi != null:
+                val ins = wi.getInsets((WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout()))
+                if ins != null:
+                    lastSysLeft = ins.left
+                    return ins.left
+        return lastSysLeft
 
     static fn getRightInset(view: View) -> i32:
-        if view == null:
-            return 0
-        val wi = view.getRootWindowInsets()
-        if wi == null:
-            return 0
-        val ins = wi.getInsets(WindowInsets.Type.systemBars())
-        return ins != null ? ins.right : 0
+        if hasAppliedInsets:
+            return lastSysRight
+        if view != null:
+            val wi = view.getRootWindowInsets()
+            if wi != null:
+                val ins = wi.getInsets((WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout()))
+                if ins != null:
+                    lastSysRight = ins.right
+                    return ins.right
+        return lastSysRight
 
     static fn getImeBottom(view: View) -> i32:
-        if view == null:
-            return 0
-        val wi = view.getRootWindowInsets()
-        if wi == null:
-            return 0
-        val ins = wi.getInsets(WindowInsets.Type.ime())
-        return ins != null ? ins.bottom : 0
+        if hasAppliedInsets || imeAnimating:
+            return lastImeBottom
+        if view != null:
+            val wi = view.getRootWindowInsets()
+            if wi != null:
+                val ins = wi.getInsets(WindowInsets.Type.ime())
+                if ins != null:
+                    lastImeBottom = ins.bottom
+                    return ins.bottom
+        return lastImeBottom
